@@ -12,18 +12,6 @@
 #include "wire.hpp"
 
 namespace flux {
-// now_ns() moves in steps of a microsecond on macOS. This one moves in 41 ns
-// steps there, and is likewise shared by every process on the machine.
-inline i64 fine_ns() {
-  timespec t;
-#if defined(__APPLE__)
-  clock_gettime(CLOCK_UPTIME_RAW, &t);
-#else
-  clock_gettime(CLOCK_MONOTONIC, &t);
-#endif
-  return i64(t.tv_sec) * 1'000'000'000 + t.tv_nsec;
-}
-
 // macOS gives a program 256 open files unless it asks for more, and a log that
 // can not open its next file ends the exchange.
 inline void need_files(rlim_t n) {
@@ -63,7 +51,7 @@ inline int multicast_receiver(int line, int port) {
 }
 
 // How many bytes the message at the front takes, or 0 to wait for more of it.
-// Throws if it makes no sense, which ends the connection.
+// Throws std::invalid_argument if it makes no sense, which ends the connection.
 using Framing = size_t (*)(const char*, size_t);
 
 // One non-blocking connection with whole messages in and bytes out.
@@ -74,8 +62,9 @@ class Pipe {
   std::string out_;
 
  public:
-  bool more = false;      // Whole messages may be waiting in in_.
-  i64 since = fine_ns();  // When it last said something, or was first owed what it has not read yet.
+  bool more = false;     // A whole message is waiting in in_.
+  i64 heard = now_ns();  // When it last had something to say.
+  i64 owed = 0;          // Since when it has had something to read. Only means anything while held() is not 0.
 
   explicit Pipe(int fd) : fd_(fd) { tune(fd); }
   Pipe(const Pipe&) = delete;
@@ -83,7 +72,7 @@ class Pipe {
   int fd() const { return fd_; }
   size_t held() const { return out_.size(); }  // 0 once everything is sent.
   void put(std::string_view m) {
-    if (out_.empty()) since = fine_ns();
+    if (out_.empty()) owed = now_ns();
     out_.append(m);
   }
   // Both return false when the connection is finished.
@@ -107,19 +96,18 @@ class Pipe {
   template <class Go, class F>
   bool read(Framing framing, Go&& go_on, F&& on_message) {
     if (!more && !fill()) return false;
-    more = true;
     try {
-      while (go_on()) {
+      while (true) {
         size_t size = framing(in_.data() + at_, have_ - at_);
         if (size > in_.size()) in_.resize(size * 2);
-        if (!size || have_ - at_ < size) return more = false, true;
+        more = size && have_ - at_ >= size;
+        if (!more || !go_on()) return true;
         at_ += size;
         on_message(std::string_view(in_.data() + at_ - size, size));
       }
     } catch (const std::invalid_argument&) {
       return false;
     }
-    return true;
   }
 
  private:
@@ -130,7 +118,6 @@ class Pipe {
     if (n == 0) return false;
     if (n < 0) return errno == EAGAIN || errno == EINTR;
     have_ += size_t(n);
-    since = fine_ns();
     return true;
   }
 };
@@ -139,38 +126,39 @@ class Pipe {
 // one before, so a late reply cannot reach whoever connects next.
 //
 // Whatever one client does must not hurt the others:
-//   crowds         only so many connections are open at once, so that there are
-//                  always files left for the log. One that says nothing for five
-//                  seconds, or leaves an answer unread for as long, is closed.
+//   talkers        serve() gives everyone who has something to say a turn. The
+//                  turns together last one kRound, however many there are.
+//   slow readers   while more than kUnread waits for a connection, its next
+//                  question is not read. Its part of the kernel's buffers is small
+//                  too: the kernel has 256 MB for the whole machine, and our price
+//                  packets need some of it. When more than kFull waits for everyone
+//                  together, whoever has been owed something for kHurry is cut off.
+//                  They can come back and ask for what they missed.
+//   crowds         only kMost connections are open at once, so that there are
+//                  always files left for the log. One that says nothing for
+//                  kPatience, or leaves something unread for as long, is closed.
 //                  Honest clients speak every second.
-//   floods         a connection gets a short slice of each round. And while it
-//                  leaves answers unread, its next question has to wait. Its
-//                  part of the kernel's buffers is small too: the kernel has 256 MB
-//                  for the whole machine, and our price packets need some of it.
-//   slow readers   past 64 MB of answers waiting, for everyone together, whoever
-//                  has not caught up within a quarter of a second is cut off. So is
-//                  anyone who is 64 MB behind alone. They can come back and ask for
-//                  what they missed.
 class Door {
  public:
-  static constexpr size_t kMost = 512;  // Connections. Twice the number of traders there can be.
+  static constexpr size_t kMost = 512;  // Twice the number of traders there can be.
 
  private:
-  static constexpr size_t kUnread = 64 << 10, kLimit = 64 << 20;
-  static constexpr i64 kSlice = 200'000, kHurry = 250'000'000, kSilent = 5'000'000'000;
+  static constexpr size_t kUnread = 64 << 10, kFull = 64 << 20;
+  static constexpr i64 kRound = 200'000, kHurry = 50'000'000, kPatience = 5'000'000'000;
   int fd_;
   Framing framing_;
   bool waits_;
-  NodeId next_ = 16;
+  NodeId next_ = 16, last_ = 0;  // The next number to give out, and who had the last turn.
   std::map<NodeId, std::unique_ptr<Pipe>> open_;
   std::vector<pollfd> polls_;
+  std::vector<NodeId> talkers_;
   size_t held_ = 0;  // Memory taken by what waits to be sent, for everyone together.
 
  public:
   u64 kicked = 0;
-  // `waits`: take nothing new while too many answers are waiting. For a service
-  // where every question makes a large answer. Never for orders: a slow reader
-  // must not hold up another trader.
+  // `waits`: take no questions while kFull is passed. For a service where every
+  // question makes a large answer. Never for orders: a slow reader must not hold
+  // up another trader.
   Door(int port, Framing framing, bool waits) : fd_(socket(AF_INET, SOCK_STREAM, 0)), framing_(framing), waits_(waits) {
     int one = 1;
     setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -185,46 +173,67 @@ class Door {
     i->second->put(m);
     held_ += m.size();
   }
-  // Waits up to `ms` for something new, then gives every connection its turn.
-  // Whatever one could not finish in its turn waits for the next call.
+  // Waits up to `ms` for something new, then gives one round of turns. A turn is
+  // an equal part of the round, and at least one message. With 4 talkers a turn is
+  // 50 us. With 500 it is one message. If the round ends before everyone had a
+  // turn, the next round goes on after the last one served. So nobody waits
+  // longer than for one turn of each of the others. on_message ends a connection
+  // by throwing std::invalid_argument.
   void serve(int ms, const std::function<void(NodeId, std::string_view)>& on_message) {
     polls_.assign(1, {fd_, POLLIN, 0});
     for (auto& [id, p] : open_) {
-      short in = p->held() <= kUnread ? POLLIN : 0, out = p->held() ? POLLOUT : 0;
-      polls_.push_back({p->fd(), short(in | out), 0});
+      const bool may_ask = p->held() <= kUnread;
+      if (may_ask && p->more) ms = 0;  // poll() does not know about messages that are already in our memory.
+      polls_.push_back({p->fd(), short((may_ask ? POLLIN : 0) | (p->held() ? POLLOUT : 0)), 0});
     }
     if (poll(polls_.data(), nfds_t(polls_.size()), ms) < 0) return;
+    i64 now = now_ns();
+    const i64 end = now + kRound;
+    talkers_.clear();
     size_t k = 1;
-    for (auto i = open_.begin(); i != open_.end(); k++) {
-      Pipe& p = *i->second;
-      bool ok = true;
-      if (p.more || polls_[k].revents & ~POLLOUT) {
-        i64 end = fine_ns() + kSlice;
-        auto go_on = [&] { return p.held() <= kUnread && !(waits_ && held_ > kLimit) && fine_ns() < end; };
-        ok = p.read(framing_, go_on, [&](std::string_view m) { on_message(i->first, m); });
-      }
-      i = ok ? std::next(i) : open_.erase(i);
+    for (auto& [id, p] : open_) {
+      // Anything but POLLOUT: there are bytes to read, or the connection broke.
+      const bool speaks = (p->more && p->held() <= kUnread) || polls_[k].revents & ~POLLOUT;
+      if (speaks) p->heard = now, talkers_.push_back(id);
+      k++;
     }
-    if (!polls_[0].revents) return;
-    int fd = accept(fd_, nullptr, nullptr);
-    if (fd < 0) return;
-    if (open_.size() == kMost) return void(close(fd));
-    open_.emplace(next_++, std::make_unique<Pipe>(fd));
-    int size = 64 << 10;  // Now that it is open, because opening asks for much more.
-    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size);
-    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
+    std::rotate(talkers_.begin(), std::upper_bound(talkers_.begin(), talkers_.end(), last_), talkers_.end());
+    for (NodeId id : talkers_) {
+      if (now >= end || (waits_ && held_ > kFull)) break;
+      Pipe& p = *open_[last_ = id];
+      const i64 stop = now + kRound / i64(talkers_.size());
+      auto go_on = [&, first = true]() mutable { return p.held() <= kUnread && (std::exchange(first, false) || now_ns() < stop); };
+      if (!p.read(framing_, go_on, [&](std::string_view m) { on_message(id, m); })) {
+        p.flush();  // The reason, if there was an answer.
+        open_.erase(id);
+      }
+      now = now_ns();
+    }
+    if (polls_[0].revents) admit();
   }
   void flush() {
-    i64 now = fine_ns();
-    bool full = held_ > kLimit;
+    const i64 now = now_ns();
+    const bool full = held_ > kFull;
     held_ = 0;
     for (auto i = open_.begin(); i != open_.end();) {
       Pipe& p = *i->second;
-      bool ok = p.flush() && p.held() <= kLimit && now - p.since <= (full && p.held() ? kHurry : kSilent);
+      bool ok = p.flush();
+      if (p.held()) ok &= now - p.owed <= (full ? kHurry : kPatience);
+      else ok &= now - p.heard <= kPatience;
       if (!ok) kicked++;
       held_ += ok ? p.held() : 0;
       i = ok ? std::next(i) : open_.erase(i);
     }
+  }
+
+ private:
+  void admit() {
+    int fd = accept(fd_, nullptr, nullptr), size = 64 << 10;
+    if (fd < 0) return;
+    if (open_.size() == kMost) return void(close(fd));
+    open_.emplace(next_++, std::make_unique<Pipe>(fd));
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size);  // Now that it is open, because opening asks for much more.
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
   }
 };
 }  // namespace flux

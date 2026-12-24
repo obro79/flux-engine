@@ -51,6 +51,7 @@ struct Truth {
         fresh = said.try_emplace(session, md).second;  // Not when reading again after a loss.
         return;
       }
+      if (!is_order(c)) return;
       commands.push_back(c);
       events.clear();
       book.apply(c, events);

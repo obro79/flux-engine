@@ -5,7 +5,8 @@
 //   A connection starts with Login. `id` is the last report number the trader
 //   has, and `target` that report's session. Commands are then
 //   numbered 1, 2, 3 for each trader, across connections and restarts.
-//   The newest connection to log in as a trader is the only one that may trade.
+//   One program at a time may trade for a trader. A new program that logs in
+//   replaces the one before, and a replaced one is refused from then on.
 // Prices (UDP, the same bytes on line A and line B): Packet, then `count` Md.
 // Repair (TCP): a bare Packet asks. The answer is a Packet with its Md.
 //

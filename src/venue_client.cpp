@@ -41,7 +41,7 @@ struct Link : World {
   std::unique_ptr<Pipe> pipe;
   i64 alarm = 0, retry = 0;
   Link(int p, Framing f) : port(p), framing(f) {}
-  i64 now() override { return fine_ns(); }
+  i64 now() override { return now_ns(); }
   void wake_at(i64 t) override { alarm = t; }
   void append(std::string_view) override {}
   void flush() override {}
@@ -130,10 +130,10 @@ int main(int argc, char** argv) try {
   } asked{};
   u64 sent = 0, answered = 0, rejected = 0, traded = 0, thrown = 0;
   feed.rose = [&](u32 price, i64 cause) {
-    if (!react || !trader.ready() || asked.id || fine_ns() - cause > 50'000'000) return;  // One at a time.
+    if (!react || !trader.ready() || asked.id || now_ns() - cause > 50'000'000) return;  // One at a time.
     Command c{};
     c.act = Act::Ioc, c.side = 1, c.price = price, c.qty = 1;
-    i64 now = fine_ns();
+    i64 now = now_ns();
     asked = {trader.submit(orders, c), cause, now};
     if (orders.pipe) orders.pipe->flush();
     sent++;
@@ -143,7 +143,7 @@ int main(int argc, char** argv) try {
     if (r.request) answered++;
     if (r.what == What::Rejected) rejected++;
     if (react && asked.id && r.request == asked.id) {
-      i64 now = fine_ns();
+      i64 now = now_ns();
       decide.add(asked.sent - asked.cause), order.add(now - asked.sent), loop.add(r.t - asked.cause), whole.add(now - asked.cause);
       asked.id = 0;
     }
@@ -152,7 +152,7 @@ int main(int argc, char** argv) try {
   if (!watch) trader.start(orders, "");
 
   u64 resting = 0;  // move: the id of our waiting bid, if there is one.
-  i64 due = fine_ns(), began = 0;
+  i64 due = now_ns(), began = 0;
   char packet[2048];
   auto finished = [&] {
     if (load) return sent == count && !trader.waiting();
@@ -183,7 +183,7 @@ int main(int argc, char** argv) try {
       if (orders.connected()) trader.login(orders);
       orders.run(trader);
     }
-    i64 now = fine_ns();
+    i64 now = now_ns();
     if (move && trader.ready() && now >= due && trader.waiting() < window && (!count || sent < count)) {
       Command c{};
       if (resting) c.act = Act::Cancel, c.target = resting;
@@ -212,7 +212,7 @@ int main(int argc, char** argv) try {
   auto n = [](u64 x) { return (unsigned long long)x; };
   printf("{\"role\":\"%s\",\"sent\":%llu,\"answered\":%llu,\"traded\":%llu", role.c_str(), n(sent), n(answered), n(traded));
   if (load) {
-    double seconds = double(fine_ns() - began) / 1e9;
+    double seconds = double(now_ns() - began) / 1e9;
     printf(",\"rejected\":%llu,\"commands_per_second\":%.0f,\"accepted_per_second\":%.0f", n(rejected), double(count) / seconds, double(count - rejected) / seconds);
   }
   if (react)

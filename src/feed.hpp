@@ -106,7 +106,7 @@ class FeedNode : public Node {
     std::fill(number_.begin(), number_.end(), 0);
     if (!kept) joined_ = false, next_ = told_ = 0;
     newest_ = h.since - 1;
-    asked_at_ = time_again_ = 0;
+    ask_at_ = time_again_ = 0;
     fresh_ = kNever;
     timed_ = false;  // Its machine's clock may have started again.
     moved_at_ = now;
@@ -149,22 +149,36 @@ class FeedNode : public Node {
   }
   // Decides whether to ask for something, and when to look again.
   void check(World& w) {
-    i64 now = w.now();
+    const i64 now = w.now();
     see_age(now);
-    if (joined_ && now >= time_again_) ask(w, Pack::AskRange, 0), time_again_ = now + (timed_ ? kTiming : kAgain);
-    if (joined_ && newest_ < next_) {
-      asked_at_ = 0;
-      return w.wake_at(std::min(time_again_, stale_ ? now + kStale : fresh_ + offset_ + kStale));
+    if (joined_ && now >= time_again_) {
+      ask(w, Pack::AskRange, 0);  // Asks for no changes, only for the time.
+      time_again_ = now + (timed_ ? kTiming : kAgain);
     }
-    if (!asked_at_ || missing_ != next_) missing_ = next_, asked_at_ = joined_ ? now + kPatience : now;
-    if (now >= asked_at_) {
-      u64 n = next_;
+    w.wake_at(joined_ && newest_ < next_ ? nothing_missing(now) : something_missing(w, now));
+  }
+  // Both return when to look again.
+  i64 nothing_missing(i64 now) {
+    ask_at_ = 0;
+    const i64 goes_stale = fresh_ + offset_ + kStale;
+    return std::min(time_again_, stale_ ? now + kStale : goes_stale);
+  }
+  i64 something_missing(World& w, i64 now) {
+    if (!ask_at_ || missing_ != next_) {  // Only just noticed. The other line may still bring it.
+      missing_ = next_;
+      ask_at_ = joined_ ? now + kPatience : now;
+    }
+    if (now < ask_at_) return ask_at_;
+    if (!joined_ || newest_ - next_ >= kWindow) {
+      ask(w, Pack::AskSnapshot, 0);
+      ask_at_ = now + 10 * kAgain;  // A snapshot is large. Asking twice gets two.
+    } else {
+      u64 n = next_;  // How far does the hole go?
       while (n <= newest_ && n < next_ + kMaxAsk && number_[n % kWindow] != n) n++;
-      bool far = !joined_ || newest_ - next_ >= kWindow;
-      ask(w, far ? Pack::AskSnapshot : Pack::AskRange, u32(n - next_));
-      asked_at_ = now + (far ? 10 * kAgain : kAgain);  // A snapshot is large. Asking twice gets two.
+      ask(w, Pack::AskRange, u32(n - next_));
+      ask_at_ = now + kAgain;
     }
-    w.wake_at(asked_at_);
+    return ask_at_;
   }
 
   std::array<PriceSet, 2> prices_;
@@ -173,10 +187,15 @@ class FeedNode : public Node {
   std::vector<u64> number_ = std::vector<u64>(kWindow);
   bool joined_ = false, loaded_ = false, timed_ = false, stale_ = true;
   Session session_;
-  i64 asked_at_ = 0, moved_at_ = 0;
+  i64 ask_at_ = 0;    // When to ask for what is missing. 0 while nothing is.
+  i64 moved_at_ = 0;  // When we came to this session.
   i64 fresh_ = kNever;               // When the newest packet was sent, by the exchange's clock.
-  i64 offset_ = 0, time_again_ = 0;  // Our clock less the exchange's, at the least.
-  u64 next_ = 0, newest_ = 0, missing_ = 0, told_ = 0;
+  i64 offset_ = 0;                   // Our clock less the exchange's, at the least.
+  i64 time_again_ = 0;               // When to compare the clocks again.
+  u64 next_ = 0;     // The next change the book needs.
+  u64 newest_ = 0;   // The newest change known to exist.
+  u64 missing_ = 0;  // What next_ was when ask_at_ was set.
+  u64 told_ = 0;     // What next_ was at the last on_book().
   std::string ask_;
 };
 
@@ -188,10 +207,8 @@ class FeedNode : public Node {
 // A program that starts with an empty memory first hears its whole history. Only
 // then is it ready: it knows what it owns and which command numbers are used up.
 //
-// Two programs may use one trader number by mistake, say when a hung one was
-// replaced and then woke up. Each stops with TakenOver when it finds out. It never
-// takes an answer to the other's command for its own, because every answer names
-// the program that asked.
+// A program that hung may have been replaced by a new one. When it wakes up the
+// exchange refuses it, and it stops with TakenOver.
 struct TakenOver : std::runtime_error {
   TakenOver() : std::runtime_error("another program is using this trader number") {}
 };
@@ -216,7 +233,7 @@ class TraderNode : public Node {
     quiet_until(w);
   }
   void start(World& w, std::string_view) override {
-    program_ = w.now();  // Only a name. Two would have to start in the same tick of the clock to share it.
+    program_ = w.now();  // Only a name, no two alike. Two programs would have to start in the same tick of the clock to share it.
     login(w);
   }
   void wake(World& w) override {

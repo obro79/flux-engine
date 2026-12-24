@@ -9,6 +9,12 @@
 // It is done exactly once, because each trader's commands are numbered without
 // holes and the exchange takes only the next number.
 //
+// A trader's program can hang, be replaced by a new one, and wake up again. The
+// two must never trade in turns, each on what it believes the orders to be. So
+// the first login of every program is written to the log too, and a program that
+// was replaced is refused for good, whatever connection it comes on and however
+// often the exchange restarts.
+//
 // That covers the death of the program. If the whole machine dies, the last
 // moments of the log may go with it (see pair.hpp for a second copy). Then the
 // exchange can not know what it lost, but it never hides it: every start is
@@ -20,6 +26,7 @@
 // VenueNode and cannot slow it down.
 #pragma once
 #include <deque>
+#include <set>
 
 #include "node.hpp"
 #include "venue_proto.hpp"
@@ -36,11 +43,14 @@ inline void add_market_data(const std::vector<Event>& events, i64 t, std::vector
   }
   if (out.size() > before) out.back().last = 1;
 }
-// The exchange writes this into its log each time it starts. It is the only
-// command from trader 0, and nobody else can send one: receive() lets no message
-// from trader 0 in, whatever it says.
+// The log holds three kinds of record. Orders, which are for the book. The first
+// login of each program, which only says who may trade. And a mark that the
+// exchange writes each time it starts. That is the only one from trader 0, and
+// nobody else can send one: receive() lets no message from trader 0 in, whatever
+// it says.
 inline Command session_mark(i64 now) { return {now, 0, 0, 0, 0, 0, 0, Act::Begin, 0, kCommandMagic}; }
 inline bool is_session_mark(const Command& c) { return c.trader == 0; }
+inline bool is_order(const Command& c) { return c.trader != 0 && c.act != Act::Login; }
 
 template <class F>
 void each_command(std::string_view stored, F&& f) {
@@ -56,7 +66,9 @@ class VenueNode : public Node {
     u64 taken = 0;  // The last command id accepted.
     std::deque<Report> reports;  // Everything ever said to this trader. A deque grows without copying.
     u64 sent = 0;   // How many of those went to the current connection.
-    NodeId at = 0;  // The newest connection to have logged in. Only it may trade.
+    i64 program = 0;  // The newest program. Only it may trade.
+    std::set<i64> replaced;  // All the ones before it. Kept for ever: nobody can tell when the last of them will wake up.
+    NodeId at = 0;  // The connection on which it logged in last, or 0. Its reports go there.
     bool waiting = false;
   };
   Matcher book_;
@@ -77,6 +89,7 @@ class VenueNode : public Node {
   }
   void apply(const Command& c, bool live) {
     if (is_session_mark(c)) return session_.begin(c.t, md_first_);
+    if (!is_order(c)) return new_program(c);
     events_.clear();
     book_.apply(c, events_);
     trader_[c.trader].taken = c.id;
@@ -90,6 +103,11 @@ class VenueNode : public Node {
     }
     add_market_data(events_, c.t, md_);
     if (!live) md_first_ += md_.size(), md_.clear();
+  }
+  void new_program(const Command& login) {
+    Trader& t = trader_[login.trader];
+    t.replaced.insert(t.program);
+    t.program = login.program;
   }
   void wants_reports(u16 who) {
     Trader& t = trader_[who];
@@ -105,6 +123,10 @@ class VenueNode : public Node {
  public:
   explicit VenueNode(u32 orders = kMaxOrders) : book_(orders) {}
   void restore(const Command& c) { apply(c, false); }
+  // May the sender of this message trade?
+  bool logged_in(NodeId from, const Command& c) const {
+    return c.trader < kTraders && trader_[c.trader].at == from && trader_[c.trader].program == c.program;
+  }
   void start(World& w, std::string_view stored) override {
     each_command(stored, [&](const Command& c) { restore(c); });
     Command c = session_mark(w.now());
@@ -119,19 +141,21 @@ class VenueNode : public Node {
     memcpy(&c, message.data(), sizeof c);
     if (c.magic != kCommandMagic || c.trader == 0 || c.trader >= kTraders) return;
     Trader& t = trader_[c.trader];
-    // Connections are numbered as they come, so a lower number is an older one.
-    // Once a newer one has logged in, an old program that wakes up can not take
-    // the trader number back.
-    if (from < t.at) return tell(w, from, c.trader, What::Refused, Why::TakenOver);
+    if (t.replaced.contains(c.program)) return tell(w, from, c.trader, What::Refused, Why::TakenOver);
     if (c.act == Act::Login) {
       if (!agrees(c)) return tell(w, from, c.trader, What::Refused, Why::UnknownReport);
+      if (c.program != t.program) {
+        c.t = w.now();
+        w.append(bytes(c));  // Before the welcome, or a restart could forget who was replaced.
+        apply(c, true);
+      }
       t.at = from;
       t.sent = c.id;
       tell(w, from, c.trader, What::Welcome, Why::None);
       if (t.sent < t.reports.size()) wants_reports(c.trader);
       return w.wake_at(w.now());
     }
-    if (t.at != from) return tell(w, from, c.trader, What::Refused, Why::NotLoggedIn);
+    if (!logged_in(from, c)) return tell(w, from, c.trader, What::Refused, Why::NotLoggedIn);
     if (c.id <= t.taken) return tell(w, from, c.trader, What::Refused, Why::AlreadyDone);
     if (c.id != t.taken + 1) return tell(w, from, c.trader, What::Refused, Why::NumberGap);
     c.t = w.now();
@@ -193,6 +217,7 @@ class RepairNode : public Node {
       if (!old) live_ = true;
       return session_.begin(c.t, last_ + 1);
     }
+    if (!is_order(c)) return;
     events_.clear(), md_.clear();
     book_.apply(c, events_);
     add_market_data(events_, c.t, md_);
