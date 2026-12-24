@@ -31,11 +31,58 @@ bool lying_disk_while_catching_up(int batches) {
   printf("  60 s later: copy %u has %llu, the leader has %llu and is %s\n", b, (unsigned long long)t.copy(b)->last(), (unsigned long long)t.copy(a)->last(), t.copy(a)->alone() ? "ALONE" : "not alone");
   return t.copy(b)->last() + 100 > t.copy(a)->last();
 }
+
+// The rest pass on b07fc43. They are here because the existing tests stay green
+// when these rules are broken.
+
+// A refilled copy that restarts must remember that it is refilled.
+void refilled_copy_remembers() {
+  Town t(4);
+  NodeId a = wait_leader(t), b = a ^ 1;
+  t.go(500 * kMs);
+  t.replace_disk(b);
+  t.go(3000 * kMs);
+  expect(!t.copy(a)->alone(), "the story needs a refilled copy");
+  t.crash(a, true);
+  t.crash(b, true);
+  t.boot(b);
+  t.go(3000 * kMs);
+  expect(t.copy(b)->role() == Pair::Leader, "a copy that had everything did not take over after a restart");
+}
+// Copy b no longer hears the leader, but the witness does. Nobody may be thrown out.
+void deaf_copy_does_no_harm() {
+  Town t(4);
+  NodeId a = wait_leader(t);
+  t.go(500 * kMs);
+  t.m[a].cut[a ^ 1] = true;
+  t.go(5000 * kMs);
+  expect(t.leader.size() == 1, "a copy that hears nothing threw out a healthy leader");
+}
+// Records never stop coming. A copy that comes back must still become level.
+void catches_up_under_load() {
+  Town t(4);
+  t.client()->every = kMs / 20;
+  NodeId a = wait_leader(t), b = a ^ 1;
+  t.go(500 * kMs);
+  t.crash(b, false);
+  t.go(500 * kMs);
+  t.boot(b);
+  t.go(5000 * kMs);
+  expect(!t.copy(a)->alone(), "under steady load the leader stayed alone");
+}
 }  // namespace
 
 int main() {
   bool ok = true;
   for (int batches : {1, 2}) ok &= lying_disk_while_catching_up(batches);
   printf("%s lying disk while catching up is refilled\n", ok ? "ok  " : "FAIL");
+  for (auto [name, story] : std::initializer_list<std::pair<const char*, void (*)()>>{
+           {"refilled copy remembers", refilled_copy_remembers}, {"deaf copy does no harm", deaf_copy_does_no_harm}, {"catches up under load", catches_up_under_load}}) try {
+      story();
+      printf("ok   %s\n", name);
+    } catch (const std::exception& e) {
+      printf("FAIL %s: %s\n", name, e.what());
+      ok = false;
+    }
   return !ok;
 }

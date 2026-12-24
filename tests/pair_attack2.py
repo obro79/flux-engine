@@ -1,6 +1,6 @@
-"""Second attack on the pair. Every test here fails on b07fc43, on purpose.
+"""Second attack on the pair. Every test here but `unguarded` fails on b07fc43, on purpose.
 
-    python3 tests/pair_attack2.py [slow_link old_r reader_past_hole lost_end cut_witness flood] [--seed N]
+    python3 tests/pair_attack2.py [slow_link old_r reader_past_hole lost_end cut_witness flood unguarded] [--seed N]
 
 It uses the rig of pair.py: real programs, real files, only 127.0.0.1.
 """
@@ -8,9 +8,9 @@ It uses the rig of pair.py: real programs, real files, only 127.0.0.1.
 import argparse
 import json
 import random
-import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -225,7 +225,38 @@ def flood(rig, rnd, seconds=5):
     assert max(each.values()) <= 1 + seconds // 10 + 1, f"in {seconds} s: {each}"
 
 
-TESTS = {"slow_link": slow_link, "old_r": old_r, "reader_past_hole": reader_past_hole, "lost_end": lost_end, "cut_witness": cut_witness, "flood": flood}
+def unguarded(rig, rnd):
+    """Passes on b07fc43. These work today, but pair.py stays green when any of them is broken."""
+    words = lambda i: rig.roles()[i][1]  # noqa: E731
+    with socket.create_connection(("127.0.0.1", rig.ports[0])) as s:
+        s.sendall(struct.pack("<III", 4, zlib.crc32(struct.pack("<I", 7)), 7) + struct.pack("<II", 5, 1) + b"wrong")
+        rig.wait("a wrong checksum to be refused", lambda: "node 7: wrong checksum" in rig.log(9999), 5)
+
+    def run(i, *more):
+        at = ["--listen", "127.0.0.1:0", "--peers", ",".join(["127.0.0.1:1"] * 3)]
+        p = subprocess.Popen([rig.build / "pair", "--id", str(i), "--dir", rig.dir / str(i), *at, *more], stderr=subprocess.PIPE, text=True)
+        try:
+            return p.communicate(timeout=3)[1]
+        except subprocess.TimeoutExpired:
+            p.kill()
+            return "it runs: " + p.communicate()[1]
+
+    said = run(0)
+    assert "journal" in said and "it runs" not in said, f"a second program took the same journal: {said}"
+    a = rig.leader()
+    b = 1 - a
+    rig.signal(2, KILL)
+    rig.signal(b, KILL)
+    shutil.rmtree(rig.dir / str(b))
+    rig.start(b, rejoin=True)
+    rig.wait("BLANK DISK", lambda: b in rig.roles() and "BLANK DISK" in words(b), 5)
+    rig.wait("RELEASING NOTHING", lambda: "RELEASING NOTHING" in words(a), 5)
+    shutil.rmtree(rig.dir / "2")
+    said = run(2, "--rejoin", "yes")
+    assert "may not vote again" in said, f"a witness without its votes was let in: {said}"
+
+
+TESTS = {"unguarded": unguarded, "slow_link": slow_link, "old_r": old_r, "reader_past_hole": reader_past_hole, "lost_end": lost_end, "cut_witness": cut_witness, "flood": flood}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
