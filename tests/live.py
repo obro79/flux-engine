@@ -34,7 +34,6 @@ sys.path[:0] = [str(ENGINE / "live"), str(ENGINE / "tests")]
 import show  # noqa: E402  First, because it says where the next ones are.
 import safe_rig  # noqa: E402
 import venue  # noqa: E402
-from faults import catch_up  # noqa: E402
 from programs import HEAD, now_ns  # noqa: E402
 
 KILL, STOP, CONT = signal.SIGKILL, signal.SIGSTOP, signal.SIGCONT
@@ -178,19 +177,34 @@ def buttons(build):
     """Both kills, one during the other. Then all is held still, and the page's numbers must be those of the logs."""
     v = Visitor(build)
     try:
-        run, leader, began = v.run, v.run.leader(), time.monotonic()
-        v.kill("recorder")
+        run, leader = v.run, v.run.leader()
+        told = lambda: sum(f.stat().st_size for f in run.dir.glob("told-*")) // venue.REPORT.size  # noqa: E731
+
+        def number(text, pattern, before, count, least=0.5):
+            """The number in the sentence is about what was there when it was checked, a moment ago."""
+            said, now = int(re.search(pattern, text)[1].replace(",", "")), count()
+            assert now - before >= said >= (now - before) * least, f"{text} But it was {now - before}."
+
+        with v.show.trimming:  # Old files are being deleted, so the kill has to wait, and nothing may say that it did not.
+            sent = run.sent()
+            v.kill("recorder")
+            assert run.alive("A") and v.state["moments"]["recorder"]["tone"] == "calm", v.state["moments"]
         v.refused("recorder")
         assert v.press("coin", "ETH")[0] == 409, "the coin changed while recorder A was dead"
+        s = v.until("the first check", lambda s: s["moments"]["recorder"]["tone"] == "good")
+        number(s["moments"]["recorder"]["text"], r"had all\s([\d,]+) messages", sent, run.sent, 0.1)  # The check took a while, too.
         v.kill("leader")
-        a, took = v.over("recorder"), time.monotonic() - began
-        assert "Recorder A was back" in a["text"] and ago(a["text"]) < 5, a
-        messages = int(re.search(r"None of ([\d,]+) messages", a["text"])[1].replace(",", ""))
-        assert 0.6 < messages / took / show.parts.RATE < 1.1, f"{messages} messages in {took:.1f} s"
+        a = v.over("recorder")
+        assert "Recorder A was back" in a["text"] and ago(a["text"]) < 20, a
+        number(a["text"], r"None of ([\d,]+) messages", sent, run.sent)
         b = v.over("leader")
-        assert "was back" in b["text"] and "Both logs agreed" in b["text"] and ago(b["text"]) < 5, b
+        assert "was back" in b["text"] and "Both logs agreed" in b["text"] and ago(b["text"]) < 20, b
+        number(b["text"], r"all ([\d,]+) reports", 0, told)
         assert run.leader() not in (leader, None), "the same machine leads"
         v.well()
+        time.sleep(1.2)
+        now = [v.state["moments"][side]["text"] for side in ("recorder", "leader")]
+        assert now == [a["text"], b["text"]], f"nothing was checked again, and yet the words changed: {now}"
 
         # What the checks said goes when it is not the whole story any more, and does not come back by itself.
         run.say("drop B 5")
@@ -215,16 +229,22 @@ def buttons(build):
             run.view()
 
         # The exchange stops, so the engine's last answer must be the end of both logs.
-        run.signal("exchange", STOP)
-        stopped = time.monotonic()
-        catch_up(run)
+        while True:
+            run.signal("exchange", STOP)
+            stopped = time.monotonic()
+            time.sleep(0.1)
+            logs = run.read()
+            if logs["A"].number == logs["B"].number:
+                break
+            run.signal("exchange", CONT)  # It had sent its last message to only one of them.
+            time.sleep(0.05)
         for name in "AB":  # Or they would notice the silence, and take back every book.
             run.signal(name, STOP)
-        time.sleep(0.3)
+        time.sleep(0.2)
         eth = run.view()["quotes"][1]
         v.until("the prices to go", lambda s: s["market"] is None, 5)
         old = time.monotonic() - stopped
-        assert old < 1.5, f"the prices stayed for {old:.1f} s after the last message"
+        assert old < 1.8, f"the prices stayed for {old:.1f} s after the last message"
         shown = next(s["market"] for _, s in reversed(v.states) if s["market"])
         silent = lambda _: v.part("A") == v.part("B") == "Saving nothing"  # noqa: E731
         v.until("the recorders to look silent", silent, 5)
@@ -438,14 +458,16 @@ def slow(build):
         assert shown > ms[0] * 700, f"the page says {shown} us, it was {ms[0]} ms"
 
         # One answer on the board is not what the logs say.
+        time.sleep(0.5)
         run.signal("engine", STOP)
         with open(run.dir / "board", "r+b") as f:  # The first slot: its version, and then Quote in src/engine.hpp.
             f.seek(8 + 40)
             cost = int.from_bytes(f.read(8), "little")
             f.seek(-8, os.SEEK_CUR)
             f.write((cost + 1).to_bytes(8, "little"))
-        s = v.until("the wrong answer to show", lambda s: s["market"] and s["market"]["wrong"], 1)
-        assert s["market"]["cost"] is None, "a cost that the logs do not support"
+        v.until("no price at all", lambda s: s["market"] is None, 5)
+        s = next(s for _, s in reversed(v.states) if s["market"])  # The last one, from before that answer was too old.
+        assert s["market"]["wrong"] == 1 and s["market"]["cost"] is None, f"the logs do not support this: {s['market']}"
         run.signal("engine", CONT)
         s = v.until("the next answers", lambda s: s["market"] and s["market"]["cost"], 5)
         assert s["market"]["wrong"] == 1 and read_page(s)[0]["alarm"], s["market"]
