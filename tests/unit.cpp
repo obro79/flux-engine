@@ -129,6 +129,26 @@ int damage_is_kept() {
   return 0;
 }
 
+// Every record left is perfect, but one is gone. Only the numbers can show it.
+int holes_are_noticed() {
+  Dir d;
+  {
+    LogWriter w(d.path, 'A', 4096);
+    for (int i = 0; i < 5; i++) w.add(rec("payload"), "payload");
+  }
+  auto path = log_path(d.path, 'A', 1);
+  auto s = slurp(path);
+  s.erase(2 * record_size(7), record_size(7));
+  write_file(path, s);
+  try {
+    read_all(d.path);
+  } catch (const std::runtime_error&) {
+    return 0;
+  }
+  fprintf(stderr, "a missing record went unnoticed\n");
+  return 1;
+}
+
 // A crash at every point around a change of file, including just after it.
 int restart_every_record() {
   Dir d;
@@ -396,7 +416,7 @@ int delays() {
 int main() {
   int bad = 0;
   for (auto [name, test] : std::initializer_list<std::pair<const char*, int (*)()>>{
-           {"published checksum", published_checksum}, {"killed mid write", killed_mid_write}, {"damage is kept", damage_is_kept},
+           {"published checksum", published_checksum}, {"killed mid write", killed_mid_write}, {"damage is kept", damage_is_kept}, {"holes are noticed", holes_are_noticed},
            {"restart every record", restart_every_record},
            {"one writer only", one_writer_only}, {"files roll over", files_roll_over},
            {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},

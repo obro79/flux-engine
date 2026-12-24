@@ -243,6 +243,7 @@ def orphan(rig, rnd):
 def header(rig, rnd):
     """Damage the header of a message, not its contents. It must be as loud as any other damage."""
     rig.depth = 10
+    rig.wait("both links", lambda: rig.view()["ready"] and min(rig.view()["seq"]) > 60)
     for where in range(28):
         rig.say(f"damage {'AB'[where % 2]} {where}")
         want = where // 2 + 1
@@ -269,6 +270,25 @@ def last(rig, rnd):
 
 def flood(rig, rnd):
     """Send far more than it can answer one by one. Keep everything, answer with the newest."""
+    rig.wait("the exchange to finish", rig.done)
+    time.sleep(1)
+    # Restart with no checkpoint. Until it has read everything it must not say it is ready.
+    before = sum(rig.view()["seq"])
+    rig.kill("engine")
+    rig.kill("checkpoint")
+    (rig.dir / "checkpoint").unlink()
+    rig.start("engine")
+    rig.start("checkpoint")
+    behind = 0
+    end = time.monotonic() + 30
+    while time.monotonic() < end:
+        view = rig.view()
+        if sum(view.get("seq", [0])) >= before and view["ready"] and behind:
+            break
+        if 0 < sum(view.get("seq", [0])) < before:
+            behind += 1
+            assert not view["ready"], "the engine said it was ready while still catching up"
+    assert behind, "never saw the engine catching up, so this proved nothing"
     result = rig.stop()
     assert result["missing"] == 0
     return result
