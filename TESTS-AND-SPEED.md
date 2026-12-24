@@ -65,7 +65,7 @@ To measure again:
 ```
 build/match speed                             # the matching core
 python3 tests/safe.py speed --rounds 7        # one exchange against two copies
-python3 tests/safe.py kill --kills 40         # the takeover
+python3 tests/safe.py kill --kills 40         # the takeover. Its checker ran out of memory on a Linux machine with 15 GB
 python3 tests/speed.py delay                  # market data, live
 python3 tests/speed.py recovery               # the engine's restart, needs 4 GB of disk
 build/tool bench --dir DIR                    # the replay, on any recorder's folder: see "answer_every_message":true
