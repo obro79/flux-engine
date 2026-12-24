@@ -158,7 +158,8 @@ def power(rig, rnd, times=3):
 
 
 def no_power(rig, rnd):
-    """Without syncs, and power is lost everywhere. The exchange must stay down and say why."""
+    """Without syncs, and power is lost everywhere. The exchange must stay down and say why.
+    If somebody then starts a new one with empty disks, every trader must be told."""
     rig.trade(rnd)
     rig.rest(0.5)
     for i in range(3):
@@ -170,7 +171,14 @@ def no_power(rig, rnd):
     rig.wait("both to say that they are blank", lambda: all("BLANK" in w for _, w in rig.roles().values()))
     rig.rest(2)
     assert len(Trader.heard) == heard and rig.leader() is None, "it went on after it had lost answers"
-    return {"answers_after": 0}
+    for i in range(3):
+        rig.signal(i, KILL)
+        shutil.rmtree(rig.dir / str(i))
+        rig.start(i, "--new", "yes")
+    rig.wait("every trader to be told", lambda: all(t.error for t in rig.crowd))
+    for t in rig.crowd:
+        assert t.told and f"why={venue.UNKNOWN_REPORT}" in str(t.error), t.error
+    return {"answers_after": 0, "told_that_the_log_is_gone": len(rig.crowd)}
 
 
 def chaos(rig, rnd, seconds=30):
