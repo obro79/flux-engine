@@ -128,7 +128,9 @@ class LogReader {
     return true;
   }
   // Is the end of the log really the end? Too slow to ask while following it.
-  bool hole() const { return map_ && more_after(map_, at_, seq()) && !map_.word(at_); }
+  void check_end() const {
+    if (map_ && more_after(map_, at_, seq()) && !map_.word(at_)) wrong("finished records follow an empty place");
+  }
 
  private:
   [[noreturn]] void wrong(const std::string& what) const {

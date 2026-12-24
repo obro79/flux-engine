@@ -105,7 +105,7 @@ struct Checked {
     try {
       if (!wrong.empty()) return false;
       if (log->next(r, payload, mine)) return true;
-      if (log->hole()) wrong = "finished records follow an empty place";
+      log->check_end();
     } catch (const std::exception& e) {
       wrong = e.what();
     }
@@ -221,7 +221,7 @@ int run_verify(const Args& args) {
   if (made > sent) missing += made - sent;
   const bool bad[2] = {!log[0].wrong.empty(), !log[1].wrong.empty()};
   for (size_t s = 0; s < 2; s++)
-    if (bad[s]) fprintf(stderr, "log %c could only be read to record %" PRIu64 ": %s\n", char('A' + s), log[s].log->seq(), log[s].wrong.c_str());
+    if (bad[s]) fprintf(stderr, "%s. Nothing after that was checked\n", log[s].wrong.c_str());
   printf("{\"answers_checked\":%" PRIu64 ",\"answers_wrong\":%" PRIu64 ",\"answers_too_old\":%" PRIu64 ",\"messages\":%" PRIu64
          ",\"missing\":%" PRIu64 ",\"only_a\":%" PRIu64 ",\"only_b\":%" PRIu64 ",\"broken_a\":%" PRIu64 ",\"broken_b\":%" PRIu64
          ",\"damaged\":[%d,%d],",

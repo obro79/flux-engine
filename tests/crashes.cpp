@@ -158,7 +158,8 @@ int power_cut_hole() {
   const char* p;
   u64 n = 0;
   while (kept.next(r, p)) n++;
-  CHECK(n == lost && !kept.hole());
+  kept.check_end();
+  CHECK(n == lost);
   CHECK(more_after(map_log(w.damage()), page * 2, lost));  // The other records are still in the copy.
   return 0;
 }
@@ -336,6 +337,7 @@ int reboot_prefers_dead_copy() {
   Rec open = mark(Open, after, 1);
   open.seq = 2;
   s.apply(0, open, "");
+  CHECK(s.quote(0).venues == 0);  // A knows nothing yet, and what B knows is from yesterday.
   feed(s, 0, 3, book(500, 2), kBitstampBtc, after);
   Quote q = s.quote(0);
   if (q.bid != 500 * kOne) fprintf(stderr, "  bid %lld from log %c, the live price is 500\n", (long long)(q.bid / kOne), char('A' + q.from[Bitstamp]));
@@ -493,8 +495,12 @@ int copies_disagree_without_a_stamp() {
 int one_damaged_log(bool live) {
   Dir d;
   LogWriter b(d.path, 'B', 1 << 20);
+  const std::string hello = R"({"event":"subscribed","channel":"book","chanId":7,"symbol":"tBTCUSD"})", best = "[7,[[300,1,5],[301,1,-5]],1]";
+  const size_t first = record_size(u32(hello.size())) + record_size(u32(best.size())), size = record_size(u32(book(100, 1).size()));
   {
     LogWriter a(d.path, 'A', 1 << 20);
+    add(a, hello, kBitfinexBtc, now_ns());
+    add(a, best, kBitfinexBtc, now_ns());  // The best price, and only A has it. It must go when A does.
     add(a, book(100, 1), kBitstampBtc, now_ns());
     add(a, book(100, 2), kBitstampBtc, now_ns());
   }
@@ -506,16 +512,15 @@ int one_damaged_log(bool live) {
   pid_t e = live ? engine() : 0;
   auto path = log_path(d.path, 'A', 1);
   auto s = slurp(path);
-  size_t size = record_size(u32(book(100, 1).size()));
   int fd = open(path.c_str(), O_RDWR);
   if (live) {  // One more record, whose payload was damaged on its way in.
     Rec r;
-    memcpy(&r, s.data() + size, sizeof r);
-    r.seq = 3, r.head = head_crc(r);
+    memcpy(&r, s.data() + first + size, sizeof r);
+    r.seq = 5, r.head = head_crc(r);
     std::string whole(reinterpret_cast<const char*>(&r), sizeof r);
-    CHECK(pwrite(fd, whole.data() + 8, whole.size() - 8, off_t(size * 2 + 8)) > 0 && pwrite(fd, whole.data(), 8, off_t(size * 2)) == 8);
+    CHECK(pwrite(fd, whole.data() + 8, whole.size() - 8, off_t(first + size * 2 + 8)) > 0 && pwrite(fd, whole.data(), 8, off_t(first + size * 2)) == 8);
   } else {
-    CHECK(pwrite(fd, "?", 1, off_t(size + sizeof(Rec) + 3)) == 1);
+    CHECK(pwrite(fd, "?", 1, off_t(first + size + sizeof(Rec) + 3)) == 1);
     e = engine();
   }
   close(fd);
