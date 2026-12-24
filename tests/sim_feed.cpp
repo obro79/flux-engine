@@ -33,7 +33,7 @@ struct Truth {
   Matcher book{kRoom};
   std::vector<Event> events;
   std::vector<Md> md;
-  std::vector<i64> when;  // The true time each change was logged.
+  std::vector<i64> when;  // The true time each change was logged. If a freeze came just before, the time the freeze began.
   std::vector<Command> commands;
   size_t used = 0;
   i64 session = 0, began = 0;
@@ -125,7 +125,6 @@ struct Watcher : FeedNode {
   Truth& truth;
   u64 expect = 0;
   void on_change(World&, u64 n, const Md& m) override {
-    truth.catch_up();
     auto& log = truth.said[session()];
     truth.sim.check(expect && n == expect, "a receiver skipped or repeated a change");
     truth.sim.check(n <= log.size(), "a receiver heard of a change that is not in the log");
@@ -133,7 +132,6 @@ struct Watcher : FeedNode {
     expect = n + 1;
   }
   void on_snapshot(World&, u64 n) override {
-    truth.catch_up();
     auto& log = truth.said[session()];
     bool same = std::exchange(moves, counts.sessions) == counts.sessions;  // Going back is allowed only when it starts afresh.
     truth.sim.check((n + 1 >= expect || !same) && n <= log.size(), "a snapshot went backwards or past the log");
@@ -148,7 +146,6 @@ struct Watcher : FeedNode {
   // Prices called good may lack the last moments, but only 100 ms of them, and a
   // little more when the two clocks drift apart.
   void check_age() {
-    truth.catch_up();
     if (!good()) return;
     bool other = session() != truth.session;
     if (!other && next() > truth.md.size()) return;
@@ -203,7 +200,6 @@ size_t whole(std::string_view disk) {
 }
 
 void finish(Sim& sim, Truth& truth) {
-  truth.catch_up();
   for (NodeId i : {kWatch, kWatch + 1}) {
     auto* w = sim.node<Watcher>(i);
     sim.check(w->good() && w->session() == truth.session && w->next() == truth.md.size() + 1, "it healed but a receiver is still behind");
@@ -262,8 +258,20 @@ Scenario scenario(std::string name, u32 kinds, bool power) {
     sim.add("exchange", [] { return std::make_unique<Exchange>(); }, whole);
     for (int i = 0; i < 2; i++) sim.add("reader " + std::to_string(i), [&] { return std::make_unique<Watcher>(truth); });
     for (u16 i = 1; i <= 2; i++) sim.add("trader " + std::to_string(i), [&, i] { return std::make_unique<Clicker>(i, sim.seed() * 2 + i, power); });
-    while (sim.step(plan.active + plan.calm)) {}
+    // After every step, so that `when` is not the time a receiver happened to look.
+    while (sim.step(plan.active + plan.calm)) truth.catch_up();
     if (sim.failure().empty()) finish(sim, truth);
+  };
+  return s;
+}
+// Both receivers sleep through 700 ms of prices and wake to a pile of old ones.
+// Shows whether the ages are measured from when a change was logged: no receiver
+// was awake to see it.
+Scenario both_asleep(u32 kinds) {
+  Scenario s = scenario("feed, both receivers frozen at once", kinds, false);
+  s.aim = [](u64 seed) {
+    i64 t = 500 * kMs + i64(mix(seed) % u64(kSec));
+    return std::vector<Fault>{{Freeze, kWatch, 0, t, t + 700 * kMs, 0, seed, false, 0}, {Freeze, kWatch + 1, 0, t, t + 700 * kMs, 0, seed, false, 0}};
   };
   return s;
 }
@@ -272,10 +280,11 @@ Scenario scenario(std::string name, u32 kinds, bool power) {
 int main(int n, char** a) {
   name_seed_on_crash();
   Options o(n, a);
-  constexpr u32 kAll = (1u << kTroubles) - 1;
+  constexpr u32 kAll = (1u << kTroubles) - 1, kNoPower = kAll & ~(1u << Power);
   int bad = 0;
-  for (bool power : {false, true}) {
-    bad += explore(scenario(power ? "feed, machines lost too" : "feed", power ? kAll : kAll & ~(1u << Power), power), o);
+  for (auto& s : {scenario("feed", kNoPower, false), scenario("feed, machines lost too", kAll, true), both_asleep(kNoPower)}) {
+    bad += explore(s, o);
+    if (s.aim && !o.seed && o.runs >= 1000 && oldest < 90 * kMs) printf("the ages are measured wrong: nobody used a price near the limit\n"), bad++;
     printf("  receivers asked for %llu repairs and jumped by snapshot %llu times, %llu traders stopped\n  oldest prices called good: %.1f ms\n\n", (unsigned long long)repairs.exchange(0),
            (unsigned long long)jumps.exchange(0), (unsigned long long)stops.exchange(0), double(oldest.exchange(0)) / 1e6);
   }

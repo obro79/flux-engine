@@ -8,15 +8,19 @@
 //
 // What is pretended:
 //   program killed    Memory is gone, storage is kept. It can die between any
-//                     two calls to the World, not only between messages.
+//                     two calls to the World, not only between messages, and
+//                     also while it is starting.
 //   machine lost      The same, but unflushed storage is gone, cut at any byte,
-//                     or has holes, and the clock starts somewhere new.
+//                     or has holes, and the clock starts somewhere new. It can
+//                     happen while the program is already down.
 //   machine frozen    Time jumps between two calls to the World.
 //   machine slow      Each message or wake takes longer. The rest queue up.
 //   clock drift       A node's clock runs fast or slow. No two nodes agree on
 //                     what time it is even without this.
-// Not pretended: altered messages, storage that forgets what was flushed, full
-// disks, threads inside a node, and two nodes sharing one machine.
+// Not pretended: altered messages, storage that forgets what was flushed or
+// keeps the end of a flush that was cut short, full disks, threads inside a
+// node, and two nodes sharing one machine. In one piece of work with more than
+// 127 World calls, a fault never lands past the 127th.
 #pragma once
 #include <algorithm>
 #include <deque>
@@ -27,15 +31,6 @@
 #include "sim_faults.hpp"
 
 namespace flux::sim {
-struct Counts {
-  std::array<u64, kTroubles> faults{};  // Faults that really changed something.
-  u64 messages = 0, lost = 0, repeated = 0, late = 0, events = 0;
-  void operator+=(const Counts& o) {
-    for (size_t i = 0; i < kTroubles; i++) faults[i] += o.faults[i];
-    messages += o.messages, lost += o.lost, repeated += o.repeated, late += o.late, events += o.events;
-  }
-};
-
 class Sim : World {
   struct Dead {};  // Thrown out of a World call to stop a program in the middle of its work.
   enum What : u8 { Arrive, Ready, Begin, End, Restart };
@@ -63,9 +58,8 @@ class Sim : World {
     i64 busy = 0;        // Working until this.
     bool ready = false;  // A Ready event is on its way.
     std::deque<u32> inbox;
-    u32 armed = kNone;  // A fault waiting for its moment, `fuse` World calls from now.
-    u64 fuse = 0;
-    bool at_flush = false;  // Count only calls to flush(): the moment just before one is where most storage bugs hide.
+    u32 armed = kNone;  // A fault waiting for its moment.
+    u32 calls_left = 0;  // How many World calls away that is.
     // Its alarm: in its own time, and when that really is. Kept out of the event
     // queue because it is set far more often than it rings.
     i64 wake = kNever, wake_true = kNever;
@@ -100,7 +94,7 @@ class Sim : World {
     if (++counts_.events > most_events) return check(false, "it never settles: too many events"), false;
     if (alarm < next) {
       t_ = alarm;
-      m_[first].wake = m_[first].wake_true = kNever;
+      m_[first].wake_true = kNever;
       offer(first, kWakeUp);
     } else {
       std::pop_heap(heap_.begin(), heap_.end(), later);
@@ -122,7 +116,7 @@ class Sim : World {
   T* node(NodeId id) const { return static_cast<T*>(m_[id].node.get()); }
   std::string_view disk(NodeId id) const { return m_[id].disk; }
   u64 lives(NodeId id) const { return m_[id].lives; }  // Goes up each time it starts.
-  u64 deaths() const { return deaths_; }
+  u64 deaths() const { return deaths_; }  // Programs killed and machines lost, so far.
   const std::string& failure() const { return failure_; }
   u64 digest() const { return digest_; }  // Two runs with one digest did the same things.
   u64 seed() const { return seed_; }
@@ -189,8 +183,9 @@ class Sim : World {
   // Every call to the World is a chance to die or freeze just before it.
   void call(bool flushing = false) {
     Machine& m = m_[self_];
-    if (m.armed == kNone || (m.at_flush && !flushing) || m.fuse-- > 0) return;
+    if (m.armed == kNone) return;
     const Fault& f = faults_[m.armed];
+    if ((f.at_flush && !flushing) || m.calls_left-- > 0) return;
     if (f.what != Freeze) throw Dead{};
     hit_[m.armed] = true;
     m.armed = kNone;
@@ -200,10 +195,13 @@ class Sim : World {
 
   // --- How the world moves.
   static bool later(const Event& x, const Event& y) { return x.at != y.at ? x.at > y.at : x.order > y.order; }
-  void push(i64 at, What what, u32 who, u32 index = 0, u64 life = 0) {
-    heap_.push_back({at, order_++, what, who, index, life});
+  void push(i64 at, What what, u32 who, u32 index = 0, u64 life = 0) { plan({at, order_++, what, who, index, life}); }
+  void plan(Event e) {
+    heap_.push_back(e);
     std::push_heap(heap_.begin(), heap_.end(), later);
   }
+  // Keeps its place in the line, so a machine that is always busy cannot dodge it for ever.
+  void put_off(Event e, i64 until) { e.at = until, plan(e); }
   u32 put(std::string_view text) {
     if (free_.empty()) free_.push_back(u32(pool_.size())), pool_.emplace_back();
     u32 i = free_.back();
@@ -264,16 +262,17 @@ class Sim : World {
       if (e.what == Begin) push(f.until, End, e.who, e.index);
       if (m.node && m.wake != kNever) plan_wake(e.who);
     } else if (e.what == Begin) {
-      if (!m.node || m.armed != kNone) return;
+      bool at_once = !f.at_flush && !f.calls_later;
+      if (from > t_ && (at_once || m.armed != kNone)) return put_off(e, from);
+      if (m.armed != kNone) strike(e.who);  // One at a time: the earlier one waits for its moment no longer.
       m.armed = e.index;
-      m.at_flush = f.luck / 16 % 4 == 0;
-      m.fuse = m.at_flush ? 0 : f.luck % 8;
-      if (f.until != kNever) push(f.until, End, e.who, e.index);
-      if (!m.fuse && !m.at_flush && from == t_) strike(e.who);
-    } else if (m.armed == e.index) {
-      if (from > t_) return push(from, End, e.who, e.index);
+      m.calls_left = f.calls_later;
+      push(f.until == kNever ? t_ + 100 * kMs : std::max(t_, f.until), End, e.who, e.index);
+      if (at_once) strike(e.who);
+    } else if (m.armed == e.index) {  // It never did enough to reach the chosen moment.
       if (f.what == Freeze) return void(m.armed = kNone);
-      strike(e.who);  // It never did enough to reach the chosen moment.
+      if (from > t_) return put_off(e, from);
+      strike(e.who);
     }
   }
   // The armed fault happens now, between two pieces of work.
@@ -281,43 +280,38 @@ class Sim : World {
     Machine& m = m_[id];
     const Fault& f = faults_[m.armed];
     if (f.what != Freeze) return die(id, t_);
+    if (!m.node) return;  // Nothing to freeze yet. It is still armed, and will freeze as it starts.
     hit_[m.armed] = true;
     m.armed = kNone;
-    m.busy = f.until;
+    m.busy = std::max(t_, f.until);
     note("freezes", id);
   }
+  // Also for a program that is already down: its machine may be lost now, or stay down longer.
   void die(NodeId id, i64 when) {
     Machine& m = m_[id];
     const Fault& f = faults_[m.armed];
-    hit_[m.armed] = true;
+    bool lost = f.what == Power, was_up = m.node != nullptr;
+    hit_[m.armed] = was_up || lost || f.until > m.up_at;
+    deaths_ += was_up || lost;
     m.armed = kNone;
     m.node.reset();
-    m.life++, deaths_++;
+    m.life++;
+    m.busy = when;
     m.ready = false;
     m.wake = m.wake_true = kNever;
     for (u32 i : m.inbox)
       if (i != kWakeUp) free_.push_back(i);
     m.inbox.clear();
-    if (f.what == Power && before_loss) before_loss(id);
-    if (f.what == Power) lose_machine(m, id, f.luck, when);
-    note(f.what == Power ? "loses its machine" : "is killed", id);
-    m.up_at = f.until;
-    if (f.until != kNever) push(std::max(when + 1, f.until), Restart, id);
-  }
-  // Flushed bytes stay. Each later 512-byte sector may or may not have made it.
-  void lose_machine(Machine& m, NodeId id, u64 luck, i64 when) {
-    size_t loose = m.disk.size() - m.flushed;
-    if (loose) switch (mix(luck) % 4) {
-        case 0: m.disk.resize(m.flushed); break;
-        case 1: break;
-        case 2: m.disk.resize(m.flushed + mix(luck, 2) % loose); break;
-        case 3:
-          for (size_t i = m.flushed; i < m.disk.size(); i++)
-            if (mix(luck, 3, i / 512) & 1) m.disk[i] = 0;
-      }
-    m.flushed = m.disk.size();
-    digest_ = mix(digest_, crc32(m.disk.data(), m.disk.size()));
-    new_clock(m, id, when);
+    if (lost) {
+      if (before_loss) before_loss(id);
+      lose_unflushed(m.disk, m.flushed, f.luck);
+      m.flushed = m.disk.size();
+      digest_ = mix(digest_, crc32(m.disk.data(), m.disk.size()));
+      new_clock(m, id, when);
+    }
+    note(lost ? "loses its machine" : was_up ? "is killed" : "stays down", id);
+    m.up_at = std::max(m.up_at, f.until);
+    if (m.up_at != kNever) push(std::max(when + 1, m.up_at), Restart, id);
   }
   void offer(NodeId id, u32 thing) {
     Machine& m = m_[id];
@@ -332,6 +326,9 @@ class Sim : World {
   }
   void take(NodeId id, u32 thing) {
     if (thing == kWakeUp) {
+      Machine& m = m_[id];
+      if (local(m, t_) < m.wake) return;  // It rang while the node was busy, and the node has since asked for a later time.
+      m.wake = m.wake_true = kNever;
       note("wakes", id);
       return work(id, [&](Node& n) { n.wake(*this); });
     }
