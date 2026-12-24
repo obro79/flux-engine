@@ -133,9 +133,7 @@ class Show:
         name = moment.get("killed")
         if not name or self.run.alive(name) or (side == "recorder" and self.run.recording):
             return
-        if side == "leader":
-            self.run.follow_again(name)
-        self.run.start(name)
+        self.run.bring_back(name)
         moment["again"] = True
 
     def kill_recorder(self, run, moment):
@@ -153,7 +151,7 @@ class Show:
             return  # See replay.py.
         since = now_ns()
         moment["step"] = "returning"
-        run.start("A")
+        run.bring_back("A")
         wait_feeds(run, {"parts": ["A"]}, since)
         moment |= {**self.compare(run, now_ns(), before), "back": True}
 
@@ -176,7 +174,8 @@ class Show:
         return found
 
     def kill_leader(self, run, moment):
-        old = run.leader()
+        if not (old := run.leader()):
+            raise RuntimeError("the leader went before it could be killed")
         moment["killed"] = old
         sessions, began = set(run.traders["heard"]), time.monotonic()
         run.signal(old, signal.SIGKILL)
@@ -190,8 +189,7 @@ class Show:
         moment |= run.check_told([OTHER[old]])
         hold(run, now_ns() - (time.monotonic() - began) * 1e9)
         moment["step"] = "returning"
-        run.follow_again(old)
-        run.start(old)
+        run.bring_back(old)
         wait(run, lambda: run.whole() and run.released[old].seq >= self.behind.get(old, 1), 30, 0.05)
         moment |= {**run.check_told(list(OTHER)), "back": True}
 
@@ -365,7 +363,7 @@ class Show:
 
     def recorder_words(self, m):
         recorded = self.run.recording
-        if m["step"] == "calm":
+        if "killed" not in m:
             return "calm", "Both recorders listen to the same feed. Kill one, and the engine goes on with the other."
         if "first_ms" not in m:
             return "mend", "Recorder A is stopped."
