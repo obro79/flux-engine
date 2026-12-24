@@ -83,13 +83,13 @@ inline std::vector<Fault> make_faults(u64 seed, const Plan& plan, NodeId nodes) 
     // Lengths from a tenth of a millisecond up, short ones as likely as long ones.
     i64 most = plan.longest >> below(15);
     f.at = i64(below(u64(plan.active)));
-    // The worst failures come in pairs: hit the same machine again while it is
-    // still getting back on its feet.
-    if (!out.empty() && out.back().until < plan.active && below(4) == 0) {
-      f.at = std::min(plan.active - 1, out.back().until + i64(below(u64(kMs) << below(7))));
-      if (f.what < Kill || plan.mortal >> out.back().a & 1) f.a = out.back().a;
-      if (f.a == f.b) f.b = (f.a + 1) % nodes;
-    }
+    // The worst failures come together. One in four hits the machine that was
+    // just hit, as it gets back on its feet. One in eight comes at the same
+    // moment as the last one, wherever it falls: a shared power supply.
+    u64 pair = out.empty() || out.back().until >= plan.active ? 7 : below(8);
+    if (pair < 3) f.at = std::min(plan.active - 1, (pair < 2 ? out.back().until : out.back().at) + i64(below(u64(kMs) << below(7))));
+    if (pair < 2 && (f.what < Kill || plan.mortal >> out.back().a & 1)) f.a = out.back().a;
+    if (f.a == f.b) f.b = (f.a + 1) % nodes;
     f.until = std::min(plan.active, f.at + 100 * kUs + i64(below(u64(most))));
     f.luck = mix(seed, 0x10C4, n++);
     switch (f.what) {
@@ -118,7 +118,7 @@ struct Counts {
 
 class Sim : World {
   struct Dead {};  // Thrown out of a World call to stop a program in the middle of its work.
-  enum What : u8 { Arrive, Wake, Ready, Begin, End, Restart };
+  enum What : u8 { Arrive, Ready, Begin, End, Restart };
   struct Event {
     i64 at;
     u64 order;  // Ties go to whichever was planned first.
@@ -133,29 +133,35 @@ class Sim : World {
   static constexpr u32 kWakeUp = ~0u, kNone = ~0u;
   struct Machine {
     std::function<std::unique_ptr<Node>()> make;
+    std::function<size_t(std::string_view)> mend;
     std::string name;
     std::unique_ptr<Node> node;  // Empty while it is down.
     std::string disk;
     size_t flushed = 0;
-    u64 life = 0, wake_life = 0, lives = 0;
+    u64 life = 0, lives = 0;
     i64 up_at = 0;       // Not before this.
     i64 busy = 0;        // Working until this.
     bool ready = false;  // A Ready event is on its way.
     std::deque<u32> inbox;
     u32 armed = kNone;  // A fault waiting for its moment, `fuse` World calls from now.
     u64 fuse = 0;
-    i64 wake = kNever;  // In this machine's own time, like clock_local.
+    // Its alarm: in its own time, and when that really is. Kept out of the event
+    // queue because it is set far more often than it rings.
+    i64 wake = kNever, wake_true = kNever;
     i64 clock_true = 0, clock_local = 0, ppm = 0;
   };
 
  public:
   Sim(u64 seed, std::vector<Fault> faults, std::string* trace = nullptr) : seed_(seed), faults_(std::move(faults)), trace_(trace), hit_(faults_.size()) {}
 
-  // A machine and how to start its program. Call before the first step().
-  NodeId add(std::string name, std::function<std::unique_ptr<Node>()> make) {
+  // A machine and how to start its program. Call before the first step(). If the
+  // real program cuts a damaged end off its file before the Node sees it, `mend`
+  // does that here: it is given the bytes and says how many to keep.
+  NodeId add(std::string name, std::function<std::unique_ptr<Node>()> make, std::function<size_t(std::string_view)> mend = {}) {
     NodeId id = NodeId(m_.size());
     Machine& m = m_.emplace_back();
     m.make = std::move(make);
+    m.mend = std::move(mend);
     m.name = std::move(name);
     new_clock(m, id, 0);
     push(i64(mix(seed_, id, 0x57A7) % u64(kMs)), Restart, id);
@@ -165,13 +171,23 @@ class Sim : World {
   bool step(i64 end) {
     if (!begun_) begin();
     if (!failure_.empty()) return false;
-    if (heap_.empty() || heap_.front().at > end) return t_ = std::max(t_, end), false;
-    std::pop_heap(heap_.begin(), heap_.end(), later);
-    Event e = heap_.back();
-    heap_.pop_back();
-    t_ = e.at;
+    NodeId first = 0;
+    for (NodeId i = 1; i < m_.size(); i++)
+      if (m_[i].wake_true < m_[first].wake_true) first = i;
+    i64 alarm = m_.empty() ? kNever : m_[first].wake_true, next = heap_.empty() ? kNever : heap_.front().at;
+    if (std::min(alarm, next) > end) return t_ = std::max(t_, end), false;
     if (++counts_.events > most_events) return check(false, "it never settles: too many events"), false;
-    handle(e);
+    if (alarm < next) {
+      t_ = alarm;
+      m_[first].wake = m_[first].wake_true = kNever;
+      offer(first, kWakeUp);
+    } else {
+      std::pop_heap(heap_.begin(), heap_.end(), later);
+      Event e = heap_.back();
+      heap_.pop_back();
+      t_ = e.at;
+      handle(e);
+    }
     return failure_.empty();
   }
   void check(bool ok, std::string_view what) {
@@ -276,6 +292,8 @@ class Sim : World {
   }
   void begin() {
     begun_ = true;
+    for (auto& f : faults_)
+      if (f.a >= m_.size() || f.b >= m_.size()) throw std::logic_error("a fault names a node that was never added");
     sent_.resize(m_.size() * m_.size());
     last_.resize(m_.size() * m_.size());
     for (u32 i = 0; i < faults_.size(); i++)
@@ -287,6 +305,7 @@ class Sim : World {
       case Restart:
         if (m.node || m.up_at == kNever) return;
         if (t_ < m.up_at) return push(m.up_at, Restart, e.who);
+        if (m.mend) m.disk.resize(m.mend(m.disk)), m.flushed = std::min(m.flushed, m.disk.size());
         m.node = m.make();
         m.life++, m.lives++;
         m.busy = t_;
@@ -295,9 +314,6 @@ class Sim : World {
       case Arrive:
         if (!m.node || m.inbox.size() >= kInbox) return free_.push_back(e.index);
         return offer(e.who, e.index);
-      case Wake:
-        if (m.node && e.life == m.wake_life) m.wake = kNever, offer(e.who, kWakeUp);
-        return;
       case Ready: {
         if (!m.node || e.life != m.life) return;
         m.ready = false;
@@ -353,9 +369,9 @@ class Sim : World {
     hit_[m.armed] = true;
     m.armed = kNone;
     m.node.reset();
-    m.life++, m.wake_life++, deaths_++;
+    m.life++, deaths_++;
     m.ready = false;
-    m.wake = kNever;
+    m.wake = m.wake_true = kNever;
     for (u32 i : m.inbox)
       if (i != kWakeUp) free_.push_back(i);
     m.inbox.clear();
@@ -429,7 +445,7 @@ class Sim : World {
   }
   void plan_wake(NodeId id) {
     Machine& m = m_[id];
-    m.wake_life++;
+    m.wake_true = kNever;
     i64 from = self_ == id ? std::max(t_, cur_) : t_, wait = std::max<i64>(m.wake, 0) - local(m, from);
     if (wait > 3600 * kSec) return;  // An hour is for ever here.
     i64 at = from;
@@ -437,7 +453,7 @@ class Sim : World {
       at += wait * 1'000'000 / (1'000'000 + m.ppm);
       while (local(m, at) < m.wake) at++;
     }
-    push(at + i64(mix(seed_, id, order_) % u64(100 * kUs)), Wake, id, 0, m.wake_life);  // Timers are always a little late.
+    m.wake_true = at + i64(mix(seed_ + id, u64(at)) % u64(100 * kUs));  // Timers are always a little late.
   }
 
   void note(const char* what, u32 who, std::string_view text = {}, u32 other = kNone) {

@@ -3,6 +3,7 @@
 // machines have it on disk.
 //
 //   build/sim_log                     correct code must pass, every bug must be found
+//   build/sim_log hunt                how many runs each bug takes to find, 25 tries
 //   build/sim_log BUG [--seed N ...]  one of them, 0 is the correct code
 #include <set>
 
@@ -159,10 +160,28 @@ Scenario scenario(Bug bug) {
   };
   return s;
 }
+// One lucky seed proves little, so start from 25 different places.
+int hunt(u64 most) {
+  int bad = 0;
+  printf("runs until found, 25 tries each\n   median     worst    pretend hours at the median\n");
+  for (int b = 1; b < kBugs; b++) {
+    std::vector<u64> took;
+    for (u64 i = 0; i < 25; i++) {
+      u64 first = 1 + i * 1'000'000'000;
+      Tally t = search(scenario(Bug(b)), first, most, 8);
+      if (t.failed_seed) took.push_back(t.failed_seed - first + 1);
+    }
+    std::sort(took.begin(), took.end());
+    if (took.size() < 25) bad++, printf("  only %zu of 25 tries found it: %s\n", took.size(), kBugName[size_t(b)]);
+    else printf("%9llu %9llu %10.2f    %s\n", (unsigned long long)took[12], (unsigned long long)took[24], double(took[12]) * 6 / 3600, kBugName[size_t(b)]);
+  }
+  return bad != 0;
+}
 }  // namespace
 
 int main(int n, char** a) {
   name_seed_on_crash();
+  if (n > 1 && a[1] == std::string("hunt")) return hunt(2'000'000);
   bool one = n > 1 && isdigit(a[1][0]);
   Options o(n - one, a + one);
   if (one) return explore(scenario(Bug(std::stoi(a[1]) % kBugs)), o);

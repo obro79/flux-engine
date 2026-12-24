@@ -30,13 +30,14 @@ struct Outcome {
 
 // A node that crashes for real takes the process with it. Say which seed first.
 inline thread_local u64 running_seed = 0;
+inline void (*before_us[32])(int) = {};
 inline void name_seed_on_crash() {
-  for (int s : {SIGSEGV, SIGBUS, SIGABRT, SIGFPE, SIGILL, SIGTRAP}) signal(s, [](int sig) {
+  for (int s : {SIGSEGV, SIGBUS, SIGABRT, SIGFPE, SIGILL, SIGTRAP}) before_us[s] = signal(s, [](int sig) {
     char b[50] = "\ncrashed while running seed 00000000000000000000\n";
     u64 v = running_seed;
     for (int i = 48; i-- > 28; v /= 10) b[i] = char('0' + v % 10);
     (void)!write(2, b, 49);
-    signal(sig, SIG_DFL);
+    signal(sig, before_us[sig]);  // Then whatever would have happened, such as a sanitizer's report.
     raise(sig);
   });
 }

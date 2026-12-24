@@ -69,6 +69,9 @@ int links() {
   World2 wrong_way({{Cut, 1, 0, 0, kSec, 0, 1}});
   wrong_way.run(kSec);
   CHECK(wrong_way.b.got.size() == calm.b.got.size());
+  World2 one_way({{Cut, 0, 1, 0, kSec, 0, 1}});
+  one_way.run(kSec);
+  CHECK(one_way.b.got.empty());
   World2 both({{Split, 1, 0, kS, 5 * kS, 0, 1}});
   both.run(kSec);
   CHECK(both.b.got.size() > 450 && both.b.got.size() < 600);  // Healed afterwards.
@@ -152,7 +155,8 @@ int repeatable() {
   CHECK((k.faults[0].what == Cut) != (k.faults[1].what == Cut));
   CHECK(run_once(s, a.failed_seed, k.faults).failure == a.failure);
   // A node that reads something real is caught.
-  s.body = [body = s.body](Sim& sim) {
+  s.nodes = 1;
+  s.body = [](Sim& sim) {
     static std::atomic<u64> real{0};
     sim.add("c", [] { static thread_local Seen seen; struct Leak : Probe { using Probe::Probe; void wake(World& w) override { w.send(0, std::to_string(real++)); } }; return std::make_unique<Leak>(seen, false); });
     while (sim.step(kSec)) {}
