@@ -43,8 +43,15 @@ def first_answer(rig, since, seconds=20):
     return (Trader.heard[min(new())] - since) * 1000
 
 
-def refuses(rig, i):
-    """The machine that follows says no at once, and hangs up. It does not answer about prices."""
+def manners(rig):
+    """The leader lets a new program in on its first connection, and answers about prices. The
+    other machine does not answer, says no to a trader at once, and hangs up."""
+    i = rig.leader()
+    s = venue.call(rig.ports[i])
+    s.sendall(venue.command(venue.LOGIN, 0, 77, program=5))
+    assert venue.hear(s).what == venue.WELCOME
+    assert rig.follower.asked_of(rig.repair[i]), "the leader does not answer about prices"
+    i = 1 - i
     s = venue.call(rig.ports[i])
     s.sendall(venue.command(venue.LOGIN, 0, 77))
     assert venue.hear(s).why == venue.NOT_LOGGED_IN and venue.gone(s)
@@ -85,8 +92,7 @@ def cut(rig, rnd, times=10):
     """Cut the leader off from the other two. Everybody outside still reaches it."""
     rig.trade(rnd)
     rig.rest(0.3)
-    refuses(rig, 1 - rig.leader())
-    assert rig.follower.asked_of(rig.repair[rig.leader()]), "the leader does not answer about prices"
+    manners(rig)
     for _ in range(times):
         rig.rest(rnd.uniform(0.1, 0.6))
         old, mode = rig.leader(), rnd.choice(["hold", "close"])
