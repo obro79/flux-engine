@@ -67,7 +67,7 @@ class Follower {
       }
     }
     checked++;
-    wrong += state_->quote(coin_) != q;
+    wrong += state_->quote(coin_, q.fee) != q;
     quote = q;
   }
 };
