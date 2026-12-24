@@ -21,8 +21,9 @@ HERE = Path(__file__).parent
 RUNS = "5000"  # Of each part of sim_safe.
 SAFE, VENUE, FEED, PAIR = "safe.hpp", "venue.hpp", "feed.hpp", "pair.hpp"
 BUGS = [
-    ("tells what is not released yet", SAFE, "while (applied_ < pair_.released()) {", "while (applied_ < (speaks() ? pair_.last() : pair_.released())) {"),
+    ("tells what is not released yet", SAFE, "std::min(pair_.released(), applied_ + at_once_)", "std::min(speaks() ? pair_.last() : pair_.released(), applied_ + at_once_)"),
     ("counts only what has happened, not what is on its way", SAFE, "return pair_.newest_from(trader); }", "return VenueNode::newest(trader); }"),
+    ("stops when it has caught up only in part", SAFE, "return w.wake_at(w.now());  // More to do", "return w.wake_at(INT64_MAX);  // More to do"),
     ("speaks as soon as it won", SAFE, "return mine_ && session() == mine_;", "return mine_;"),
     ("an old leader tells a trader that the log lost a report", SAFE, "if (speaks() && !knows_more)", "if (speaks())"),
     ("prices carry the time now", SAFE, "return pair_.sure_at(w.now());", "return w.now();"),
@@ -64,7 +65,7 @@ REAL = [
     ("a second start changes the folder before it is refused", PROGRAM, "  const Lock only(dir,", "  if (false) Lock(dir,", "synced"),
     ("a new leader can not begin when the log is full", SAFE, "stored(c), is_session_mark(c));", "stored(c));", "full"),
     ("does not mind the journal of another machine", PAIR, "if (state_.whose != me_) throw", "if (false) throw", "swapped"),
-    ("lets in one trader for each round", DOOR, "size = 64 << 10; (fd =", "n = 0, size = 64 << 10; !n++ && (fd =", "crowd"),
+    ("lets in one trader for each round", DOOR, "n < kAtOnce && (fd =", "n < 1 && (fd =", "crowd"),
 ]  # fmt: skip
 
 

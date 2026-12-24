@@ -56,6 +56,7 @@ class SafeVenue : public VenueNode {
     void flush() override { w->flush(); }
   } peers_{kExchange}, clients_{0};
   pair::Pair pair_;
+  const u64 at_once_;  // Commands applied before it listens again.
   u64 applied_ = 0;  // Records of the pair's log that have happened here.
   u64 term_ = 0;     // The one we lead in, or 0.
   i64 mine_ = 0;     // The session we began in that term, or 0.
@@ -84,17 +85,23 @@ class SafeVenue : public VenueNode {
         put_forward(peers_, mark);
       }
     }
-    while (applied_ < pair_.released()) {
+    // A machine that restarts has its whole log to go through. In one go that would take
+    // a second for ten million records, and the other machine would think it is gone.
+    for (u64 end = std::min(pair_.released(), applied_ + at_once_); applied_ < end;) {
       Command c = command(++applied_);
       speaks() ? happened(clients_, c) : restore(c);
       if (c.t == mine_) clients_.wake_at(0);  // From here on we speak.
     }
   }
   void begin(World& w) { peers_.w = clients_.w = &w; }
-  void end(World& w) { w.wake_at(speaks() ? std::min(peers_.due, clients_.due) : peers_.due); }
+  void end(World& w) {
+    if (applied_ < pair_.released()) return w.wake_at(w.now());  // More to do, right after the messages that wait.
+    w.wake_at(speaks() ? std::min(peers_.due, clients_.due) : peers_.due);
+  }
 
  public:
-  SafeVenue(NodeId me, pair::Config config, u32 orders = kMaxOrders) : VenueNode(orders), pair_(me, config) {}
+  // 10,000 commands take about a millisecond.
+  SafeVenue(NodeId me, pair::Config config, u32 orders = kMaxOrders, u64 at_once = 10'000) : VenueNode(orders), pair_(me, config), at_once_(at_once) {}
 
   // Records are stored as a recorder stores them, so whatever reads a log can read ours.
   static std::string stored(const Command& c) {
@@ -139,8 +146,8 @@ class SafeVenue : public VenueNode {
     if (now >= peers_.due) {
       peers_.due = INT64_MAX;
       pair_.wake(peers_);
-      look();
     }
+    look();
     end(w);
   }
 };

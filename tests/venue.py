@@ -519,6 +519,8 @@ def question(kind, first=0, count=0, session=0):
 
 def flood(rig, rnd, levels=60_000):
     """Clients ask for snapshots, some for thousands of them, and read none. Others ask politely."""
+    # A small rented Mac has no network memory for 400 of them. TCP then waits up to 20 s to try again.
+    many = 100 if sys.platform == "darwin" and os.environ.get("CI") else 400
     rig.ready()
     s = call(rig.port, 1)
     for at in range(0, levels, 1000):
@@ -548,17 +550,17 @@ def flood(rig, rnd, levels=60_000):
     polite = Polite()
     alone, before, waits = min(polite.ask() for _ in range(5)), memory(), []
     # One answer for each would be 760 MB. Small buffers, because the machine's network memory is shared.
-    bad = [call(rig.ports[3], buffer=8192) for _ in range(400)]
+    bad = [call(rig.ports[3], buffer=8192) for _ in range(many)]
     late = Polite()
     for b in bad:
         b.sendall(question(4))
     last_in_line = late.ask()  # Everyone else came first and asked first.
-    # 400 answers for people who are cut off after 50 ms, 33 at a time, and the work of making them.
+    # Up to 400 answers for people who are cut off after 50 ms, 33 at a time, and the work of making them.
     assert last_in_line < 1500 + len(bad) * alone, f"who came last waited {last_in_line:.0f} ms"
     for b in bad:
         b.close()
     bad = []
-    for _ in range(200):
+    for _ in range(many // 2):
         b = call(rig.ports[3], buffer=8192)
         b.sendall(question(4))
         read(b, PACKET.size + levels * CHANGE.size)  # The exchange must not keep the room this took.

@@ -107,11 +107,11 @@ std::string in_life(u32 life, std::string_view m) { return std::string(bytes(lif
 // One machine: the thread that takes orders, and the one that answers for missing
 // changes. That one reads the released log a little later.
 struct Machine : Node {
-  SafeVenue venue;
+  SafeVenue venue;  // It applies 3 commands at a time, so that it is often caught up only in part.
   RepairNode repair{8, kRoom};  // It keeps so few changes that a follower sometimes needs a snapshot.
   u64 read = 0;
   Via out{[](World& w, NodeId to, std::string_view m) { to < 16 ? w.send(to, m) : w.send(kTrade + to % 4, in_life((to - 16) / 4, m)); }};
-  Machine(NodeId id, pair::Config c, bool syncs) : venue(id, c, kRoom) { out.syncs = syncs; }
+  Machine(NodeId id, pair::Config c, bool syncs) : venue(id, c, kRoom, 3) { out.syncs = syncs; }
   void start(World& w, std::string_view stored) override { venue.start(out.to(w), stored); }
   void wake(World& w) override { venue.wake(out.to(w)); }
   void receive(World& w, NodeId from, std::string_view m) override {
