@@ -31,7 +31,7 @@ CHUNK = 1 << 16
 
 def now_ns():
     """The same clock the recorder stamps its records with, so the two can be compared."""
-    return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW if sys.platform == "darwin" else time.CLOCK_MONOTONIC)
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW if sys.platform == "darwin" else time.CLOCK_BOOTTIME)
 
 
 AGES = ("engine_age_ms", "feed_age_ms")

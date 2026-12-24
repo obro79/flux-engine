@@ -802,15 +802,19 @@ int lost_boot_number() {
   const i64 boot = boot_number(d.path);
   LogWriter b(d.path, 'B', 1 << 20);
   fflush(stderr);
-  int real = dup(2), fake = open((d.path + "/said").c_str(), O_WRONLY | O_CREAT, 0644);
+  int real = dup(2), fake = open((d.path + "/said").c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
   dup2(fake, 2);
   boot_number(d.path);
-  CHECK(slurp(d.path + "/said").empty());
+  const auto early = slurp(d.path + "/said");
   std::filesystem::remove(d.path + "/boot");
   const i64 again = boot_number(d.path);
   dup2(real, 2);
   close(real), close(fake);
-  CHECK(again >= boot && has(slurp(d.path + "/said"), "boot was lost"));
+  if (!early.empty()) fprintf(stderr, "  too early: %s\n", early.c_str());
+  CHECK(early.empty());
+  const auto said = slurp(d.path + "/said");
+  if (again < boot || !has(said, "boot was lost")) fprintf(stderr, "  %lld after %lld, and it said: %s\n", (long long)again, (long long)boot, said.c_str());
+  CHECK(again >= boot && has(said, "boot was lost"));
   return 0;
 }
 
@@ -1143,14 +1147,16 @@ int full_disk_is_reported_early() {
   Dir d;
   auto out = d.path + "/said";
   fflush(stderr);
-  int real = dup(2), fake = open(out.c_str(), O_WRONLY | O_CREAT, 0644);
+  int real = dup(2), fake = open(out.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
   dup2(fake, 2);
   {
     LogWriter w(d.path, 'A', 4096);
+    auto says = [&](const char* what) { return until([&] { return w.tidy(), has(slurp(out), what); }); };
     room_for_files(false);
-    for (int i = 0; i < 100; i++) w.tidy(), usleep(1000);
+    says("Will keep trying");
     room_for_files(true);
-    for (int i = 0; i < 1500; i++) w.tidy(), usleep(1000);
+    says("at last");
+    until([&] { return w.tidy(), std::filesystem::exists(log_path(d.path, 'A', 4)); });
   }
   dup2(real, 2);
   close(real), close(fake);
@@ -1935,6 +1941,7 @@ int main(int argc, char** argv) {
            {"400 random kills lose nothing", random_kills}}) {
     if (argc > 1 && argv[1] != std::string(name)) continue;
     int r = 1;
+    clearerr(stderr);  // A test that allows no large files makes writing to it fail, if it goes to a file.
     try {
       r = test();
     } catch (const std::exception& e) {

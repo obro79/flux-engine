@@ -16,7 +16,7 @@ TESTS := unit crashes match feed pair_node
 HELPERS := pair_load pair_reader
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
-	set -e; for t in $(TESTS); do echo "== $$t"; $(OUT)/$$t; done
+	bad=0; for t in $(TESTS); do echo "== $$t"; $(OUT)/$$t || bad=1; done; exit $$bad
 # The failure simulator: checks itself, then the pair, then the exchange, then one on the other.
 sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed $(OUT)/sim_safe
 	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000 && $(OUT)/sim_safe --runs 3000

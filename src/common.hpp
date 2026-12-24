@@ -25,7 +25,7 @@ inline i64 now_ns() {  // Comparable between processes on one machine.
 #if defined(__APPLE__)
   clock_gettime(CLOCK_MONOTONIC_RAW, &t);  // The plain one only counts whole microseconds here.
 #else
-  clock_gettime(CLOCK_MONOTONIC, &t);
+  clock_gettime(CLOCK_BOOTTIME, &t);  // The plain one stops while the computer sleeps, and old prices would look fresh.
 #endif
   return i64(t.tv_sec) * 1'000'000'000 + t.tv_nsec;
 }
