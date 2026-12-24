@@ -17,7 +17,7 @@
 // One that hung before its first login looks new when it wakes up, and wins.
 //
 // That covers the death of the program. If the whole machine dies, the last
-// moments of the log may go with it (see pair.hpp for a second copy). Then the
+// moments of the log may go with it (safe.hpp runs it on two machines). Then the
 // exchange can not know what it lost, but it never hides it: every start is
 // written down as a new session, so a trader or follower who knows more than the
 // log does is told so.
@@ -70,6 +70,8 @@ class VenueNode : public Node {
     i64 program = 0;  // The newest program. Only it may trade.
     std::set<i64> replaced;  // All the ones before it. Kept for ever: nobody can tell when the last of them will wake up.
     NodeId at = 0;  // The connection on which it logged in last, or 0. Its reports go there.
+    NodeId asks = 0;  // The connection of a new program, while its login is on its way into the log,
+    i64 login = 0;    // and the time that login was stamped with, which no other record has.
     bool waiting = false;
   };
   Matcher book_;
@@ -80,6 +82,7 @@ class VenueNode : public Node {
   u64 md_first_ = 1;    // Number of the first of them.
   Session session_;
   i64 beat_ = 0;
+  i64 newest_t_ = 0;  // The highest time on any command.
   std::string packet_;
 
   // Does our log hold the last report this trader has? If report 58 from session
@@ -89,7 +92,8 @@ class VenueNode : public Node {
     return login.id == 0 || (login.id <= all.size() && all[login.id - 1].session == i64(login.target));
   }
   void apply(const Command& c, bool live) {
-    if (is_session_mark(c)) return session_.begin(c.t, md_first_);
+    newest_t_ = std::max(newest_t_, c.t);
+    if (is_session_mark(c)) return new_session(c);
     if (!is_order(c)) return new_program(c);
     events_.clear();
     book_.apply(c, events_);
@@ -105,8 +109,15 @@ class VenueNode : public Node {
     add_market_data(events_, c.t, md_);
     if (!live) md_first_ += md_.size(), md_.clear();
   }
+  void new_session(const Command& mark) {
+    // Only with a pair can a login be left over here: it was dropped with the lead.
+    for (auto& t : trader_) t.asks = 0;
+    session_.begin(mark.t, changes() + 1);
+  }
   void new_program(const Command& login) {
     Trader& t = trader_[login.trader];
+    // The same login can be in the log twice, when the first was slow to get there.
+    if (login.program == t.program || t.replaced.contains(login.program)) return;
     t.replaced.insert(t.program);
     t.program = login.program;
   }
@@ -116,6 +127,31 @@ class VenueNode : public Node {
     t.waiting = true;
     waiting_.push_back(who);
   }
+
+ protected:
+  // The four things that differ when the log is a pair of machines (safe.hpp).
+  // Puts a command at the end of the log. It has not happened before happened()
+  // is called. Our own log has it at once.
+  virtual void put_forward(World& w, const Command& c) {
+    w.append(bytes(c));
+    happened(w, c);
+  }
+  // The last command of this trader that was put forward.
+  virtual u64 newest(u16 trader) const { return trader_[trader].taken; }
+  // When this surely was the only exchange, and knew all that was ever published.
+  virtual i64 sure_at(World& w) { return w.now(); }
+
+  // A command is in the log for good, so now it happens. Results leave in wake().
+  void happened(World& w, const Command& c) {
+    apply(c, true);
+    Trader& t = trader_[c.trader];
+    if (t.asks && c.t == t.login) VenueNode::receive(w, std::exchange(t.asks, 0), bytes(c));  // Its login can be answered now.
+    w.wake_at(w.now());
+  }
+  // No two commands have the same time, and a later one always has a higher time,
+  // also when a machine with a slower clock takes over. Sessions rely on that:
+  // they are named by it.
+  i64 next_time(World& w, i64 after = 0) { return newest_t_ = std::max({w.now(), newest_t_ + 1, after + 1}); }
   void tell(World& w, NodeId to, u16 who, What what, Why why) {
     Trader& t = trader_[who];
     w.send(to, bytes(Report{0, w.now(), t.taken, t.reports.size(), 0, 0, session_.name, 0, 0, 0, who, what, why, 0, 0, kReportMagic}));
@@ -128,12 +164,12 @@ class VenueNode : public Node {
   bool logged_in(NodeId from, const Command& c) const {
     return c.trader < kTraders && trader_[c.trader].at == from && trader_[c.trader].program == c.program;
   }
+  // Whether to keep a connection: its trader is in, or the login is on its way into the log.
+  bool keeps(NodeId from, const Command& c) const { return logged_in(from, c) || (c.trader < kTraders && trader_[c.trader].asks == from); }
   void start(World& w, std::string_view stored) override {
     each_command(stored, [&](const Command& c) { restore(c); });
-    Command c = session_mark(w.now());
-    w.append(bytes(c));
-    restore(c);
-    w.wake_at(w.now());
+    put_forward(w, session_mark(next_time(w)));
+    w.flush();  // So the next start knows this name and takes a higher one, whatever its clock says.
   }
   void receive(World& w, NodeId from, std::string_view message) override {
     Command c;
@@ -144,10 +180,9 @@ class VenueNode : public Node {
     if (t.replaced.contains(c.program)) return tell(w, from, c.trader, What::Refused, Why::TakenOver);
     if (c.act == Act::Login) {
       if (!agrees(c)) return tell(w, from, c.trader, What::Refused, Why::UnknownReport);
-      if (c.program != t.program) {
-        c.t = w.now();
-        w.append(bytes(c));  // Before the welcome, or a restart could forget who was replaced.
-        apply(c, true);
+      if (c.program != t.program) {  // First the log, then the welcome. Or a restart could forget who was replaced.
+        t.asks = from, t.login = c.t = next_time(w);
+        return put_forward(w, c);
       }
       t.at = from;
       t.sent = c.id;
@@ -157,15 +192,14 @@ class VenueNode : public Node {
     }
     if (!logged_in(from, c)) return tell(w, from, c.trader, What::Refused, Why::NotLoggedIn);
     if (c.id <= t.taken) return tell(w, from, c.trader, What::Refused, Why::AlreadyDone);
-    if (c.id != t.taken + 1) return tell(w, from, c.trader, What::Refused, Why::NumberGap);
-    c.t = w.now();
-    w.append(bytes(c));  // First the log,
-    apply(c, true);      // then the book. Results leave in wake(), later still.
-    w.wake_at(c.t);
+    if (t.asks || c.id <= newest(c.trader)) return;  // A new program is coming in, or this one is on its way. Its report will tell.
+    if (c.id != newest(c.trader) + 1) return tell(w, from, c.trader, What::Refused, Why::NumberGap);
+    c.t = next_time(w);
+    put_forward(w, c);
   }
   // Sends whatever has built up. When busy, many commands share one packet.
   void wake(World& w) override {
-    i64 now = w.now();
+    const i64 now = w.now(), sure = sure_at(w);
     // The traders involved first: an answer is one send, and behind the public
     // lines it would wait for two. A trader far behind gets a slice each time, so
     // the others are not held up.
@@ -179,13 +213,13 @@ class VenueNode : public Node {
     waiting_.resize(left);
     for (size_t at = 0; at < md_.size(); at += kMdPerPacket) {
       u32 n = u32(std::min<size_t>(kMdPerPacket, md_.size() - at));
-      write_packet(packet_, Pack::Data, session_, now, md_first_ + at, &md_[at], n);
+      write_packet(packet_, Pack::Data, session_, sure, md_first_ + at, &md_[at], n);
       w.send(kLineA, packet_), w.send(kLineB, packet_);
     }
     md_first_ += md_.size();
     md_.clear();
     if (now >= beat_) {
-      write_packet(packet_, Pack::Heartbeat, session_, now, md_first_, nullptr, 0);
+      write_packet(packet_, Pack::Heartbeat, session_, sure, md_first_, nullptr, 0);
       w.send(kLineA, packet_), w.send(kLineB, packet_);
       beat_ = now + kBeat;
     }
@@ -214,7 +248,7 @@ class RepairNode : public Node {
   // the exchange has begun its new session, there is no true name to answer under.
   void follow(const Command& c, bool old = false) {
     if (is_session_mark(c)) {
-      if (!old) live_ = true;
+      live_ = !old;  // Not under a name that another machine gave out, either: its clock is another one.
       return session_.begin(c.t, last_ + 1);
     }
     events_.clear(), md_.clear();

@@ -3,7 +3,7 @@ MARCH ?= -march=native
 CXXFLAGS ?= -O2 -g
 FLAGS := -std=c++20 -pthread -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror $(MARCH) $(CXXFLAGS)
 OUT ?= build
-PROGRAMS := recorder engine tool exchange venue venue_client pair
+PROGRAMS := recorder engine tool exchange venue venue_client pair safe
 
 all: $(PROGRAMS:%=$(OUT)/%)
 $(OUT)/%: src/%.cpp $(wildcard src/*.hpp)
@@ -17,9 +17,9 @@ HELPERS := pair_load pair_reader
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
 	set -e; for t in $(TESTS); do echo "== $$t"; $(OUT)/$$t; done
-# The failure simulator: checks itself, then the pair, then the exchange.
-sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed
-	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000
+# The failure simulator: checks itself, then the pair, then the exchange, then one on the other.
+sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed $(OUT)/sim_safe
+	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000 && $(OUT)/sim_safe --runs 3000
 # Breaks the simulator one line at a time. Its own test has to notice each time.
 sim-planted:
 	python3 tests/sim_planted.py

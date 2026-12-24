@@ -37,9 +37,7 @@ class FeedNode : public Node {
     Packet h;
     std::string_view body;
     if (!read_packet(message, h, body)) return void(counts.damaged++);
-    if (h.session == session_.previous && h.session) return;  // A straggler. Ours is known to have replaced it.
-    // One from longer ago takes us back for a moment, and the next live packet
-    // mends that. Guessing which of two sessions is older could leave us deaf.
+    if (h.session < session_.name) return;  // A straggler, or a machine that does not know yet that it was replaced.
     if (h.session != session_.name) change_session(h, w.now());
     if (from == kLineA || from == kLineB) fresh_ = std::max(fresh_, h.sent);
     compare_clocks(h, w.now());
@@ -209,12 +207,15 @@ class FeedNode : public Node {
 //
 // A program that hung may have been replaced by a new one. When it wakes up the
 // exchange refuses it, and it stops with TakenOver.
+//
+// The exchange may be two machines, of which one leads. The other one refuses
+// everybody. Whoever hears nothing, or only a no, tries the next one.
 struct TakenOver : std::runtime_error {
   TakenOver() : std::runtime_error("another program is using this trader number") {}
 };
 class TraderNode : public Node {
  public:
-  explicit TraderNode(u16 trader) : who_(trader) {}
+  explicit TraderNode(u16 trader, u32 machines = 1) : who_(trader), machines_(machines) {}
   bool ready() const { return ready_; }  // Send nothing before this.
   size_t waiting() const { return pending_.size(); }
   u64 seen() const { return seen_; }
@@ -222,14 +223,14 @@ class TraderNode : public Node {
   u64 submit(World& w, Command c) {
     c.trader = who_, c.id = ++last_, c.program = program_, c.magic = kCommandMagic;
     pending_.push_back(c);
-    if (!lost_) w.send(kExchange, bytes(c));
+    if (!lost_) w.send(at_, bytes(c));
     if (pending_.size() == 1) quiet_until(w);
     return c.id;
   }
   void login(World& w, bool lost = true) {
-    lost_ = lost;
+    lost_ = lost, asked_ = true;
     Command c{0, seen_, u64(session_), program_, 0, 0, who_, Act::Login, 0, kCommandMagic};
-    w.send(kExchange, bytes(c));
+    w.send(at_, bytes(c));
     quiet_until(w);
   }
   void start(World& w, std::string_view) override {
@@ -239,15 +240,19 @@ class TraderNode : public Node {
   void wake(World& w) override {
     // With nothing outstanding, still look in now and then: a fill whose report
     // was lost would otherwise stay unknown until the next one.
-    login(w, lost_ || busy());
+    if (asked_) next_machine();  // Asked here, and was not let in.
+    login(w, asked_ || busy());
   }
+  // The connection broke, or could not be made. Log in once there is a new one.
+  void cut_off() { lost_ = true, next_machine(); }
+  NodeId machine() const { return at_; }
   void receive(World& w, NodeId, std::string_view message) override {
     Report r;
     if (message.size() != sizeof r) return;
     memcpy(&r, message.data(), sizeof r);
     if (r.magic != kReportMagic || r.trader != who_) return;
     if (r.what == What::Welcome) {
-      lost_ = false;
+      lost_ = asked_ = false;
       history_ = r.request;
       if (seen_ >= history_) ready_ = true;
       resent_ = r.order;
@@ -284,8 +289,9 @@ class TraderNode : public Node {
 
  private:
   static constexpr i64 kQuiet = 50'000'000, kIdle = 1'000'000'000;
+  void next_machine() { at_ = kExchange + (at_ - kExchange + 1) % machines_; }
   bool busy() const { return !ready_ || !pending_.empty(); }
-  void quiet_until(World& w) { w.wake_at(w.now() + (lost_ || busy() ? kQuiet : kIdle)); }
+  void quiet_until(World& w) { w.wake_at(w.now() + (asked_ || busy() ? kQuiet : kIdle)); }
   // Every command gets one answer, in order. So this is either history from before
   // this program was ready, or the answer to the oldest command still waiting.
   void answered(const Report& r) {
@@ -295,14 +301,18 @@ class TraderNode : public Node {
   }
   void resend(World& w, u64 taken) {
     for (auto& c : pending_)
-      if (c.id > taken) w.send(kExchange, bytes(c));
+      if (c.id > taken) w.send(at_, bytes(c));
   }
-  u16 who_;
+  const u16 who_;
+  const u32 machines_;
+  NodeId at_ = kExchange;  // The machine we are talking to.
   std::deque<Command> pending_;
   u64 last_ = 0, seen_ = 0, resent_ = 0;
   u64 history_ = 0;  // How many reports there were when we were last welcomed.
   i64 session_ = 0;  // Of the last report seen.
   i64 program_ = 0;
-  bool ready_ = false, lost_ = true;
+  bool ready_ = false;
+  bool lost_ = true;    // Send nothing before the next welcome.
+  bool asked_ = false;  // The last login has no welcome yet.
 };
 }  // namespace flux

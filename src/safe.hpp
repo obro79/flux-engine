@@ -1,0 +1,145 @@
+// The exchange on two machines. Once a trader was told "your order is in" or "you
+// traded", that stays true even if the machine that said it is destroyed.
+//
+// venue.hpp decides what an order does, pair.hpp keeps one log on two machines.
+// This puts the first on top of the second.
+//
+//   trader ---> the leader checks the number and the time, and puts the command
+//               at the end of the pair's log
+//               the pair copies it and RELEASES it: final, on both machines
+//               both machines now apply it, to books that were equal before
+//   trader <--- the leader sends the results
+//
+// Why nothing told is ever untrue. Only released commands are applied, everything
+// a trader or a price follower hears is worked out from applied commands, and the
+// same commands in the same order give the same results on both machines. So the
+// other machine needs no special step to take over. It already has it all.
+//
+// Who may speak. A new leader has every released record in its log, but not all of
+// it may be known to be released yet. If it spoke then, it could deny a report that
+// a trader holds. So first it writes a session mark into the log, and says nothing
+// before that mark is released, because then so is everything before it. (Raft: a
+// leader commits an entry of its own term first.)
+//
+// So every takeover is a new session. Followers do not need a snapshot for it, but
+// they must know, because the new machine's clock is another one.
+//
+// An old leader that is cut off goes on talking for a moment. All it can say was
+// released, so it is true, but it may be old news. Three things follow:
+//   prices    carry the last moment at which it surely led, and not the time
+//             now. A follower stops calling them good after 100 ms, as always.
+//   orders    are put forward, never released, and so never answered. A trader who
+//             waits tries the other machine. (TraderNode)
+//   logins    of a trader who knows more than it does are sent to the other machine.
+//             A new program is let in once its login is released, so never here.
+//
+// If the lead is lost, what was put forward may be dropped or may still happen.
+// Nobody was told either. Traders send it again under the same number, and the
+// pair's log takes each number once.
+#pragma once
+#include "log.hpp"
+#include "pair.hpp"
+#include "venue.hpp"
+
+namespace flux {
+class SafeVenue : public VenueNode {
+  // The outside world as one of our two halves sees it: with an alarm of its own.
+  struct Half : World {
+    World* w = nullptr;
+    NodeId first;  // What to add to a node's number.
+    i64 due = 0;
+    explicit Half(NodeId n) : first(n) {}
+    i64 now() override { return w->now(); }
+    void send(NodeId to, std::string_view m) override { w->send(first + to, m); }
+    void wake_at(i64 t) override { due = t; }
+    void append(std::string_view record) override { w->append(record); }
+    void flush() override { w->flush(); }
+  } peers_{kExchange}, clients_{0};
+  pair::Pair pair_;
+  u64 applied_ = 0;  // Records of the pair's log that have happened here.
+  u64 term_ = 0;     // The one we lead in, or 0.
+  i64 mine_ = 0;     // The session we began in that term, or 0.
+
+  // The pair keeps each client's records in order, without holes, once. So every
+  // trader is two clients of it: one for orders, whose numbers are the trader's own,
+  // and one for logins and session marks, which are only counted.
+  static NodeId client(const Command& c) { return is_order(c) ? c.trader : kTraders + c.trader; }
+  void put_forward(World&, const Command& c) override {
+    pair_.put_forward(peers_, client(c), pair_.newest_from(client(c)) + 1, stored(c));
+  }
+  u64 newest(u16 trader) const override { return pair_.newest_from(trader); }  // Goes back by itself when records are dropped.
+  i64 sure_at(World& w) override { return pair_.sure_at(w.now()); }
+
+  // After every call to the pair: what did it change?
+  void look() {
+    const u64 led = pair_.role() == pair::Pair::Leader ? pair_.term() : 0;
+    if (led != std::exchange(term_, led)) {
+      mine_ = 0;
+      if (led) {
+        // Later than all that is in the log, released or not.
+        Command mark = session_mark(next_time(peers_, pair_.last() ? command(pair_.last()).t : 0));
+        mine_ = mark.t;
+        put_forward(peers_, mark);
+      }
+    }
+    while (applied_ < pair_.released()) {
+      Command c = command(++applied_);
+      speaks() ? happened(clients_, c) : restore(c);
+      if (c.t == mine_) clients_.wake_at(0);  // From here on we speak.
+    }
+  }
+  void begin(World& w) { peers_.w = clients_.w = &w; }
+  void end(World& w) { w.wake_at(speaks() ? std::min(peers_.due, clients_.due) : peers_.due); }
+
+ public:
+  SafeVenue(NodeId me, pair::Config config, u32 orders = kMaxOrders) : VenueNode(orders), pair_(me, config) {}
+
+  // Records are stored as a recorder stores them, so whatever reads a log can read ours.
+  static std::string stored(const Command& c) {
+    Rec r{};
+    r.len = sizeof c, r.kind = Frame, r.t = c.t;
+    return std::string(bytes(r)).append(bytes(c));
+  }
+  Command command(u64 seq) const {
+    Command c;
+    memcpy(&c, pair_.entry(seq).data.data() + sizeof(Rec), sizeof c);
+    return c;
+  }
+  // Whether we lead, and everything ever released has happened here.
+  bool speaks() const { return mine_ && session() == mine_; }
+  i64 mine() const { return mine_; }
+  u64 applied() const { return applied_; }
+  const pair::Pair& pair() const { return pair_; }
+  std::string take_refusal() { return pair_.take_refusal(); }
+
+  void start(World& w, std::string_view disk) override {
+    begin(w);
+    pair_.start(peers_, disk);
+    end(w);
+  }
+  void receive(World& w, NodeId from, std::string_view message) override {
+    begin(w);
+    if (from >= kExchange && from <= kExchange + pair::kWitness) {
+      pair_.receive(peers_, from - kExchange, message);
+      look();
+    } else if (Command c; message.size() == sizeof c) {
+      memcpy(&c, message.data(), sizeof c);
+      const bool knows_more = c.act == Act::Login && c.trader < kTraders && c.id > reports(c.trader).size() && i64(c.target) >= session();
+      if (speaks() && !knows_more) VenueNode::receive(clients_, from, message);
+      else if (c.magic == kCommandMagic && c.trader < kTraders) tell(w, from, c.trader, What::Refused, Why::NotLoggedIn);
+    }
+    end(w);
+  }
+  void wake(World& w) override {
+    begin(w);
+    const i64 now = w.now();
+    if (speaks() && now >= clients_.due) VenueNode::wake(clients_);  // Before the pair, which may wait for the disk.
+    if (now >= peers_.due) {
+      peers_.due = INT64_MAX;
+      pair_.wake(peers_);
+      look();
+    }
+    end(w);
+  }
+};
+}  // namespace flux

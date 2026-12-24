@@ -13,7 +13,7 @@
 // Every start of the exchange is a new session, and names the one before it.
 // Numbers normally carry on across sessions. But if the whole machine died, the
 // log may have lost its end, and the new session hands out some numbers again.
-// The names are how anyone can tell.
+// The names are how anyone can tell. A later session has a higher name, always.
 #pragma once
 #include <bit>
 #include <string_view>
@@ -49,10 +49,10 @@ struct Packet {
   u32 magic;
   u32 count;    // How many Md follow. AskRange: how many are wanted, or 0 to ask only for a Heartbeat.
   u64 first;    // Number of the first one. Heartbeat: the next number to come. Snapshot: the last number it includes.
-  i64 session;  // Set at each start of the exchange. A name only: a later one may be lower.
+  i64 session;  // Set at each start of the exchange. A later one is higher.
   i64 previous; // The session before it in the log, or 0.
   u64 since;    // The first number given out in this session.
-  i64 sent;     // The sender's clock when this was sent.
+  i64 sent;     // The sender's clock when this was sent. On lines A and B with a pair: when it last surely led.
   i64 asked;    // An answer repeats the `sent` of its question.
   Pack kind;
   u8 zero[3];
@@ -80,7 +80,9 @@ inline constexpr u32 kMdPerPacket = 42;             // 1,408 bytes: fits one Eth
 inline constexpr u32 kMaxAsk = 4096;                // The most one repair answer holds.
 inline constexpr u32 kMaxPacketMd = 2 * kPrices;    // A snapshot of a book with every price in use.
 
-// Who a message is from or to. Order connections get numbers from 16 up.
+// Who a message is from or to. Order connections get numbers from 16 up. With a
+// pair, kExchange and the number after it are its two machines, and then comes
+// the witness.
 inline constexpr u32 kLineA = 1, kLineB = 2, kRepair = 3, kExchange = 4;
 
 template <class T>

@@ -84,6 +84,9 @@ class Pair : public Node {
   bool agreed() const { return agreed_; }  // The witness has stored the leader's note.
   i64 heard_leader() const { return heard_leader_; }
   i64 heard_witness() const { return heard_[kWitness]; }  // Leader only.
+  // The last moment at which this copy surely was the only leader. Since then another
+  // may have won. Alone it is sure until now: the witness lets no other copy win.
+  i64 sure_at(i64 now) const { return alone() && agreed_ ? now : asked_at_; }
   u64 newest_from(NodeId client) const { return log_.newest_from(client); }  // Its last record here, released or not.
   std::string take_refusal() { return std::exchange(refused_, {}); }  // A client record it would not take, and why.
 
@@ -295,11 +298,12 @@ class Pair : public Node {
     m.seq = probe_;
     m.seq_term = log_.term_at(probe_);
     std::string body;
-    m.asked = ++asked_;
+    m.asked = asked_ = std::max(asked_ + 1, u64(w.now()));
     if (records) batch_ = asked_, sent_ = probe_, body = log_.batch(sent_, last());
     say(w, to, m, body);
   }
   void confirmed(World& w, NodeId from, const Msg& m) {
+    asked_at_ = std::max(asked_at_, i64(m.asked));  // It was still in our term when it got this, so nobody led in a later one.
     if (from == kWitness) {
       heard_[from] = w.now();
       agreed_ = m.note == state_.note;
@@ -422,7 +426,8 @@ class Pair : public Node {
   u64 match_ = 0;    // The other copy has stored everything up to here.
   u64 probe_ = 0;    // Where it is asked to compare its log with ours. Equal to match_ once they agree.
   u64 sent_ = 0;     // The last record on its way to it, in the batch below.
-  u64 asked_ = 0;    // Counts the messages that need an answer.
+  u64 asked_ = 0;    // Numbers the messages that need an answer, by when they were sent.
+  i64 asked_at_ = 0;  // The newest one that anybody has answered in this term.
   u64 batch_ = 0;    // Which of them carried the last batch.
   u64 answered_ = 0;  // The newest one that the other copy has answered.
   u64 floor_ = 0;    // The end of our log when we won. Any of it may have been released.

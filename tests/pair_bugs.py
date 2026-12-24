@@ -23,6 +23,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 FIRST = (1, 1_000_001, 2_000_001)
 RULES, LOG, FORMAT, FILES, PROGRAM = "pair.hpp", "pair_log.hpp", "pair_msg.hpp", "pair_files.hpp", "pair.cpp"
+SOCKETS = "pair_net.hpp"
 # Four more were tried and are not here, because they turned out to be harmless.
 #   A voter answers a request for an old term: its answer carries the newer term,
 #   and the asker gives up when it sees that.
@@ -85,22 +86,22 @@ REAL = [
     ("calls every bad place in the journal damage", FORMAT, "return stored.find(stored_form(kSynced, {}), whole(stored)) != std::string_view::npos;", "return whole(stored) < stored.size();", "torn"),
     ("does not sync at restart", RULES, "flush(w);  // Rule 1.", "must_store_ = false, durable_ = last();  // Rule 1.", "unsynced"),
     ("does not look at a newer note that is shown", RULES, " || (shown.newer_than(state_.note) && shown.allows(who))", "", "witness"),
-    ("does not say that the witness is gone", PROGRAM, "now - node.heard_witness() < 2 * config.quiet", "true", "witness"),
+    ("does not say that the witness is gone", SOCKETS, "now - node.heard_witness() < 2 * quiet", "true", "witness"),
     ("forgets that the disk is blank", PROGRAM, "while (rejoin && !config.blank)", "while (false)", "blank"),
     ("does not check R at the start", PROGRAM, "    pair::mend_released_log(args.str(\"dir\"), node, file_bytes);\n", "", "holes"),
     ("checks R only against itself", FILES, "if (!in_journal(node, r)) return", "if (false) return", "old_files"),
     ("keeps nothing of an old R", FILES, "std::filesystem::create_hard_link(", "if (false) std::filesystem::create_hard_link(", "old_files"),
     ("throws a damaged R away instead of writing it again", FILES, "log.seq() < end;", "end = 0, false;", "readers"),
-    ("a message that is still arriving is no sign of life", PROGRAM, "    if (peer) peer_[l.id].heard", "    if (peer && l.in.size() < 100'000) peer_[l.id].heard", "slow_line"),
-    ("does not say that a message is arriving", PROGRAM, "if (peer && !l.in.empty()) send(l.id, {});", "", "slow_line"),
-    ("uses a message with a wrong checksum", PROGRAM, "if (crc32(m.data(), m.size()) != f.crc) return", "if (false) return", "refusals"),
+    ("a message that is still arriving is no sign of life", SOCKETS, "    if (peer) peer_[l.id].heard", "    if (peer && l.in.size() < 100'000) peer_[l.id].heard", "slow_line"),
+    ("does not say that a message is arriving", SOCKETS, "if (peer && !l.in.empty()) send(l.id, {});", "", "slow_line"),
+    ("uses a message with a wrong checksum", SOCKETS, "if (crc32(m.data(), m.size()) != f.crc) return", "if (false) return", "refusals"),
     ("two programs may own one journal", FILES, "fd_ < 0 || flock(fd_, LOCK_EX | LOCK_NB)", "fd_ < 0", "refusals"),
     ("a witness that lost its votes may vote again", PROGRAM, "if (rejoin && me == pair::kWitness)", "if (false)", "refusals"),
-    ("does not say that a disk is blank", PROGRAM, "return p.blank() ? \"following with", "return false ? \"following with", "refusals"),
-    ("does not say that nothing is released", PROGRAM, "return p.agreed() ? \"leading ALONE", "return true ? \"leading ALONE", "refusals"),
+    ("does not say that a disk is blank", SOCKETS, "return p.blank() ? \"following with", "return false ? \"following with", "refusals"),
+    ("does not say that nothing is released", SOCKETS, "return p.agreed() ? \"leading ALONE", "return true ? \"leading ALONE", "refusals"),
     ("one name for the new disks of all starts", PROGRAM, "config.blank = u64(random()) << 32 | random()", "config.blank = 1", "blank"),
-    ("refuses without a word", PROGRAM, "    fprintf(stderr, \"pair %u: refused", "    if (false) fprintf(stderr, \"pair %u: refused", "big"),
-    ("says every time that it refused something", PROGRAM, "if (now() - complained_ < 1'000'000'000) return void(unsaid_++);", "", "big"),
+    ("refuses without a word", SOCKETS, "    fprintf(stderr, \"pair %u: refused", "    if (false) fprintf(stderr, \"pair %u: refused", "big"),
+    ("says every time that it refused something", SOCKETS, "if (now() - complained_ < 1'000'000'000) return void(unsaid_++);", "", "big"),
     ("no message over 4 MB", FORMAT, "kMaxMessage = kBatch + kMaxRecord + 1024", "kMaxMessage = 4 << 20", "big"),
 ]  # fmt: skip
 
