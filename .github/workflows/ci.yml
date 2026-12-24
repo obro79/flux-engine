@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        part: [checks, programs, pair, two machines]
+    name: ${{ matrix.part }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build everything with warnings as errors
+        run: make -k -j4 all tests CXX=clang++
+      # A step runs even if one before it failed: one run should tell everything.
+      - name: Unit tests
+        if: (success() || failure()) && matrix.part == 'checks'
+        run: make check CXX=clang++
+      - name: Unit tests with memory and undefined-behaviour checks
+        if: (success() || failure()) && matrix.part == 'checks'
+        run: >-
+          make -j4 check CXX=clang++ OUT=build-asan
+          CXXFLAGS="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
+      - name: Failure simulator
+        if: (success() || failure()) && matrix.part == 'checks'
+        run: make sim CXX=clang++
+      - name: Kill, cut, damage and freeze the market data engine
+        if: (success() || failure()) && matrix.part == 'programs'
+        run: python3 tests/break_it.py
+      - name: The same for the exchange
+        if: (success() || failure()) && matrix.part == 'programs'
+        run: python3 tests/venue.py
+      - name: The same for the pair
+        if: (success() || failure()) && matrix.part == 'pair'
+        run: python3 tests/pair.py
+      - name: The same for the exchange on two machines
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/safe.py --kills 20

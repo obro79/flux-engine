@@ -1,1 +1,5 @@
 build*/
+__pycache__
+.venv/
+study/
+.claude/

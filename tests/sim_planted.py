@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Breaks the simulator in one place at a time and checks that tests/sim_self.cpp
-notices. Run from engine/: python3 tests/sim_planted.py [WORD, to try only the names with it]
+notices. Run from the top folder: python3 tests/sim_planted.py [WORD, to try only the names with it]
 
 First the code as it is has to pass. Otherwise every break would seem noticed.
 Works on copies, never on your files. A line that is no longer in the source is

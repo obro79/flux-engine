@@ -6,8 +6,10 @@
 import { execFileSync } from "node:child_process";
 import { openSync, readSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { subscribeDepth } from "../../web/depth.mjs";
-import { routeImpact } from "../../web/router.mjs";
+// The browser code is in the Flux repo: FLUX_WEB=/path/to/Flux/web node tests/parity.mjs ...
+const web = process.env.FLUX_WEB ?? "../../Flux/web";
+const { subscribeDepth } = await import(new URL(`${web}/depth.mjs`, import.meta.url));
+const { routeImpact } = await import(new URL(`${web}/router.mjs`, import.meta.url));
 
 const VENUES = ["coinbase", "kraken", "bitstamp", "bitfinex"];
 const ASSETS = "BTC ETH SOL XRP DOGE ADA LINK AVAX LTC SUI XLM DOT".split(" ");

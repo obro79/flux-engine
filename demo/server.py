@@ -20,7 +20,7 @@ from pathlib import Path
 from stage import Refused, Stage
 
 HERE = Path(__file__).resolve().parent
-WEB = HERE.parent.parent / "web"
+WEB = HERE.parent / "web"
 FILES = {  # Everything this server will ever hand out.
     "/": (HERE / "page.html", "text/html; charset=utf-8"),
     "/page.css": (HERE / "page.css", "text/css; charset=utf-8"),
