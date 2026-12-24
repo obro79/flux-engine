@@ -107,8 +107,8 @@ def crowd(rig, rnd, traders=200):
     with concurrent.futures.ThreadPoolExecutor(traders) as threads:
         list(threads.map(come, everybody))
         rig.rest(0.3)
-        rig.signal(rig.leader(), KILL)
-        killed = time.monotonic()
+        old, killed = rig.leader(), time.monotonic()  # Before, because dying takes a while too.
+        rig.signal(old, KILL)
         waited = sorted((t - killed) * 1000 for t in threads.map(come, everybody))
     assert waited[-1] < 3000, f"the first trader was let in after {waited[0]:.0f} ms, the last after {waited[-1]:.0f}"
     return {"traders": traders, "first_in_ms": round(waited[0]), "last_in_ms": round(waited[-1]), **rig.finish()}
