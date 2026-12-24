@@ -122,9 +122,11 @@ int run_verify(const Args& args) {
   std::array<std::vector<bool>, kStreams> got;
   std::array<std::array<u64, 2>, kStreams> top{};
   std::array<u64, 2> only{}, frames{};
+  u64 made = 0;
   std::array<std::array<std::vector<bool>, kStreams>, 2> by;
   merge(dir, [&](int s, const Rec& r, const char* payload) {
     state->apply(s, r, payload);
+    if (r.kind == End) made = r.src;  // The only proof that the last messages arrived.
     if (r.kind != Frame || !r.src || r.stream >= kStreams) return;
     auto& v = by[size_t(s)][r.stream];
     if (v.size() <= r.src) v.resize(r.src * 2);
@@ -141,6 +143,7 @@ int run_verify(const Args& args) {
       only[0] += a && !b;
       only[1] += b && !a;
     }
+  if (made > sent) missing += made - sent;
   printf("{\"answers_checked\":%" PRIu64 ",\"answers_wrong\":%" PRIu64 ",\"messages\":%" PRIu64 ",\"missing\":%" PRIu64
          ",\"only_a\":%" PRIu64 ",\"only_b\":%" PRIu64 ",\"broken_a\":%" PRIu64 ",\"broken_b\":%" PRIu64 ",",
          answers, wrong, sent, missing, only[0], only[1], state->side[0].bad, state->side[1].bad);

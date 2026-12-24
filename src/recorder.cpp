@@ -67,6 +67,10 @@ int main(int argc, char** argv) try {
         while (have - at >= sizeof(Wire)) {
           Wire w;
           memcpy(&w, buf.data() + at, sizeof w);
+          if (head_crc(w) != w.head) {
+            broken = "damaged header";
+            break;
+          }
           if (w.len > kMaxPayload) {
             broken = "message too large";
             break;

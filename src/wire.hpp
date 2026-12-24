@@ -8,6 +8,7 @@
 #include <sys/socket.h>
 
 #include <csignal>
+#include <cstddef>
 #include <cstdlib>
 #include <map>
 
@@ -21,9 +22,11 @@ struct Wire {
   u8 fmt;
   i64 sent;
   u64 src;
-  u32 crc, pad;  // CRC of the payload, so a damaged link is caught here.
+  u32 crc;   // Of the payload.
+  u32 head;  // CRC of the 28 bytes above. A damaged length must be caught before it is waited for.
 };
 static_assert(sizeof(Wire) == 32);
+inline u32 head_crc(const Wire& w) { return crc32(&w, offsetof(Wire, head)); }
 
 inline sockaddr_in local(int port) {
   sockaddr_in a{};
