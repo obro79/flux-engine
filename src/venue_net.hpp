@@ -64,7 +64,8 @@ class Pipe {
  public:
   bool more = false;     // A whole message is waiting in in_.
   i64 heard = now_ns();  // When it last had something to say.
-  i64 owed = 0;          // Since when it has had something to read. Only means anything while held() is not 0.
+  i64 owed = 0;          // Since when it has had something to read. Once held() is 0 it has taken that.
+  i64 turn = now_ns();   // When it last had a turn. A newcomer stands behind everyone who waits.
 
   explicit Pipe(int fd) : fd_(fd) { tune(fd); }
   Pipe(const Pipe&) = delete;
@@ -138,7 +139,7 @@ class Pipe {
 //   crowds         only kMost connections are open at once, so that there are
 //                  always files left for the log. One that says nothing for
 //                  kPatience, or leaves something unread for as long, is closed.
-//                  Honest clients speak every second.
+//                  Taking what it is sent is a sign of life too.
 class Door {
  public:
   static constexpr size_t kMost = 512;  // Twice the number of traders there can be.
@@ -149,7 +150,7 @@ class Door {
   int fd_;
   Framing framing_;
   bool waits_;
-  NodeId next_ = 16, last_ = 0;  // The next number to give out, and who had the last turn.
+  NodeId next_ = 16;  // The next number to give out.
   std::map<NodeId, std::unique_ptr<Pipe>> open_;
   std::vector<pollfd> polls_;
   std::vector<NodeId> talkers_;
@@ -176,10 +177,10 @@ class Door {
   }
   // Waits up to `ms` for something new, then gives one round of turns. A turn is
   // an equal part of the round, and at least one message. With 4 talkers a turn is
-  // 50 us. With 500 it is one message. If the round ends before everyone had a
-  // turn, the next round goes on after the last one served. So nobody waits
-  // longer than for one turn of each of the others. on_message ends a connection
-  // by throwing std::invalid_argument.
+  // 50 us. With 500 it is one message. Whoever had no turn for the longest time
+  // goes first. So nobody waits longer than for one turn of each of the others,
+  // however many come and go. on_message ends a connection by throwing
+  // std::invalid_argument.
   void serve(int ms, const std::function<void(NodeId, std::string_view)>& on_message) {
     polls_.assign(1, {fd_, POLLIN, 0});
     for (auto& [id, p] : open_) {
@@ -198,10 +199,11 @@ class Door {
       if (speaks) p->heard = now, talkers_.push_back(id);
       k++;
     }
-    std::rotate(talkers_.begin(), std::upper_bound(talkers_.begin(), talkers_.end(), last_), talkers_.end());
+    std::sort(talkers_.begin(), talkers_.end(), [&](NodeId a, NodeId b) { return open_[a]->turn < open_[b]->turn; });
     for (NodeId id : talkers_) {
       if (now >= end || (waits_ && held_ > kFull)) break;
-      Pipe& p = *open_[last_ = id];
+      Pipe& p = *open_[id];
+      p.turn = now;
       const i64 stop = now + kRound / i64(talkers_.size());
       auto go_on = [stop, first = true]() mutable { return std::exchange(first, false) || now_ns() < stop; };
       if (!p.read(framing_, go_on, [&](std::string_view m) { on_message(id, m); })) {
@@ -220,7 +222,7 @@ class Door {
       Pipe& p = *i->second;
       bool ok = p.flush();
       if (p.held()) ok &= now - p.owed <= (full ? kHurry : kPatience);
-      else ok &= now - p.heard <= kPatience;
+      else ok &= now - std::max(p.heard, p.owed) <= kPatience;
       if (!ok) kicked++;
       held_ += ok ? p.held() : 0;
       i = ok ? std::next(i) : open_.erase(i);

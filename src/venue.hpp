@@ -13,7 +13,8 @@
 // two must never trade in turns, each on what it believes the orders to be. So
 // the first login of every program is written to the log too, and a program that
 // was replaced is refused for good, whatever connection it comes on and however
-// often the exchange restarts.
+// often the exchange restarts. The rule knows only programs that logged in once.
+// One that hung before its first login looks new when it wakes up, and wins.
 //
 // That covers the death of the program. If the whole machine dies, the last
 // moments of the log may go with it (see pair.hpp for a second copy). Then the

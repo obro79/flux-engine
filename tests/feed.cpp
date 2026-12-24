@@ -687,6 +687,61 @@ void long_line() {
   for (int i = 0; i < 12; i++) door.serve(1000, [&](NodeId, std::string_view) { heard++, usleep(500'000); }), door.flush();
   CHECK(heard == 12);  // The first few have been silent since, and may be gone by now.
 }
+// One client asks again and again. Others connect, ask once and leave, so that
+// there is always somebody new. It still waits for one turn of each at most.
+void newcomers() {
+  const int port = free_port();
+  Door door(port, eight, true);
+  Caller first(port);
+  first.say(1);
+  std::map<NodeId, std::unique_ptr<Caller>> others;
+  NodeId next = 17;
+  int waited = 0, heard = 0;
+  for (int i = 0; i < 300; i++) {
+    if (others.size() < 3) others[next] = std::make_unique<Caller>(port), others[next++]->say(1);
+    door.serve(100, [&](NodeId id, std::string_view) {
+      busy_wait(300'000);  // Longer than a round.
+      if (id == 16) return heard++, waited = 0, first.say(1);
+      others.erase(id);
+      CHECK(++waited <= 6);
+    });
+    door.flush();
+  }
+  CHECK(heard > 40);
+}
+// Three clients that say nothing more for over five seconds. One takes what it is
+// sent, as a trader whose large order is filled bit by bit. It stays. One never
+// reads, though there is always something new for it. One is sent nothing.
+void silence() {
+  const int port = free_port();
+  Door door(port, eight, false);
+  Caller listens(port), hangs(port), idle(port);
+  for (int i = 0; i < 3; i++) door.serve(1000, [](NodeId, std::string_view) {});
+  door.send(17, std::string(4 << 20, 'x'));  // More than the kernel takes.
+  size_t taken = 0;
+  char text[1024];
+  for (const i64 t = now_ns(); now_ns() - t < 6'500'000'000; usleep(20'000)) {
+    door.send(16, "12345678"), door.send(17, "12345678");
+    door.flush();
+    if (ssize_t n = recv(listens.fd, text, sizeof text, MSG_DONTWAIT); n > 0) taken += size_t(n);
+    door.serve(0, [](NodeId, std::string_view) {});
+  }
+  CHECK(door.kicked == 2 && taken > 100 * 8);
+  door.send(16, "12345678"), door.flush();
+  CHECK(recv(listens.fd, text, sizeof text, 0) > 0);
+}
+// While a client leaves much unread, its next question stays where it is, also
+// one that is still in the kernel.
+void not_asked() {
+  const int port = free_port();
+  Door door(port, eight, false);
+  Caller c(port);
+  door.serve(1000, [](NodeId, std::string_view) {});
+  door.send(16, std::string(4 << 20, 'x')), door.flush();
+  c.say(1);
+  usleep(100'000);
+  for (int i = 0; i < 10; i++) door.serve(1, [](NodeId, std::string_view) { CHECK(false); }), door.flush();
+}
 // The machine runs short of network buffers for a moment. That is no reason to
 // hang up. macOS says so with ENOBUFS, which a full socket of this kind gives too.
 void no_buffers() {
@@ -717,6 +772,7 @@ int main(int argc, char** argv) {
   turns();
   hoarder(false), hoarder(true);
   long_line();
+  newcomers(), silence(), not_asked();
   no_buffers();
   for (u64 i = 0; i < worlds; i++, seed++) world(i < 3);
   printf("ok   %llu worlds, %llu kills, %llu jumps by snapshot, %llu commands lost to power cuts, %llu traders told so,\n     %llu packets that ended half way through a command, %llu programs that found another using their number\n",
