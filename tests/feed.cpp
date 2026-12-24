@@ -653,6 +653,21 @@ void turns() {
     CHECK(all - before <= 20);
   }
 }
+// Traders come all at once after a takeover, and hang up if they are not let in soon.
+// So one round lets in everybody who waits, up to the most there can be.
+void all_at_once() {
+  need_files(1200);
+  const int port = free_port();
+  Door door(port, eight, false);
+  std::vector<std::unique_ptr<Caller>> callers;
+  size_t heard = 0;
+  int rounds = 0;
+  while (callers.size() < 500) {
+    for (int i = 0; i < 50; i++) callers.push_back(std::make_unique<Caller>(port)), callers.back()->say(1);  // No more than can wait outside.
+    for (; heard < callers.size(); rounds++) door.serve(5000, [&](NodeId, std::string_view) { heard++; });
+  }
+  CHECK(rounds < 200);
+}
 // One client leaves far too much unread. Its next questions have to wait. A door
 // for orders goes on taking them from everyone else. A door for large answers waits until it has cut that
 // client off, which must not take long, and somebody who only waits for their
@@ -769,7 +784,7 @@ int main(int argc, char** argv) {
   far_behind();
   for (size_t heard = 0; heard < 5; heard++) forgotten(heard);
   signal(SIGPIPE, SIG_IGN);
-  turns();
+  turns(), all_at_once();
   hoarder(false), hoarder(true);
   long_line();
   newcomers(), silence(), not_asked();
