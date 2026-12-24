@@ -655,8 +655,8 @@ def late_proof(v, change):
     v.until("the page to say so", lambda s: s["unread"] and s["faults"][0]["step"] == "checking", stage.FRESH + 5)
     time.sleep(1)
     assert "proof" not in v.fault(drop) and not v.state["sure"], v.state
-    for i in range(stage.LINES - 1):
-        v.hit_when_free("cut", "AB"[i % 2])
+    for _ in range(stage.LINES - 1):
+        v.hit_when_free("cut", "A")  # Never both feeds at once, or more would really be lost.
     assert v.press("cut", "A")[0] == 409, "a line still waiting for its proof would have been dropped"
     v.until("both feeds", lambda s: not v.stage.busy)
     v.stage.run.up["B"].kill()
