@@ -1,6 +1,7 @@
 # Design decisions
 
 Each entry says what the problem was, what was chosen, what was rejected and why, and what the choice costs.
+What is marked (tried) was built first and dropped. Everything else was rejected by argument, without building or timing it.
 File names are in `src/`. How to run the tests is in [README.md](README.md).
 
 Contents: [the log](#the-log) · [coming back](#coming-back-after-a-crash) · [books and answers](#books-and-answers) · [threads](#threads-and-delay) · [the exchange](#the-exchange) · [the pair](#the-pair) · [testing](#testing)
@@ -10,19 +11,19 @@ Contents: [the log](#the-log) · [coming back](#coming-back-after-a-crash) · [b
 ### 1. Everything is rebuilt from a numbered log
 **Problem.** A program can die at any moment, and its memory goes with it.
 **Choice.** Write each input down first, in one numbered file. State is a pure function of that file, so it can be built again. Replays also check answers that were given earlier.
-**Rejected.** A database: it does the same job with a server, a round trip and more to explain. Saving only the state: then nobody can check how it came about.
-**Cost.** Code that decides may not read a clock, a random number or an address. A long log makes a long restart, so there are checkpoints (6). The exchange has none yet.
+**Rejected.** A database: a server costs a round trip for each message. One inside the program, like SQLite, does not, but it is made for changing and finding rows, and here records are only added and read in order. Saving only the state: then nobody can check how it came about.
+**Cost.** Code that decides may not read a clock, a random number or an address. The time goes into the log with the input, and is read from there. A long log makes a long restart, so there are checkpoints (6). The exchange has none yet.
 
 ### 2. A mapped file, and the first eight bytes last (`log.hpp`)
 **Problem.** Readers in other programs must never see half a record, and the writer must not wait for them.
 **Choice.** The file is mapped into memory. A record is copied in, and its first eight bytes (length and checksum) are stored last, in one atomic step. Zero there means "not finished". The operating system owns the pages, so they survive `kill -9`.
-**Rejected.** `write()` for each record: a system call per message, and a reader can see part of one. A queue in shared memory: gone after a crash, and it can fill up.
+**Rejected.** `write()` for each record: a system call per message, and a reader can see part of one. A queue in shared memory: a full one makes the writer wait or drop something, and a reboot empties it.
 **Cost.** A mapped file on a full disk kills the program that writes to it, so space must be set aside first (3).
 
 ### 3. A file is whole and on the disk before it has a name (`disk.hpp`)
 **Problem.** After a power cut, new files showed records of deleted files, with good checksums. The disk had given their space to the new files. In the power cut test 8 of 8 copies failed to start.
 **Choice.** Fill a new file with zeros, force it to the disk, then rename it to its log name. So a lost page reads as zeros, and a file that is missing or empty always means damage. Three files are made ahead by another thread.
-**Rejected.** Only reserving the space, which is what failed. A mark at the start of each page: it would work, but every reader would have to know it.
+**Rejected.** Only reserving the space (tried): that is what failed. A mark at the start of each page: it would work, but every reader would have to know it.
 **Cost.** Every file is written twice. When the recorder is fed as fast as it can go, it stores about a third less than before this change.
 
 ### 4. Two checksums for each record
@@ -34,8 +35,8 @@ Contents: [the log](#the-log) · [coming back](#coming-back-after-a-crash) · [b
 ### 5. The disk is asked once a second, not for each record
 **Problem.** Forcing data to the disk takes about 5 ms on this laptop.
 **Choice.** Another thread does it once a second (`--sync-ms`), and at once for a finished file. The page in use is left for the next time, because a page that is being saved cannot be written to.
-**Rejected.** A sync for each record: safe against power cuts, and a thousand times slower. None at all: then nobody can say how much a power cut takes.
-**Cost.** A power cut loses about the last second. A killed program loses nothing. Losing nothing at all takes a second machine (the pair).
+**Rejected.** A sync for each record: at 5 ms each that is 200 records a second. A sync for each group before anybody hears of it: safe on one machine, and every answer waits those 5 ms. The pair pays that, the exchange does not. None at all: then nobody can say how much a power cut takes.
+**Cost.** A power cut loses about the last second. A killed program loses nothing. Losing nothing takes waiting for the disk before each answer. Losing nothing with the machine itself gone takes a second one (the pair).
 
 ## Coming back after a crash
 
@@ -54,7 +55,7 @@ Contents: [the log](#the-log) · [coming back](#coming-back-after-a-crash) · [b
 ### 8. A rebuild must end at one record, or start over
 **Problem.** Several threads read the same log, each for its own assets, while a recorder may be repairing it. One thread read the old file and one the repaired one, and their books were put together.
 **Choice.** All read to the end, then all go on to the furthest record that any of them reached. Then number, place and header CRC must be equal. If not, start over.
-**Rejected.** A barrier between threads: that was the first version, and it did not see the repair. A lock on the log during a rebuild: then an engine could hold up a recorder.
+**Rejected.** A barrier between threads (tried): it did not see the repair. A lock on the log during a rebuild: then an engine could hold up a recorder.
 **Cost.** In a rare case the rebuild is done twice.
 
 ### 9. Pruning asks what is still needed
@@ -86,7 +87,7 @@ Kraken's checksum covers ten levels, so only ten are used for prices there.
 
 ### 13. An answer says exactly what it was made from
 **Problem.** "The engine showed a wrong price" must be a question with an answer.
-**Choice.** Each answer has the number and the header CRC of the last record it used from each log. `flux-tool verify` replays to that place and compares every field. A second version in Python, which shares no code, does the same.
+**Choice.** Each answer has the number and the header CRC of the last record it used from each log. `flux-tool verify` replays to that place and compares every field. A second version in Python, which shares no code, does the same for the fake exchange's logs. It reads only Kraken's format, the one that exchange speaks.
 **Rejected.** A log file with text: nobody replays it.
 **Cost.** 80 bytes for each saved answer. By default one in a thousand is saved. It proves that the engine repeats itself. It does not prove that the rule is right.
 
@@ -101,7 +102,7 @@ Kraken's checksum covers ten levels, so only ten are used for prices there.
 ### 15. The board has one writer for each slot, and no lock (`shared.hpp`)
 **Problem.** Other programs read answers, and a paused reader must never hold up the engine.
 **Choice.** A version number that is odd during a write. A reader that sees it change tries again. The data is copied as atomic words, because plain bytes would be a data race.
-**Rejected.** A mutex in shared memory: a reader that dies while holding it stops the engine.
+**Rejected.** A mutex in shared memory: a reader that is paused while holding it stops the engine.
 **Cost.** A reader may have to try again. It sees only the newest answer, not each one.
 
 ### 16. When overloaded, answer less often and skip nothing
@@ -113,15 +114,15 @@ Kraken's checksum covers ten levels, so only ten are used for prices there.
 ### 17. Sleeping by default, spinning if you ask for it
 **Problem.** Waking a sleeping thread takes tens of microseconds.
 **Choice.** `--spin yes` keeps a core busy instead. It is off by default.
-**Rejected.** Spinning always: on a crowded laptop it lost to sleeping, because the programs took turns on the fast cores.
-**Cost.** One whole core for each program that spins.
+**Rejected.** Spinning always (tried): on a crowded laptop it lost to sleeping, because the programs took turns on the fast cores.
+**Cost.** One whole core for each thread that spins: one for a recorder, and two for an engine with two workers.
 
 ## The exchange
 
 ### 18. One thread, one order of events (`match.hpp`)
 **Problem.** Who was first must have one answer.
-**Choice.** One command in, events out, on one thread. Prices are whole ticks and an index into an array. Three levels of bits find the best price. Orders are linked in time order. Everything is allocated at the start.
-**Rejected.** A tree of prices: right for a wide range that is mostly empty, slower here. Locks and several threads: they would wait for each other.
+**Choice.** One command in, events out, on one thread. Prices are whole ticks and an index into an array. Three levels of bits find the best price. Orders are linked in time order. The core allocates everything at the start.
+**Rejected.** A tree of prices: right for a wide range that is mostly empty. It was not timed here. Locks and several threads: they would wait for each other.
 **Cost.** One instrument for each program, prices from 1 to 262,143 ticks, and about 110 MB for each copy of the book. The program has two, one for repair.
 
 ### 19. A command is logged before anybody hears of its result (`venue.hpp`)
@@ -132,8 +133,8 @@ Kraken's checksum covers ten levels, so only ten are used for prices there.
 
 ### 20. Every start is a new session with a name
 **Problem.** After a power cut the log may lack its end. The same change numbers were given to other changes, and followers kept wrong prices and called them good.
-**Choice.** Each start writes a mark in the log and names the session before it. Followers and traders who know more than the log are told so. A follower that is not past the start of the new session keeps its book.
-**Rejected.** A session only when damage is found: the loss may not show. A list of old sessions to ignore: a late packet could put the live one on it.
+**Choice.** Each start writes a mark in the log and names the session before it. Followers and traders who know more than the log are told so. A follower that knew the session before, and is not past the start of the new one, keeps its book.
+**Rejected.** A session only when damage is found: the loss may not show. A list of old sessions to ignore (tried): a late packet could put the live one on it.
 **Cost.** The exchange admits a loss. It does not prevent it.
 
 ### 21. Prices on two multicast lines, with a repair service beside them (`feed.hpp`)
@@ -145,26 +146,26 @@ Kraken's checksum covers ten levels, so only ten are used for prices there.
 ### 22. "Good" prices are judged by when they were sent
 **Problem.** A slow follower that works through old packets hears something all the time and looks fresh.
 **Choice.** A price is good if no known change is missing, the last command is complete, and the newest packet was sent less than 100 ms ago. Clocks are compared by timing a question, which gives a bound on the safe side.
-**Rejected.** "Heard from lately". Clocks set by a time service: they can be wrong without a sign.
+**Rejected.** "Heard from lately" (tried): that is the problem above. Clocks set by a time service: they can be wrong without a sign.
 **Cost.** Good prices are sometimes called old. A change that nobody has mentioned yet cannot be known.
 
 ### 23. A replaced program never comes back
 **Problem.** A trader's program hangs, a new one takes over, the old one wakes up.
 **Choice.** Each start of a program has a name. Its first login goes into the log. From then on the one before it is refused, on any connection and after any restart.
-**Rejected.** "The newest connection wins": the old program reconnected and threw out its replacement.
+**Rejected.** "The newest connection wins" (tried): the old program reconnected and threw out its replacement.
 **Cost.** Names are kept for ever. A program that hung before its first login looks new when it wakes up, and wins.
 
 ### 24. A round of turns has a fixed length (`venue_net.hpp`)
 **Problem.** Five hundred busy connections, each with a fair turn, made one honest order wait up to a tenth of a second.
-**Choice.** All turns together last 200 microseconds, with at least one message each. Whoever waited longest goes first. A connection that is not logged in is closed. One that does not read is not served, and is cut off when too much waits.
-**Rejected.** A fixed turn for each: fair, and still slow. A thread for each connection: the core would need a lock.
+**Choice.** All turns together last 200 microseconds, with at least one message each. Whoever waited longest goes first. A connection that is not logged in is closed. One that does not read is not served. It is cut off after 5 seconds, or after 50 ms once 64 MB wait in all.
+**Rejected.** A fixed turn for each (tried): fair, and still slow. A thread for each connection: the core would need a lock.
 **Cost.** 250 logged-in programs that never pause still slow an order to 1 or 2 ms.
 
 ## The pair
 
 ### 25. Two copies and a small third voter (`pair.hpp`)
 **Problem.** Losing the machine must not lose a record that somebody has seen. And silence looks the same whether the partner died or the cable was cut.
-**Choice.** A record is released once both copies have it on disk. To lead takes two votes of three. The third is a witness that keeps no records.
+**Choice.** A record is released once both copies have it on disk, or one copy alone after it has written that down (26). To lead takes two votes of three. The third is a witness that keeps no records. The shape is old: two copies and a witness, with Raft's elections.
 **Rejected.** Two machines alone: both may act, and then there are two logs. Three full copies (plain Raft): the better known way, and it needs a third machine with all the data. A lease: it needs clocks that can be trusted, and a program can freeze between the check and the act.
 **Cost.** One rule that Raft does not need (26). It stops when two of three are gone.
 
@@ -172,12 +173,12 @@ Kraken's checksum covers ten levels, so only ten are used for prices there.
 **Problem.** The witness has no log, so it cannot tell whether a candidate has everything.
 **Choice.** Before a leader releases anything alone it writes "only me", and the witness stores it. When the partner has caught up, it writes "either". A voter refuses a copy that its note rules out, unless that copy shows a newer note.
 **Rejected.** The witness counts records: a count does not say which ones. Never releasing alone: then one lost machine stops the service.
-**Cost.** If the only copy that the note allows is gone, the pair stops for good and says so. There is no command to force it.
+**Cost.** If the only copy that the note allows is gone, the pair stops until it is back, and says so. If its disk is lost, that is for good. There is no command to force it.
 
 ### 27. Store first, then speak, also after a restart
 **Problem.** A killed witness read back a note that was never synced, and confirmed it. Then the power went.
 **Choice.** Nothing is said that rests on bytes that are not synced. A restarted node syncs what it found before it says anything. A replaced disk gets a random name and counts for nothing until a leader has filled it and the witness has confirmed the leader's note anew.
-**Rejected.** Letting an empty disk join like a slow follower: it had forgotten its votes, and once it was elected and all released records were lost.
+**Rejected.** Letting an empty disk join like a slow follower (tried): it had forgotten its votes, and once it was elected and all released records were lost.
 **Cost.** Each batch waits for two disks. `--flush os` leaves that out and then does not survive a power cut.
 
 ## Testing
@@ -190,14 +191,15 @@ Kraken's checksum covers ten levels, so only ten are used for prices there.
 
 ### 29. A guarantee needs a test that fails when it is broken
 **Problem.** Tests that pass prove little. In the first version 19 of 40 planted bugs went unnoticed.
-**Choice.** Plant bugs one at a time and look at what catches them. `tests/pair_bugs.py` and `tests/sim_planted.py` keep the list. The clean code has to pass first, or every plant would seem to be caught.
+**Choice.** Plant bugs one at a time and look at what catches them. `tests/pair_bugs.py` and `tests/sim_planted.py` keep the lists. The clean code has to pass first, or every plant would seem to be caught. `sim_planted.py` checks that by itself. Before `pair_bugs.py`, run `make sim` and `tests/pair.py`.
 **Rejected.** Counting covered lines: a line can run without anybody checking what it did.
-**Cost.** Many hours of machine time, and somebody has to think of the bugs.
+**Cost.** Machine time: ten minutes for the simulator's 107 bugs, and well over an hour for the pair's 63 on a busy laptop. And somebody has to think of the bugs.
 
 ## Known weak places
 
 - The pair holds its whole log in memory and never trims its journal. One batch is on its way at a time.
 - The exchange has no checkpoint, no passwords and one instrument, and it does not use the pair yet.
 - A change deep in a large Coinbase book moves up to 128 KB in memory.
+- The live tests use a fake exchange that speaks only Kraken's format. The other three formats rest on unit tests and one recording.
 - Everything was measured on one macOS laptop. Core pinning for Linux is written and has never been tried.
 - Power cuts were imitated, on a copied disk image and in the simulator.
