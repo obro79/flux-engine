@@ -288,7 +288,8 @@ int reboot_board_looks_alive() {
     Status s{};
     s.ready = 1;
     s.at = s.last[0] = s.last[1] = now_ns() + 1'000'000 * i64(1'000'000'000);
-    board->status.write(s);
+    board->workers = 1;
+    board->worker[0].status.write(s);
   }
   auto v = output("tool view --dir " + d.path);
   double age = field(v, "engine_age_ms");
