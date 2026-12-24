@@ -299,7 +299,7 @@ void random_run(u64 seed, Totals& sum) {
       case 6: for (auto& x : t.m) for (bool& c : x.cut) c = false; break;
       case 7: case 8: t.fuse[a] = int(t.between(1, 200)); break;
       case 9: t.m[a].kill_at_sync = true; break;
-      case 10: if (a != pair::kWitness && !t.blank_disks) t.replace_disk(a); break;
+      case 10: if (a != pair::kWitness && t.blank_disks < 2) t.replace_disk(a); break;
       default: t.boot(a);
     }
     if (t.rnd() % 3 == 0) t.boot(NodeId(t.rnd() % kMachines));
@@ -454,6 +454,88 @@ void lying_disk_is_refilled() {
   expect(t.copy(b)->last() + 100 > t.copy(a)->last() && !t.copy(a)->alone(), "the copy was not refilled");
   settle(t);
 }
+// The same, but the disk lies while the copy is still being filled, so the leader is
+// already alone and its note does not change. It must start over with that copy.
+void lying_disk_is_filled_from_the_start() {
+  Town t(7);
+  NodeId a = wait_leader(t), b = a ^ 1;
+  t.go(300 * kMs);
+  t.crash(b, false);
+  t.go(400'000 * kMs);  // About 20 MB behind, so 20 messages.
+  std::string old = t.m[b].disk;
+  u64 before = t.copy(a)->last();
+  t.boot(b);
+  u64 start = t.copy(b)->last();
+  wait_until(t, "the first part arrives", [&] { return t.copy(b)->last() > start; });
+  t.go(3 * kMs);  // The leader has heard that this much is stored.
+  expect(t.copy(b)->last() < before && t.copy(a)->alone(), "the story needs a copy that is still being filled");
+  t.crash(b, false);
+  t.m[b].disk = old, t.m[b].safe = old.size(), t.m[b].ends.clear();
+  t.boot(b);
+  t.go(10'000 * kMs);
+  expect(t.copy(b)->last() + 100 > t.copy(a)->last() && !t.copy(a)->alone(), "the copy was not refilled");
+}
+// A copy that was refilled must know so after a restart, or it could never take over.
+void refilled_copy_remembers() {
+  Town t(4);
+  NodeId a = wait_leader(t), b = a ^ 1;
+  t.go(500 * kMs);
+  t.replace_disk(b);
+  t.go(3000 * kMs);
+  expect(!t.copy(a)->alone(), "the story needs a refilled copy");
+  t.crash(a, true);
+  t.crash(b, true);
+  t.boot(b);
+  t.go(3000 * kMs);
+  expect(t.copy(b)->role() == Pair::Leader, "a copy that had everything did not take over after a restart");
+}
+// Copy b no longer hears the leader, but the witness does. Nobody may be thrown out.
+void deaf_copy_does_no_harm() {
+  Town t(4);
+  NodeId a = wait_leader(t);
+  t.go(500 * kMs);
+  t.m[a].cut[a ^ 1] = true;
+  t.go(5000 * kMs);
+  expect(t.leader.size() == 1, "a copy that hears nothing threw out a healthy leader");
+}
+// Records never stop coming. A copy that comes back must still become level.
+void catches_up_under_load() {
+  Town t(4);
+  t.client()->every = kMs / 20;
+  NodeId a = wait_leader(t), b = a ^ 1;
+  t.go(500 * kMs);
+  t.crash(b, false);
+  t.go(500 * kMs);
+  t.boot(b);
+  t.go(5000 * kMs);
+  expect(!t.copy(a)->alone(), "under steady load the leader stayed alone");
+}
+// What a program that shares a Node with the pair relies on, such as an exchange: it
+// puts a command forward, learns when it is final, and learns that the lead was lost.
+void shares_a_node() {
+  Town t(9);
+  t.crash(3, false);  // Only the program's own commands here.
+  constexpr NodeId kTrader = 77;
+  NodeId a = wait_leader(t), b = a ^ 1;
+  t.go(500 * kMs);
+  const u64 term = t.copy(a)->term(), first = t.copy(a)->last() + 1;
+  expect(!t.copy(b)->put_forward(t.m[b], kTrader, 1, "x"), "a follower took a command");
+  expect(!t.copy(a)->put_forward(t.m[a], kTrader, 2, "x"), "a command was taken out of order");
+  expect(t.copy(a)->put_forward(t.m[a], kTrader, 1, "buy") && !t.copy(a)->put_forward(t.m[a], kTrader, 1, "buy"), "a command was not taken exactly once");
+  expect(t.copy(a)->newest_from(kTrader) == 1 && t.copy(a)->released() < first, "a command was final before anybody stored it");
+  t.go(100 * kMs);
+  for (NodeId i : {a, b}) expect(t.copy(i)->released() == first && t.copy(i)->entry(first).data == "buy", "a command was not released on both machines");
+
+  for (NodeId x : {b, pair::kWitness}) t.m[a].cut[x] = t.m[x].cut[a] = true;
+  expect(t.copy(a)->put_forward(t.m[a], kTrader, 2, "lost"), "the story needs a leader that does not know yet");
+  t.go(2000 * kMs);
+  expect(t.copy(a)->released() == first && t.copy(a)->role() != Pair::Leader, "a leader that was cut off did not say that it lost the lead");
+  expect(t.copy(b)->role() == Pair::Leader && t.copy(b)->term() > term && t.copy(b)->newest_from(kTrader) == 1, "the new leader knows a command nobody told it");
+  expect(t.copy(b)->put_forward(t.m[b], kTrader, 2, "sent again"), "the new leader did not take the command");
+  for (NodeId x : {b, pair::kWitness}) t.m[a].cut[x] = t.m[x].cut[a] = false;
+  t.go(2000 * kMs);
+  for (NodeId i : {a, b}) expect(t.copy(i)->newest_from(kTrader) == 2 && t.copy(i)->entry(t.copy(i)->released()).data == "sent again", "a command that was dropped did not make room");
+}
 // The witness is killed after writing the note "only a", before the sync. It reads
 // the note back from the system's memory and confirms it. Then the power goes.
 void restart_syncs_first() {
@@ -555,6 +637,11 @@ void torn_end() {
   std::string hole = disk + pair::stored_form(pair::kState, pair::bytes_of(pair::State{})) + pair::stored_form(pair::kState, pair::bytes_of(pair::State{}));
   hole[disk.size() + 20] ^= 1;
   expect(pair::whole(hole) == disk.size() && !pair::damaged(hole), "bytes that were never synced were called damage");
+  // The limit: if the last synced bytes go bad together with the mark behind them,
+  // that looks just the same, so they are cut although they had been confirmed.
+  std::string end = disk;
+  std::fill(end.end() - 40, end.end(), '\0');
+  expect(pair::whole(end) < disk.size() && !pair::damaged(end), "pair_msg.hpp says that this cannot be told from a crash");
 }
 // The client is told nothing, so the program must be able to say it.
 void refusals_are_reported() {
@@ -628,6 +715,11 @@ int main(int argc, char** argv) {
            {"unfilled blank disk", unfilled_blank_disk},
            {"two good copies go on", two_good_copies_go_on},
            {"lying disk is refilled", lying_disk_is_refilled},
+           {"lying disk is filled from the start", lying_disk_is_filled_from_the_start},
+           {"refilled copy remembers", refilled_copy_remembers},
+           {"deaf copy does no harm", deaf_copy_does_no_harm},
+           {"catches up under load", catches_up_under_load},
+           {"shares a node", shares_a_node},
            {"restart syncs first", restart_syncs_first},
            {"refusals are reported", refusals_are_reported},
            {"vote survives", vote_survives},
