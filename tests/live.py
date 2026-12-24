@@ -30,6 +30,7 @@ sys.path[:0] = [str(ENGINE / "live"), str(ENGINE / "tests")]
 import show  # noqa: E402
 import venue  # noqa: E402
 from faults import catch_up  # noqa: E402
+from programs import now_ns  # noqa: E402
 
 KILL, STOP, CONT = signal.SIGKILL, signal.SIGSTOP, signal.SIGCONT
 PARTS = {"Recorder A": "A", "Recorder B": "B", "Machine 1": "machine1", "Machine 2": "machine2"}
@@ -250,6 +251,30 @@ def loss(build):
         v.close()
 
 
+def unproven(build):
+    """While no check covers the kill, the page does not say that nothing is missing, however long that takes."""
+    v = Visitor(build)
+    try:
+        run, before, go = v.run, now_ns(), threading.Event()
+        real_time, real_check = run.spoken_since, run.check_told
+        run.spoken_since = lambda: before  # The checker works, but vouches only for what came before the kill.
+        run.check_told = lambda machines: go.wait(30) and real_check(machines)  # This one hangs.
+        v.kill("recorder")
+        v.kill("leader")
+        v.until("both new answers", lambda s: all(m["first_ms"] for m in s["moments"].values()))
+        end = time.monotonic() + 3
+        while time.monotonic() < end:
+            assert {m["tone"] for m in v.state["moments"].values()} == {"mend"}, v.state["moments"]
+            time.sleep(0.05)
+        run.spoken_since = real_time
+        go.set()
+        assert v.over("recorder")["tone"] == v.over("leader")["tone"] == "good", v.state["moments"]
+        v.honest()
+        return {}
+    finally:
+        v.close()
+
+
 def recording(build):
     """A recording is played in the place of the fake exchange. The one used here is of the fake exchange itself."""
     with tempfile.TemporaryDirectory(prefix="flux-live-") as folder:
@@ -309,7 +334,7 @@ def processes():
     return out.stdout.splitlines()
 
 
-TESTS = {test.__name__: test for test in (buttons, outside, loss, recording, stops)}
+TESTS = {test.__name__: test for test in (buttons, outside, loss, unproven, recording, stops)}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
