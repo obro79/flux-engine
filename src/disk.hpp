@@ -32,7 +32,10 @@ inline void reserve(int fd, u64 have, u64 bytes) {
   fstore_t want{F_ALLOCATEALL, F_PEOFPOSMODE, 0, off_t(bytes - have), 0};
   if (fcntl(fd, F_PREALLOCATE, &want)) fail("no room on the disk for a new file");
 #else
-  if ((errno = posix_fallocate(fd, 0, off_t(bytes)))) fail("no room on the disk for a new file");
+  if (const int why = posix_fallocate(fd, 0, off_t(bytes))) {
+    if (!ftruncate(fd, off_t(have))) errno = why;  // Gives back what it did get, or the disk stays full for everyone.
+    fail("no room on the disk for a new file");
+  }
 #endif
   if (ftruncate(fd, off_t(bytes))) fail("size a new file");
 }
