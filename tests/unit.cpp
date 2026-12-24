@@ -774,7 +774,7 @@ int rebuild_while_growing() {
   std::atomic<bool> stop = false;
   auto write = [&](size_t s) {
     std::mt19937_64 rnd(5 + s);
-    LogWriter w(d.path, char('A' + s), 1 << 16);
+    LogWriter w(d.path, char('A' + s), 1 << 20);  // With 64 KB files it mostly waited for the disk.
     for (u64 i = 1; !stop; i++) {
       std::string text = R"({"data":{"timestamp":"1","microtimestamp":")" + std::to_string(i) + R"(","bids":[["10.5",")" +
                          std::to_string(rnd() % 90 + 1) + R"("]],"asks":[["11","3"]]},"channel":"x"})";

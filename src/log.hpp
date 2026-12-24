@@ -6,8 +6,8 @@
 // also needs an occasional sync.
 //
 // A new file is written full of zeros and forced onto the disk before it gets its
-// name. So a file is in use exactly when its first word is not zero, and a page
-// lost in a power cut reads as zeros, never as something that was deleted.
+// name. So a file is in use exactly when it is not all zeros, and a page lost in a
+// power cut reads as zeros, never as something that was deleted.
 //
 // A record is a 48-byte header, the payload, and padding to 8 bytes. Its first
 // eight bytes (length and CRC) are written last, in one step. Zero there means
@@ -82,13 +82,24 @@ inline bool good_head(const Map& m, size_t at, Rec& r) {
   memcpy(&r, m.data() + at, sizeof r);
   return head_crc(r) == r.head && r.len <= kMaxPayload;
 }
-// Is there a finished record anywhere after an empty place? A writer that was
+// The last file in use, or zero if there are no files. Those made ahead are all
+// zeros. One that cannot be read, or is missing before a later one, is in use.
+inline u64 last_in_use(const std::string& dir, char name) {
+  const auto files = log_files(dir, name);
+  if (files.empty()) return 0;
+  for (u64 file = files.back();; file--) {
+    const Map m = map_log(log_path(dir, name, file));
+    if (file == files.front() || !m || m.word(0) || memcmp(m.data(), m.data() + 8, m.size() - 8)) return file;
+  }
+}
+// Is there a finished record anywhere after this empty place? A writer that was
 // killed never leaves one. A power cut can: pages reach the disk in any order, and
-// one that never did reads as zeros, just like the end of the log.
-inline bool more_after(const Map& m, size_t at, u64 next) {
+// one that never did reads as zeros, just like the end of the log. If the place was
+// filled while this looked, the log is only growing.
+inline bool more_after(const Map& m, size_t empty, u64 next) {
   Rec r;
-  for (; at + sizeof r <= m.size(); at += 8)
-    if (m.word(at) && good_head(m, at, r) && r.seq >= next) return true;
+  for (size_t at = empty; at + sizeof r <= m.size(); at += 8)
+    if (m.word(at) && good_head(m, at, r) && r.seq >= next) return !m.word(empty);
   return false;
 }
 
@@ -103,6 +114,7 @@ Stop walk(const Map& m, size_t& at, u64& next, F each = [](const Rec&, size_t) {
     if (w == kNextFile) return Stop::NextFile;
     if (!w) return more_after(m, at, next) ? Stop::Damage : Stop::End;
     if (!good_head(m, at, r) || at + record_size(r.len) > m.size() || (next && r.seq != next)) return Stop::Damage;
+    next = r.seq;
     if (crc32(m.data() + at + sizeof r, r.len, kSeed) != r.crc) return Stop::Damage;
     each(r, at);
   }
@@ -158,7 +170,7 @@ class LogReader {
   }
   // Is the end of the log really the end? Too slow to ask while following it.
   void check_end() const {
-    if (map_ && more_after(map_, at_, seq() + 1) && !map_.word(at_)) wrong("finished records follow an empty place");
+    if (map_ && more_after(map_, at_, seq() + 1)) wrong("finished records follow an empty place");
   }
 
  private:
@@ -334,11 +346,13 @@ class LogWriter {
   // power cut. Then the log is cut there, and says so. Only the last two files in
   // use are read. Older ones were on the disk long ago, and readers check those.
   void recover() {
+    const Lock reading(dir_, "", "", LOCK_SH);  // Prune may not delete them meanwhile.
     const auto files = log_files(dir_, name_);
     if (files.empty()) return void(map_ = make_file(path(1), bytes_));
-    const u64 last = last_in_use(files);
+    const u64 last = last_in_use(dir_, name_);
     u64 from = last > files.front() ? last - 1 : last;
-    while (from > files.front() && !map_log(path(from))) from--;
+    // Further back if that one does not say which number it begins with.
+    for (Rec r; from > files.front() && !good_head(map_log(path(from)), 0, r);) from--;
     next_ = from == 1;  // Any other file may begin with any number.
     Stop stop = Stop::NextFile;
     for (u64 i = from; stop == Stop::NextFile; i++) {
@@ -351,24 +365,14 @@ class LogWriter {
     }
     // Guessing the number could use one twice. Someone has to look.
     if (!map_ || !next_) throw std::runtime_error("log file " + path(from) + " is damaged from its first byte. See flux-tool mend");
+    if (at_ + 8 > map_.size()) throw std::runtime_error("log file " + path(index_) + " is an imported recording, with no room to go on. Use another folder");
     if (stop != Stop::End || index_ < last)
       cut();
     else
       memset(map_.data() + at_, 0, map_.size() - at_);
     // Spare files are made again. Files in use after a cut are kept to one side.
     for (auto i = files.rbegin(); i != files.rend() && *i > index_; i++)
-      in_use(*i) ? std::filesystem::rename(path(*i), damaged_name(path(*i))) : void(std::filesystem::remove(path(*i)));
-  }
-  // Spare files are all zeros. One that cannot be read counts as in use, and so
-  // does one that is missing while a later one is there.
-  bool in_use(u64 index) const {
-    Map m = map_log(path(index));
-    return !m || m.word(0);
-  }
-  u64 last_in_use(const std::vector<u64>& files) const {
-    u64 last = files.back();
-    while (last > files.front() && !in_use(last)) last--;
-    return last;
+      *i > last ? void(std::filesystem::remove(path(*i))) : std::filesystem::rename(path(*i), damaged_name(path(*i)));
   }
   // Nothing is thrown away: the damaged file is kept under another name. What was
   // good goes on in a new file, which is how a reader of the old one can tell.
