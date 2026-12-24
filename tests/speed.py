@@ -1,7 +1,7 @@
 """Live delay at several speeds, the freeze catcher against planted freezes, and
 how long a killed engine takes to come back.
 
-    python3 tests/speed.py delay | freezes | recorder | recovery
+    python3 tests/speed.py delay | pinned | freezes | recorder | recovery
 
 Delay runs from when the fake exchange meant to send a message to when the
 answer was readable. Counting from the plan, not from the actual send, keeps a
@@ -10,6 +10,10 @@ times: sleeping when idle over TCP, the same over a Unix socket, which is what
 cuts the sleeping median, then spinning, which costs a whole core per program.
 The slowest of a thousand is only given when at least 100 messages decide it. On
 a laptop one pause of the system sets it, so expect it to swing from 0.03 to 8 ms.
+
+Pinned is for Linux with at least four cores. Everything spins, with one worker, so that each of
+the four threads can have a core to itself. It runs with and without pinning in turn, so that a
+busy moment on the machine hits both, and gives every run.
 
 Recovery runs from starting the new process to every worker saying it is ready.
 The logs are in the machine's memory, as they are after a crash of the engine
@@ -30,9 +34,11 @@ import zlib
 import break_it
 
 
-def delay(rate, spin, tcp=False, seconds=6):
-    engine = ["--audit-every", "0"]
-    rig = break_it.Rig(rate * seconds, rate, seed=3, engine=engine, checkpoints=False, spin=spin, tcp=tcp)
+def delay(rate, spin, tcp=False, seconds=6, workers=2, cores={}):
+    engine = ["--audit-every", "0", "--threads", str(workers)]
+    rig = break_it.Rig(
+        rate * seconds, rate, seed=3, engine=engine, checkpoints=False, spin=spin, tcp=tcp, cores=cores
+    )
     try:
         rig.wait("the exchange to finish", rig.done, 60 + seconds)
         time.sleep(0.5)
@@ -46,6 +52,17 @@ def delay(rate, spin, tcp=False, seconds=6):
         return {**how, "sent_to_answer_us": us, "exchange_late_ms": rig.summary["late_ms"]}
     finally:
         rig.close(False)
+
+
+def pinned(rounds=5):
+    own = {"exchange": 0, "A": 1, "B": 2, "engine": 3}
+    for rate in (2_000, 20_000, 100_000):
+        runs = {False: [], True: []}
+        for _ in range(rounds):
+            for pin in runs:
+                runs[pin].append(delay(rate, True, workers=1, cores=own if pin else {})["sent_to_answer_us"])
+        for pin, all_runs in runs.items():
+            yield {"rate": rate, "pinned": pin, **{k: sorted(run[k] for run in all_runs) for k in all_runs[0]}}
 
 
 def freezes():
@@ -171,6 +188,9 @@ if __name__ == "__main__":
         for rate in (2_000, 10_000, 50_000, 100_000, 200_000):
             for spin, tcp in ((False, True), (False, False), (True, False)):
                 print(json.dumps(delay(rate, spin, tcp)), flush=True)
+    elif sys.argv[1] == "pinned":
+        for row in pinned():
+            print(json.dumps(row), flush=True)
     elif sys.argv[1] == "recorder":
         print(json.dumps(recorder()), flush=True)
     elif sys.argv[1] == "recovery":
