@@ -494,6 +494,11 @@ void two_programs() {
   b.submit(cb, order(1, 0, Act::Limit, 0, 500, 7));
   CHECK(!talk(a, ca) && venue->book().resting() == 0);
   CHECK(talk(b, cb) && !b.waiting() && venue->book().resting() == 1);
+  Command odd = order(1, 2, Act::Limit, 0, 500);
+  odd.program = 77;  // On the right connection, but not the name that logged in there.
+  venue->receive(w, last - 1, bytes(odd));
+  CHECK(venue->book().resting() == 1);
+  w.out.clear();
   const std::string log = w.log;
   venue = std::make_unique<VenueNode>(kRoom), venue->start(w, log);
   CHECK(!talk(a, ca) && a.told.empty() && talk(b, cb));
@@ -628,6 +633,18 @@ void hoarder(bool waits) {
   while ((!heard || !door.kicked) && now_ns() - t < 3'000'000'000) door.flush(), door.serve(1, [&](NodeId, std::string_view) { heard++; });
   CHECK(heard == 1 && door.kicked == 1);
 }
+// Each question takes long to answer, so the last in line waits for more than the
+// five seconds after which a silent client is cut off. It was not silent.
+void long_line() {
+  const int port = free_port();
+  Door door(port, eight, true);
+  std::vector<std::unique_ptr<Caller>> callers;
+  for (int i = 0; i < 12; i++) callers.push_back(std::make_unique<Caller>(port)), door.serve(1000, [](NodeId, std::string_view) {});
+  for (auto& c : callers) c->say(1);
+  int heard = 0;
+  for (int i = 0; i < 12; i++) door.serve(1000, [&](NodeId, std::string_view) { heard++, usleep(500'000); }), door.flush();
+  CHECK(heard == 12);  // The first few have been silent since, and may be gone by now.
+}
 // The machine runs short of network buffers for a moment. That is no reason to
 // hang up. macOS says so with ENOBUFS, which a full socket of this kind gives too.
 void no_buffers() {
@@ -656,6 +673,7 @@ int main(int argc, char** argv) {
   signal(SIGPIPE, SIG_IGN);
   turns();
   hoarder(false), hoarder(true);
+  long_line();
   no_buffers();
   for (u64 i = 0; i < worlds; i++, seed++) world(i < 3);
   printf("ok   %llu worlds, %llu kills, %llu jumps by snapshot, %llu commands lost to power cuts, %llu traders told so,\n     %llu packets that ended half way through a command, %llu programs that found another using their number\n",

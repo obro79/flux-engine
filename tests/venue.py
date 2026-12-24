@@ -659,7 +659,7 @@ def power(rig, rnd):
     environment = {**os.environ, "DISK_COPY": str(copy)}
 
     def start():
-        rig.venue = rig.run("venue_disk_copy", "--dir", log, "--file-mb", 1, env=environment)
+        rig.venue = rig.run("venue_disk_copy", "--dir", log, "--file-mb", 1, env=environment, stdout=subprocess.DEVNULL)
         rig.ready()
 
     def say(n):
@@ -669,8 +669,8 @@ def power(rig, rnd):
         number += n
         told.append((time.time(), number))
 
-    safe, cuts = 0, 4
-    for _ in range(cuts):
+    safe, cuts = 0, ("quiet", "busy", "quiet", "busy", "stopped")
+    for when in cuts:
         start()
         s = call(rig.port)
         s.sendall(command(LOGIN, 0, 1))
@@ -681,13 +681,17 @@ def power(rig, rnd):
         # A little more than one file holds, and then so few that the next file is not full for a long time.
         for _ in range(12):
             say(1000)
-        end = time.time() + rnd.uniform(1.6, 3.5)
+        end = time.time() + rnd.uniform(1.6, 3)
         while time.time() < end:
-            say(1)
+            say(1000 if when == "busy" else 1)
             time.sleep(0.01)
-        rig.kill()
-        cut = time.time()
-        safe = max(n for t, n in told if t < cut - 1.5)  # Half a second for the disk itself.
+        if when == "stopped":  # Asked to stop first. Then nothing at all may be gone.
+            rig.venue.terminate()
+            assert rig.venue.wait(10) == 0
+            safe = number
+        else:
+            rig.kill()
+            safe = max(n for t, n in told if t < time.time() - 1.5)  # Half a second for the disk itself.
         for f in log.glob("V-*.log"):
             saved = copy / str(f.stat().st_ino)
             f.write_bytes((saved.read_bytes() if saved.exists() else b"").ljust(f.stat().st_size, b"\0"))
@@ -696,13 +700,13 @@ def power(rig, rnd):
     time.sleep(0.2)
     rig.kill()
     truth = rig.audit()
-    assert len(rig.commands[1]) >= safe
+    assert len(rig.commands[1]) == safe
     # Damage in a file that was finished long ago is no power cut. Then it must not start.
     first = log / "V-00000001.log"
     first.write_bytes(first.read_bytes()[:500_000].ljust(first.stat().st_size, b"\0"))
     broken = rig.run("venue", "--dir", log, "--file-mb", 1)
     assert broken.wait(10) == 1, "it started without the beginning of its log"
-    return {"cuts": cuts, "commands": truth["commands"]}
+    return {"cuts": len(cuts), "commands": truth["commands"]}
 
 
 def sweep(rig, rnd, orders=300_000):
