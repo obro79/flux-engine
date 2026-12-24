@@ -281,6 +281,9 @@ sim_faults.hpp: every run uses every kind
 sim_faults.hpp: short faults are rare
 -plan.longest >> below(15)
 +plan.longest
+sim_faults.hpp: very short faults divide by zero
+-i64(below(u64(most) + 1))
++i64(below(u64(most)))
 sim_faults.hpp: clocks only run fast
 -i64(below(2 * u64(plan.max_drift) + 1)) - plan.max_drift
 +i64(below(u64(plan.max_drift) + 1))
