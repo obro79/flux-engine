@@ -75,6 +75,13 @@ class Visitor:
         assert code == 200, (what, to, body)
         return json.loads(body)["id"]
 
+    def hit_when_free(self, what, to):
+        """Presses until that part has recovered from the last press."""
+        end = time.monotonic() + 30
+        while (reply := self.press(what, to))[0] != 200:
+            assert reply[0] == 409 and time.monotonic() < end, reply
+        return json.loads(reply[1])["id"]
+
     def fault(self, number):
         return next(f for f in self.state["faults"] if f["id"] == number)
 
@@ -109,6 +116,7 @@ def read_page(*states):
 
 def honest_page(states):
     """The page never says all is well unless this very state proves it, and never prints half a sentence."""
+    watched = set()  # Lines that the page saw while they were open. Only their results are news for the top line.
     for s, page in zip([*states, None], read_page(*states, "gone"), strict=True):
         text, running = (
             json.dumps(page),
@@ -124,10 +132,53 @@ def honest_page(states):
             assert running and s["age_s"] <= stage.FRESH and s["total"]["lost"] == 0, (s, page)
             assert all(f["step"] == "done" and f["covered"] for f in s["faults"]), (s, page)
         for f, line in zip(s.get("faults", ()) if s else (), page["lines"], strict=False):
-            if "None were lost" in line or "No more were lost" in line:
-                assert f["covered"] and f["proof"]["lost_here"] == 0, (f, line)
-            if f["step"] == "done" and not f["covered"]:
-                assert "cannot say" in line or "there may be more" in line, (f, line)
+            honest_line(f, line, s["faults"])
+        if running:
+            honest_top(s, page, watched)
+
+
+def lost_near(fault, faults):
+    """Messages counted on the lines that overlapped with this one."""
+    return sum(f["proof"]["lost_here"] for f in faults if f["id"] in fault["with"] and f.get("proof"))
+
+
+def honest_line(f, line, faults):
+    """One line of the history says what its proof says, and says so when there is none."""
+    proof = f.get("proof")
+    if "None were lost" in line or "No more were lost" in line:
+        assert f["covered"] and proof["lost_here"] == 0 and not lost_near(f, faults), (f, line)
+    if f["step"] == "done" and not f["covered"]:
+        assert ("there may be more" if proof else "cannot say if anything was lost") in line, (f, line)
+    if f.get("failed"):
+        assert "It did not recover within 15 seconds" in line, (f, line)
+    if f["what"] == "rate" and "worst_ms" not in f:
+        assert "furthest behind" not in line, (f, line)
+    if proof:
+        assert f"{proof['answers_wrong'] or 'none'} wrong" in line, (f, line)
+        if proof["lost_here"]:
+            assert f"{proof['lost_here']:,} messages lost" in line, (f, line)
+        elif lost_near(f, faults):
+            assert "counted under" in line, (f, line)
+
+
+def honest_top(s, page, watched):
+    """The biggest sentence is never calm while something is broken, and it tells how the newest press ended."""
+    now, tone = page["now"]
+    labels = [page[p] == "Working" for p in ("partA", "partB", "partEngine")]
+    assert labels == [state == "ok" for state in s["parts"].values()], (s["parts"], page)
+    broken = s["unread"] or not all(labels)
+    if broken:
+        assert tone != "good" and "Nothing is broken" not in now, (s, now)
+    if s["unread"]:
+        assert "No finished check covers the last 15 seconds, so we cannot say if anything was lost" in now, (s, now)
+    watched |= {f["id"] for f in s["faults"] if f["step"] != "done"}
+    newest = s["faults"][0] if s["faults"] else {}
+    if broken or not all_done(s) or newest["id"] not in watched or "proof" not in newest:
+        assert not any(w in now for w in ("none were lost", "no more were lost", "were lost for good")), (s, now)
+    elif lost := newest["proof"]["lost_here"] + lost_near(newest, s["faults"]):
+        assert now.startswith(f"{lost:,} messages were lost for good"), (s, now)
+    elif newest.get("failed") or newest.get("cut_short") or newest["proof"]["answers_wrong"]:
+        assert "Something went wrong" in now and tone == "bad", (s, now)
 
 
 def bad_input(v):
@@ -169,6 +220,7 @@ def one_part(v):
         assert f["proof"]["lost_here"] == 0, f
         if what == "rate":
             assert f["fastest"] > 0.7 * int(to), f
+            v.until("the usual rate", lambda s: s["rate"] == programs.NORMAL, 5)
         else:
             key = "noticed_ms" if what == "drop" else "recovered_ms"
             assert 0 < f[key] < 2000, f"{f}"
@@ -190,15 +242,41 @@ def real_loss(v):
 
 
 def late_copy(v):
-    """A drop on one feed loses nothing, even if the other recorder is a second behind at that moment."""
+    """A drop on one feed loses nothing, however long the other recorder takes to catch up."""
     v.stage.run.signal("B", signal.SIGSTOP)
     try:
         number = v.hit("drop", "A")
-        time.sleep(1.5)
+        time.sleep(10)  # Longer than catch_up() waits. Giving up must not count as caught up.
     finally:
         v.stage.run.signal("B", signal.SIGCONT)
     v.until("the proof", all_done)
     assert v.fault(number)["proof"]["lost_here"] == 0, v.fault(number)
+    assert not any(s["total"]["lost"] for s in v.states if "total" in s), "called lost when it was only late"
+    return {}
+
+
+def later_copy(v):
+    """The same with a second drop just before the second look, while recorder B is behind once more."""
+    run, real, again = v.stage.run, stage.catch_up, threading.Event()
+
+    def and_drop_again(run):
+        run.signal("B", signal.SIGCONT)
+        real(run)
+        if not again.is_set():
+            run.signal("B", signal.SIGSTOP)
+            enough = run.read()["A"].skipped + faults.DROP
+            run.say(f"drop A {faults.DROP}")
+            faults.wait(run, lambda: run.read()["A"].skipped >= enough)
+            again.set()
+
+    run.signal("B", signal.SIGSTOP)
+    stage.catch_up = and_drop_again
+    try:
+        v.hit("drop", "A")
+        v.until("the second drop and the proof", lambda s: again.is_set() and all_done(s))
+    finally:
+        stage.catch_up = real
+        run.signal("B", signal.SIGCONT)
     assert not any(s["total"]["lost"] for s in v.states if "total" in s), "called lost when it was only late"
     return {}
 
@@ -281,13 +359,25 @@ def noticed(v):
     return {"ms": out}
 
 
+def whole_delay(v):
+    """The line of a faster rate tells the longest delay the page showed meanwhile, whatever caused it."""
+    rate = v.hit("rate", "10000")
+    v.hit("freeze", "engine")
+    v.until("both to end", lambda s: len(s["faults"]) == 2 and all_done(s))
+    shown = max(s["behind_ms"] or 0 for s in v.states if "behind_ms" in s)
+    assert v.fault(rate)["worst_ms"] > shown / 2 > 500, (shown, v.fault(rate))  # We look at it as often as the page.
+    return {}
+
+
 def by_itself(v):
     """What happens without a press is shown too, and the page never stops updating."""
     v.stage.run.say("drop A 100\ndrop B 100")
-    s = v.until("the loss", lambda s: s["total"]["lost"])
-    assert [(f["what"], f["proof"]["lost_here"]) for f in s["faults"]] == [("lost", 100)], s["faults"]
+    # A check can come before the last holes show. The rest then gets a line of its own.
+    s = v.until("the whole loss", lambda s: s["total"]["lost"] >= 100)
+    lost = [f["proof"]["lost_here"] for f in s["faults"] if f["what"] == "lost"]
+    assert sum(lost) == s["total"]["lost"] == 100 and len(lost) == len(s["faults"]), s["faults"]
     v.stage.run.up["B"].kill()
-    s = v.until("the crash to show", lambda s: len(s["faults"]) == 2 and all_done(s))
+    s = v.until("the crash to show", lambda s: len(s["faults"]) == len(lost) + 1 and all_done(s))
     assert (s["faults"][0]["what"], s["faults"][0]["to"]) == ("crash", "B"), s["faults"]
     assert s["faults"][0]["proof"]["lost_here"] == 0
     v.stage.run.up["saver"].kill()
@@ -332,6 +422,18 @@ def cut_short(v):
     return {}
 
 
+def loss_at_the_end(v):
+    """A loss we did see is told even if the run then ends before the drop is over. So is the doubt about the rest."""
+    v.stage.run.signal("engine", signal.SIGSTOP)  # So it cannot notice the drop, which stays open for 3 seconds.
+    v.hit("drop", "both")
+    v.until("the loss", lambda s: s["total"]["lost"] == faults.DROP)
+    v.stage.run.up["exchange"].kill()
+    s = v.until("the end", lambda s: s["total"]["unsure"] == 1)
+    f = s["faults"][-1]
+    assert (f["what"], f["covered"], f["proof"]["lost_here"]) == ("drop", False, faults.DROP), s["faults"]
+    return {}
+
+
 def hung_recorder(v):
     """A recorder that is up but saves nothing is not called working, and neither is a silent exchange."""
     for name, broken in (("B", ["B"]), ("exchange", ["A", "B"])):
@@ -340,6 +442,8 @@ def hung_recorder(v):
             s = v.until(f"{name} to show", lambda s, b=broken: [n for n in "AB" if s["parts"][n] == "silent"] == b, 5)
             # The recorders' ticks go on without the exchange. They must not make the price look fresh.
             assert (s["behind_ms"] > stage.SILENT_MS) == s["price_old"] == (name == "exchange"), s
+            if name == "exchange":  # Checks go on, but none can cover the last seconds. honest_top reads the words.
+                v.until("the page to say so", lambda s: s["unread"], stage.FRESH + 5)
         finally:
             v.stage.run.signal(name, signal.SIGCONT)
         v.until("all well", lambda s: s["parts"]["A"] == s["parts"]["B"] == "ok", 10)
@@ -367,6 +471,7 @@ def never_back(v):
                 assert s["parts"][side] == "silent", s["parts"]
             finally:
                 w.close()
+            honest_page(w.states)
     return {}
 
 
@@ -401,6 +506,23 @@ def next_run(v):
     assert not old.exists()
     assert v.break_it("drop", "both")["proof"]["lost_here"] == faults.DROP
     assert v.state["total"]["lost"] == 2 * faults.DROP
+    v.stage.run.began = 0
+    s = v.until("a third run", lambda s: s.get("run") == 3 and s["phase"] == "running")
+    assert s["total"]["lost"] == 2 * faults.DROP, s["total"]
+    return {}
+
+
+def disk_to_start(v):
+    """With 4 GB free a run goes on, but a new one does not start."""
+    old, stage.free = stage.free, lambda: 4 << 30
+    try:
+        time.sleep(1)
+        assert v.state["phase"] == "running", v.state
+        v.stage.run.began = 0
+        v.until("a full disk", lambda s: s["phase"] == "full", 20)
+        assert v.stage.runs == 1
+    finally:
+        stage.free = old
     return {}
 
 
@@ -444,14 +566,24 @@ def nobody_watching(v):
 
 
 def slow_engine(v):
-    """The engine is not called back while it has only just been started again."""
+    """An engine that takes a second to start is not called back sooner. One that takes 20 did not recover in 15."""
     run = v.stage.run
     slow = run.dir / "slow-engine"
-    slow.write_text(f'#!/bin/sh\nsleep 1\nexec "{v.stage.build}/engine" --dir "{run.dir}" --audit-every 20\n')
-    slow.chmod(0o755)
     run.commands["engine"] = [slow]
+
+    def starts_after(seconds):
+        start = f'exec "{v.stage.build}/engine" --dir "{run.dir}" --audit-every 20'
+        slow.write_text(f"#!/bin/sh\nsleep {seconds}\n{start}\n")
+        slow.chmod(0o755)
+
+    starts_after(1)
     f = v.break_it("kill", "engine")
     assert f["recovered_ms"] > 1000, f"called back after {f['recovered_ms']:.0f} ms, after a sleep of 1000 ms"
+    starts_after(20)
+    number = v.hit("kill", "engine")
+    # honest_top reads what the page says then.
+    v.until("the end", lambda s: len(s["faults"]) == 2 and all_done(s) and s["parts"]["engine"] == "ok")
+    assert v.fault(number)["failed"] and "recovered_ms" not in v.fault(number), v.fault(number)
     return {}
 
 
@@ -503,19 +635,47 @@ def hung_checker(v, change):
 
 
 def late_proof(v, change):
-    """While the checker fails nothing is claimed. When it works again, the loss goes to the press that caused it."""
+    """While the checker fails nothing is claimed. When it works again, the loss goes to the press that caused it.
+
+    A crash adds a line too. It must not push that press out of the full history."""
     change("verify", "exit 1")
     drop = v.hit("drop", "both")
     v.until("the page to say so", lambda s: s["unread"] and s["faults"][0]["step"] == "checking", stage.FRESH + 5)
     time.sleep(1)
     assert "proof" not in v.fault(drop) and not v.state["sure"], v.state
     for i in range(stage.LINES - 1):
-        v.until("a free part", lambda s, i=i: "AB"[i % 2] not in s["busy"])
-        v.hit("cut", "AB"[i % 2])
+        v.hit_when_free("cut", "AB"[i % 2])
     assert v.press("cut", "A")[0] == 409, "a line still waiting for its proof would have been dropped"
+    v.until("both feeds", lambda s: not v.stage.busy)
+    v.stage.run.up["B"].kill()
+    v.until("the crash", lambda s: s["faults"][0]["what"] == "crash" and s["faults"][0]["step"] == "checking")
     change("verify")
-    s = v.until("the proofs", lambda s: len(s["faults"]) == stage.LINES and all_done(s))
-    assert [f["proof"]["lost_here"] for f in s["faults"]] == [0] * (stage.LINES - 1) + [100], s["faults"]
+    s = v.until("the proofs", all_done)
+    assert [f["proof"]["lost_here"] for f in s["faults"]] == [0] * stage.LINES + [100], s["faults"]
+    v.break_it("cut", "A")
+    assert len(v.state["faults"]) == stage.LINES, "the history grows without end"
+    return {}
+
+
+def last_check_fails(v, change):
+    """If the last check of a run fails, the next zero is grey, even if nobody pressed anything."""
+    change("verify", "exit 1")
+    v.stage.run.began -= stage.RUN_SECONDS
+    v.until("the end", lambda s: v.stage.runs == 2)
+    change("verify")
+    s = v.until("a second run", lambda s: s.get("run") == 2 and s["phase"] == "running")
+    assert s["total"]["unsure"] == 1 and not s["sure"], s["total"]
+    return {}
+
+
+def hung_check_stops(v, change):
+    """After kill -9 on the server, a check that hangs is stopped along with the other programs."""
+
+    def hang(_):  # It names the folder, so that programs_of() can find it.
+        change("verify", 'exec tail -f "$3/stderr"')
+
+    left = stop_while(v.stage.build, hang, 5, (signal.SIGKILL,))
+    assert left == (0, 0), f"{left[0]} programs and {left[1]} files left"
     return {}
 
 
@@ -558,6 +718,9 @@ def wrong_answers(v, change):
     change("verify", '"$real" "$@" | sed \'s/"answers_wrong":0/"answers_wrong":3/\'; exit')
     s = v.until("the number", lambda s: s["total"]["wrong"], 10)
     assert s["total"]["wrong"] == 3 and read_page(s)[0]["wrong"] == ["3", "bad"], s
+    v.hit("cut", "A")
+    s = v.until("the proof", all_done)
+    assert s["faults"][0]["proof"]["answers_wrong"] == 3, s["faults"]  # honest_page reads what the page makes of it.
     return {}
 
 
@@ -636,13 +799,48 @@ def reads_log():
     return {}
 
 
+def nothing_made_up():
+    """A tab left open does not keep the totals of a server that is gone, and a delay never measured is not told."""
+    total = {"sent": 5000, "lost": 100, "answers": 900, "wrong": 0, "unsure": 0}
+    proof = {"messages": 5000, "missing": 0, "answers_checked": 900, "answers_wrong": 0, "only_a": 0, "only_b": 0}
+    rate = {
+        "id": 1, "what": "rate", "to": "10000", "at": 1.0, "step": "done", "with": [], "covered": True,
+        "fastest": 9000, "proof": proof | {"lost_here": 0},
+    }  # fmt: skip
+    old = {
+        "phase": "running", "run": 1, "rate": 2000, "parts": {"A": "ok", "B": "ok", "engine": "ok"}, "last_call": False,
+        "behind_ms": 1.0, "saving": [2000, 2000], "cost": 46850.0, "sources": 4, "price_old": False, "unread": False,
+        "sure": False, "busy": [], "faults": [rate], "age_s": 1.0, "book": None, "total": total,
+    }  # fmt: skip
+    zero = {"total": dict.fromkeys(total, 0), "unread": False, "sure": False, "busy": [], "faults": []}
+    honest_page([old])
+    for new in ({"phase": "starting"}, {"phase": "starting"} | zero, {"phase": "full"} | zero):
+        before, _, page = read_page(old, "gone", new)
+        assert before["lost"] == ["100", "bad"], before
+        assert [page[k][0] for k in ("sent", "lost", "wrong")] == ["–"] * 3, page
+        assert page["checked"] == "Waiting for the first check.", page
+    doubt = {"phase": "starting"} | zero | {"total": zero["total"] | {"unsure": 1}}  # A first run that had no check.
+    assert "may have been lost" in read_page(doubt)[0]["checked"]
+    return {}
+
+
 def pretend_run(**has):
     return SimpleNamespace(ended=threading.Event(), **has)
 
 
 def facts():
-    """Each fact a recovery rests on is needed. The engine's four are taken away one at a time."""
+    """Each fact a recovery rests on is needed. They are taken away one at a time."""
     now = programs.now_ns()
+    # When each recorder last connected, and when it then got a message. Here both feeds were cut.
+    back, silent, before = (now + 1, now + 2), (now + 1, 0), (now - 2, now - 1)
+    left = [(before, back), (back, before), (silent, back), (back, silent), (back, back)]
+
+    def read():
+        return {n: SimpleNamespace(opened=t, spoke=u) for n, (t, u) in zip("AB", left.pop(0), strict=True)}
+
+    faults.wait_feeds(pretend_run(read=read), {"parts": ("A", "B")}, now)
+    assert not left, f"called back with {len(left)} of 5 looks still to come"
+
     log = SimpleNamespace(last=now + 3_600_000_000_000)
     good = {"ready": 1, "engine_age_ms": 1, "feed_age_ms": 1}
     looks = [None, good | {"ready": 0}, good | {"engine_age_ms": 200}, good | {"feed_age_ms": 200}]
@@ -698,8 +896,8 @@ def alive(pid):
         return False
 
 
-def stop_while(build, press, wait, signals):
-    """Runs the real server, presses something, stops it, and returns what is left."""
+def stop_while(build, act, wait, signals):
+    """Runs the real server, lets act(visitor) do something to it, stops it, and returns what is left."""
     temp = tempfile.mkdtemp(prefix="demo-test-")
     p = subprocess.Popen(
         [sys.executable, ENGINE / "demo/server.py", "--port", "0", "--build", build], stdout=subprocess.PIPE, text=True,
@@ -713,8 +911,7 @@ def stop_while(build, press, wait, signals):
         v.until("a first check", lambda s: s["phase"] == "running")
         ours = programs_of(p.pid, temp)
         assert len(ours) >= 6, ours  # Five programs and the helper.
-        if press:
-            assert v.press(*press)[0] == 200
+        act(v)
         time.sleep(wait)
     finally:
         for s in signals:
@@ -747,7 +944,7 @@ def leaves_nothing(v):
         "kill -9": (signal.SIGKILL,),
     }  # fmt: skip
     for name, signals in ways.items():
-        left = stop_while(v.stage.build, None, 0, signals)
+        left = stop_while(v.stage.build, lambda w: None, 0, signals)
         assert left == (0, 0), f"{name}: {left[0]} programs and {left[1]} files left"
     run = v.stage.run
     v.stage.close()
@@ -759,7 +956,7 @@ def leaves_nothing(v):
             pass
     # A killed recorder is started again 2 seconds after the press. Stop right around then.
     for i in range(10):
-        left = stop_while(v.stage.build, ("kill", "A"), 1.98 + i * 0.004, (signal.SIGTERM,))
+        left = stop_while(v.stage.build, lambda w: w.hit("kill", "A"), 1.98 + i * 0.004, (signal.SIGTERM,))
         assert left == (0, 0), f"stopped mid kill: {left[0]} programs and {left[1]} files left"
     return {}
 
@@ -767,10 +964,11 @@ def leaves_nothing(v):
 TESTS = {
     f.__name__: f
     for f in (
-        reads_log, facts, bad_input, one_part, real_loss, late_copy, truthful_now, blame, two_at_once, noticed,
-        by_itself, cut_short, hung_recorder, never_back, broken_proof, next_run, run_ends, nobody_watching, slow_engine,
-        hung_checker, late_proof, stale_proof, never_starts, second_look, wrong_answers, unreadable_status, limits,
-        leaves_nothing,
+        reads_log, facts, nothing_made_up, bad_input, one_part, real_loss, late_copy, later_copy, truthful_now, blame,
+        two_at_once, noticed, whole_delay, by_itself, cut_short, loss_at_the_end, hung_recorder, never_back,
+        broken_proof, next_run, disk_to_start, run_ends, nobody_watching, slow_engine, hung_checker, late_proof,
+        last_check_fails, stale_proof, never_starts, second_look, wrong_answers, unreadable_status, limits,
+        hung_check_stops, leaves_nothing,
     )
 }  # fmt: skip
 
