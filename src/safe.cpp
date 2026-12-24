@@ -103,6 +103,7 @@ int main(int argc, char** argv) try {
   need_files(2 * Door::kMost + 64);
   const std::string dir = args.str("dir");
   std::filesystem::create_directories(dir);
+  const Lock only(dir, "safe", "another program runs in " + dir);  // Before anything in there is changed.
   const bool lost = lost_its_end(dir, memory), rejoin = args.yes("rejoin") || lost;
   if (lost) fprintf(stderr, "safe %u: this machine was restarted, and its journal was not synced. It starts with a blank one. The old one is kept\n", me);
   std::random_device random;
