@@ -62,7 +62,8 @@ class Show:
         self.viewers, self.last_viewer = 0, time.monotonic()
         self.state, self.serial = {"phase": "starting"}, 0
         self.idle = idle
-        self.moments = {"recorder": {"step": "calm"}, "leader": {"step": "calm"}}  # What the last kill of each side led to.
+        # What the last kill of each side led to.
+        self.moments = {"recorder": {"step": "calm"}, "leader": {"step": "calm"}}
         self.samples = []  # (when, messages in log A, in log B, orders answered), for the speeds.
         self.behind = {}  # Entries that a machine had to reach by now.
         self.trimmed = time.monotonic()
@@ -113,8 +114,8 @@ class Show:
         dead, saved = now_ns(), run.read()["B"].messages
         # Only a message that was sent after recorder A was gone proves anything.
         first = wait(run, lambda: min((seen for sent, seen, *_ in run.answers if sent > dead), default=0), every=0.02)
-        moment |= {"first_ms": (first - began) / 1e6, "step": "checking"}
-        moment |= {"missing": self.missing(run, dead), "saved": run.read()["B"].messages - saved, "step": "checked"}
+        moment["first_ms"] = (first - began) / 1e6
+        moment |= {"missing": self.missing(run, dead), "saved": run.read()["B"].messages - saved}
         hold(run, began)
         if run.recording:
             return  # See replay.py.
@@ -126,16 +127,17 @@ class Show:
 
     @staticmethod
     def missing(run, since):
-        """How many messages are in neither log. The check covers the time up to `since` at least."""
+        """How many messages are in neither log. A lost one shows when its market sends the next, so
+        this waits until every market has sent something after `since`."""
 
         def look():
             found = Stage.verify(run)
             return found if found and found["covers"] > since else None
 
-        found = wait(run, look, 40, 0.2)
+        found = wait(run, look, 90, 0.2)
         if found["missing"]:  # Or recorder B has not got to them yet. So let it, and look again.
             catch_up(run)
-            found = wait(run, look, 40, 0.2)
+            found = wait(run, look, 90, 0.2)
         return found["missing"]
 
     def kill_leader(self, run, moment):
@@ -144,10 +146,14 @@ class Show:
         sessions, began = set(run.traders["heard"]), time.monotonic()
         run.signal(old, signal.SIGKILL)
         run.up[old].wait()
-        # A new leader begins a new session, and names it in every report. The traders note when they first hear of one.
-        first = wait(run, lambda: min((t for name, t in run.traders["heard"].items() if name not in sessions), default=0))
-        moment |= {"first_ms": (first - began) * 1000, "step": "checking"}
-        moment |= {**run.check_told([OTHER[old]]), "step": "checked"}
+
+        def heard():
+            """A new leader begins a new session, and every report names its own. The traders note when each is new."""
+            return min((t for name, t in run.traders["heard"].items() if name not in sessions), default=0)
+
+        first = wait(run, heard)
+        moment["first_ms"] = (first - began) * 1000
+        moment |= run.check_told([OTHER[old]])
         hold(run, now_ns() - (time.monotonic() - began) * 1e9)
         moment["step"] = "returning"
         run.follow_again(old)
@@ -185,10 +191,8 @@ class Show:
             return "The recording is over." if run.recording else "The pretend exchange stopped by itself."
         if not all(map(run.alive, ("saver", "look", "traders"))):
             return "A helper program of this page stopped by itself."
-        logs, machines = run.read(), run.released
+        logs, machines = run.read(), run.read_machines()
         run.prices.read()
-        for log in machines.values():
-            log.read()
         self.samples = [*self.samples, (now, logs["A"].messages, logs["B"].messages, run.traders["answered"])][-11:]
         if now - self.trimmed > TRIM and not self.busy("recorder"):
             self.trimmed = now
@@ -212,9 +216,9 @@ class Show:
         return round((new[column] - old[column]) / (new[0] - old[0])) if len(self.samples) > 1 else None
 
     def recorders(self):
-        """The two recorders, and in how many of the latest answers each one's copy was used first."""
-        run = self.run
-        used = [a[2] for a in run.answers if a[3]][-500:] if self.market_fresh() else []
+        """The two recorders, and whose copy the first answer to each message of the last second used."""
+        run, second = self.run, now_ns() - 10**9
+        used = [source for _, seen, source, measured in run.answers if measured and seen > second and source < 2]
         found = []
         for i, name in enumerate("AB"):
             state = "Working"
@@ -222,8 +226,9 @@ class Show:
                 state = "Stopped"
             elif quiet(run.logs[name]) > OLD_MS:
                 state = "Coming back" if self.moments["recorder"]["step"] == "returning" else "Saving nothing"
-            share = round(100 * used.count(i) / len(used)) if used else None
-            found.append({"name": f"Recorder {name}", "state": state, "per_second": self.per_second(1 + i), "share": share})
+            share = round(100 * used.count(i) / len(used)) if used and state == "Working" else None
+            speed = self.per_second(1 + i)
+            found.append({"name": f"Recorder {name}", "state": state, "per_second": speed, "share": share})
         return found
 
     def market_fresh(self):
@@ -234,7 +239,8 @@ class Show:
         seen = self.run.seen
         if not self.run.alive("engine"):
             return "Stopped"
-        return "Working" if self.market_fresh() and seen["ready"] and (now_ns() - seen["beat"]) / 1e6 < OLD_MS else "Not answering"
+        works = self.market_fresh() and seen["ready"] and (now_ns() - seen["beat"]) / 1e6 < OLD_MS
+        return "Working" if works else "Not answering"
 
     def market(self):
         """The prices of one coin and what they rest on, or None if they are not from right now."""
@@ -281,35 +287,46 @@ class Show:
     # What the page says about the last kill.
 
     def words(self):
-        return {"recorder": self.recorder_words(self.moments["recorder"]), "leader": self.leader_words(self.moments["leader"])}
+        found = {}
+        for side, words in (("recorder", self.recorder_words), ("leader", self.leader_words)):
+            m = self.moments[side].copy()
+            tone, text = words(m)
+            if m["step"] == "failed":
+                tone, text = "bad", "Something went wrong, so nothing can be said about what was lost."
+            found[side] = {"tone": tone, "text": text, "first_ms": m.get("first_ms"), "busy": self.busy(side)}
+        return found
 
     def recorder_words(self, m):
-        alone = "It stays off, because a recording can not be joined in the middle." if self.run.recording else ""
+        recorded = self.run.recording
         if m["step"] == "calm":
-            return said("calm", m, "Both recorders save the same messages. Kill one, and the engine has the other.")
-        if m["step"] == "failed":
-            return said("bad", m, "Something went wrong, so nothing can be said about what was lost.")
+            return "calm", "Both recorders save the same messages. Kill one, and the engine has the other."
+        if "first_ms" not in m:
+            return "mend", "Recorder A is stopped."
         if "missing" not in m:
-            return said("mend", m, "Recorder A is stopped. " + ("Comparing both logs now." if "first_ms" in m else ""))
+            slow = " A quiet market can make this take a minute." if recorded else ""
+            return "mend", f"Recorder A is stopped. Comparing both logs.{slow}"
         if m["missing"]:
-            return said("bad", m, f"{m['missing']:,} messages are in neither log. They are lost.")
+            return "bad", f"{m['missing']:,} messages are in neither log. They are lost."
         if m.get("back"):
-            return said("good", m, "Recorder A is back. Both logs were compared: no message is missing.")
-        return said("good", m, f"No message is missing. Recorder B saved {m['saved']:,} after the kill. {alone}".strip())
+            return "good", "Recorder A is back. Both logs were compared: no message is missing."
+        alone = " It stays off, because a recording can not be joined in the middle." if recorded else ""
+        return "good", f"No message is missing. Recorder B saved {m['saved']:,} after the kill.{alone}"
 
     def leader_words(self, m):
-        if m["step"] == "calm":
-            return said("calm", m, "Each order is in both machines' logs before its trader gets an answer. Kill the one that leads.")
-        old, new = NAME.get(m.get("killed")), NAME.get(OTHER.get(m.get("killed")))
-        if m["step"] == "failed":
-            return said("bad", m, "Something went wrong, so nothing can be said about what was lost.")
+        if "killed" not in m:
+            return "calm", "Both machines have each order before its trader gets an answer. Kill the one that leads."
+        old, new = NAME[m["killed"]], NAME[OTHER[m["killed"]]]
+        if "first_ms" not in m:
+            return "mend", f"{old} is stopped."
         if "missing" not in m:
-            return said("mend", m, f"{new} answers now. Comparing what traders were told with its log." if "first_ms" in m else f"{old} is stopped.")
-        if m["missing"] or not m["same"]:
-            return said("bad", m, f"{m['missing']:,} of {m['told']:,} answers and reports are not in the log.")
+            return "mend", f"{new} answers now. Comparing what traders were told with its log."
+        if not m["same"]:
+            return "bad", "The two machines have different logs."
+        if m["missing"]:
+            return "bad", f"{m['missing']:,} of {m['told']:,} reports that traders were told do not match the log."
         if m.get("back"):
-            return said("good", m, f"{old} is back, and both logs agree. Nothing that a trader was told is missing.")
-        return said("good", m, f"Nothing that a trader was told is missing. All {m['told']:,} reports match {new}'s log.")
+            return "good", f"{old} is back, and both logs agree. Nothing that a trader was told is missing."
+        return "good", f"Nothing that a trader was told is missing. All {m['told']:,} reports match {new}'s log."
 
     def close(self):
         with self.lock:
@@ -319,12 +336,8 @@ class Show:
         self.watcher.join(10)
 
 
-def said(tone, moment, text):
-    return {"tone": tone, "first_ms": moment.get("first_ms"), "text": text, "busy": moment["step"] not in ("calm", "over", "failed")}
-
-
 def trim(run):
-    """Deletes the market data logs that neither the engine nor its checkpoint needs. If it can not now, it will next time."""
+    """Deletes the old log files that neither the engine nor its checkpoint needs. If it can not now, then next time."""
     with contextlib.suppress(Ended):
         run.tool("prune", 30)
 

@@ -5,6 +5,7 @@ machines with its witness, the test traders, and look.cpp, which watches one coi
 Nothing here decides what the page says. That is show.py.
 """
 
+import contextlib
 import json
 import re
 import subprocess
@@ -27,7 +28,7 @@ RATE = 5000  # Messages a second from the fake exchange.
 FILE_MB = 16  # Of the exchange's log.
 MACHINES = ("machine1", "machine2")
 PYTHON = [sys.executable, "-u"]
-SAID = re.compile(r"^pair (\d): term (\d+) (.*)$", re.M)
+SAID = re.compile(r"^pair ([01]): term (\d+) (.*)$", re.M)
 
 
 class Released(programs.Log):
@@ -100,7 +101,8 @@ class Parts(programs.Run):
                     *(["--port", str(ports[i]), "--repair-port", str(repair[i]), "--store", "memory",
                        "--feed-port-a", str(lines[0]), "--feed-port-b", str(lines[1])] if i < 2 else []),
                 ]  # fmt: skip
-            self.commands["traders"] = [*PYTHON, HERE / "traders.py", "--ports", ",".join(map(str, ports)), "--out", self.dir]
+            both = ",".join(map(str, ports))
+            self.commands["traders"] = [*PYTHON, HERE / "traders.py", "--ports", both, "--out", self.dir]
             for name in (*MACHINES, "witness"):
                 self.begin(name, "--new", "yes")
             # Other threads read these lists, so they are replaced and never changed.
@@ -156,17 +158,23 @@ class Parts(programs.Run):
         """Reads that machine's log from its beginning. One that starts again may have to write it anew."""
         self.released[name] = Released(self.dir / str(MACHINES.index(name)), "R")
 
+    def read_machines(self):
+        with self.reading:
+            for log in self.released.values():
+                log.read()
+        return self.released
+
     def roles(self):
         """What each machine of the exchange last said about itself: (term, words)."""
         said = {}
         for i, term, words in SAID.findall((self.dir / "stderr").read_text()):
-            said[f"machine{int(i) + 1}"] = int(term), words
+            said[MACHINES[int(i)]] = int(term), words
         return said
 
     def leader(self):
         """The machine that runs, said that it leads, and has the highest term. Or None."""
-        leading = [(term, m) for m, (term, words) in self.roles().items() if m in MACHINES and "leading" in words and self.alive(m)]
-        return max(leading, default=(0, None))[1]
+        said = [(term, name) for name, (term, words) in self.roles().items() if "leading" in words and self.alive(name)]
+        return max(said, default=(0, None))[1]
 
     def whole(self):
         """Whether the leader says that both machines have everything."""
@@ -180,9 +188,11 @@ class Parts(programs.Run):
         --audit` replays a machine's log from nothing and writes down every report that
         follows from it. The first must be a beginning of the second, byte for byte.
         """
-        size, missing, logs = venue.REPORT.size, 0, []
+        size, missing, logs = venue.REPORT.size, set(), []
         told = {int(f.name.split("-")[1]): f.read_bytes() for f in self.dir.glob("told-*")}
         time.sleep(0.2)  # A machine may answer a moment before it writes the order into this log.
+        end = max(self.read_machines()[name].seq for name in machines)
+        faults.wait(self, lambda: all(self.read_machines()[name].seq >= end for name in machines), every=0.05)
         for name in machines:
             with tempfile.TemporaryDirectory(dir=self.dir) as folder:
                 rig = SimpleNamespace(build=self.build, dir=Path(folder))
@@ -191,13 +201,16 @@ class Parts(programs.Run):
                 logs.append((rig.dir / "truth.commands").read_bytes())
             for who, reports in told.items():
                 kept = b"".join(venue.REPORT.pack(*r) for r in rig.reports[who][: len(reports) // size])
-                missing += sum(reports[n : n + size] != kept[n : n + size] for n in range(0, len(reports), size))
+                at = range(0, len(reports), size)
+                missing |= {(who, n) for n in at if reports[n : n + size] != kept[n : n + size]}
         shortest = min(map(len, logs))
         same = all(log[:shortest] == logs[0][:shortest] for log in logs)
-        return {"told": sum(map(len, told.values())) // size, "missing": missing, "same": same}
+        return {"told": sum(map(len, told.values())) // size, "missing": len(missing), "same": same}
 
     def size(self):
-        return sum(f.stat().st_size for f in self.dir.rglob("*") if f.is_file())
+        with contextlib.suppress(FileNotFoundError):  # One can be deleted as we look.
+            return sum(f.stat().st_size for f in self.dir.rglob("*"))
+        return 0
 
     def close(self):
         if prices := getattr(self, "prices", None):

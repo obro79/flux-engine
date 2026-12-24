@@ -11,8 +11,11 @@
 // that used it was read here. Looking without a rest would cost a whole core. So it
 // looks that way only for the first part of each line's time, and only messages sent
 // then are measured. A slow answer still counts, however late it comes.
+#include <algorithm>
 #include <cinttypes>
+#include <cstdio>
 #include <memory>
+#include <vector>
 
 #include "shared.hpp"
 #include "wire.hpp"

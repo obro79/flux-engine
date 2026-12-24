@@ -32,7 +32,9 @@ MIDDLE = 5000
 
 class Trader(safe_rig.Trader):
     def __init__(self, ports, who, out):
-        super().__init__(ports, who, who, 1)  # The second `who` seeds its random choices. 1: how many to answer for now.
+        super().__init__(
+            ports, who, who, 1
+        )  # The second `who` seeds its random choices. 1: how many to answer for now.
         self.file = open(out / f"told-{who}", "wb", buffering=0)  # noqa: SIM115
         self.sent, self.took = 0, []
 
