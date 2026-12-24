@@ -46,19 +46,21 @@ inline void sync_disk(int fd) {
 #endif
   if (fsync(fd)) fail("sync to disk");
 }
+// An open file, closed however we leave. Makes its folder too, if it may make the file.
+struct File {
+  int fd;
+  File(const std::string& path, int how) {
+    if (how & O_CREAT) std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+    if ((fd = ::open(path.c_str(), how | O_CLOEXEC, 0644)) < 0) fail("open " + path);
+  }
+  File(const File&) = delete;
+  ~File() { close(fd); }
+};
 // Gives a finished file its real name, over an old one if there is one. A name
 // belongs to the folder, so the folder has to reach the disk too.
 inline void put_in_place(const std::string& from, const std::string& to) {
   if (rename(from.c_str(), to.c_str())) fail("rename " + from);
-  int folder = ::open(to.substr(0, to.rfind('/')).c_str(), O_RDONLY | O_CLOEXEC);
-  if (folder < 0) fail("open the folder of " + to);
-  try {
-    sync_disk(folder);
-  } catch (...) {
-    close(folder);
-    throw;
-  }
-  close(folder);
+  sync_disk(File(to.substr(0, to.rfind('/')), O_RDONLY).fd);
 }
 
 // Only one program at a time may do some jobs. Holds a lock for life. The system
@@ -66,30 +68,17 @@ inline void put_in_place(const std::string& from, const std::string& to) {
 // itself, which needs no new file and so works on a full disk. Everyone who reads
 // old log files shares that one. Whoever deletes them must have it alone.
 class Lock {
-  int fd_;
+  File file_;
 
  public:
-  Lock(const std::string& dir, const std::string& name, const std::string& busy, int how = LOCK_EX | LOCK_NB) {
-    std::filesystem::create_directories(dir);
-    fd_ = name.empty() ? ::open(dir.c_str(), O_RDONLY | O_CLOEXEC) : ::open((dir + "/" + name + ".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (fd_ < 0) fail("open lock " + name);
-    if (!flock(fd_, how)) return;
-    const int why = errno == EWOULDBLOCK ? 0 : errno;  // Only this one means that somebody has it.
-    close(fd_);
-    errno = why, fail(why ? "lock " + name : busy);
+  Lock(const std::string& dir, const std::string& name, const std::string& busy, int how = LOCK_EX | LOCK_NB)
+      : file_(name.empty() ? dir : dir + "/" + name + ".lock", name.empty() ? O_RDONLY : O_RDWR | O_CREAT) {
+    if (!flock(file_.fd, how)) return;
+    if (errno != EWOULDBLOCK) fail("lock " + dir + " " + name);  // Only that one means that somebody has it.
+    errno = 0, fail(busy);
   }
-  Lock(const Lock&) = delete;
-  ~Lock() { close(fd_); }
-  int fd() const { return fd_; }
+  int fd() const { return file_.fd; }
 };
-// Is a program holding this lock right now?
-inline bool held(const std::string& dir, const std::string& name) {
-  int fd = ::open((dir + "/" + name + ".lock").c_str(), O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return false;
-  const bool busy = flock(fd, LOCK_SH | LOCK_NB) && errno == EWOULDBLOCK;
-  close(fd);
-  return busy;
-}
 
 // Makes this thread the owner of a core: it will spin instead of sleeping.
 // Waking a sleeping thread costs tens of microseconds, sometimes milliseconds.
@@ -178,17 +167,11 @@ class Map {
 // all of it is on the disk. Takes about 50 ms for 64 MB.
 inline Map make_file(const std::string& path, u64 bytes, std::string_view start = {}) {
   const std::string unnamed = path + ".new";
-  int fd = ::open(unnamed.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-  if (fd < 0) fail("create " + unnamed);
-  try {
-    reserve(fd, 0, bytes);
-  } catch (...) {
-    close(fd);
-    throw;
-  }
-  Map m(fd, bytes, true);
+  File file(unnamed, O_RDWR | O_CREAT | O_TRUNC);
+  reserve(file.fd, 0, bytes);
+  Map m(dup(file.fd), bytes, true);
   memset(std::copy(start.begin(), start.end(), m.data()), 0, bytes - start.size());
-  m.save(0, bytes, fd);
+  m.save(0, bytes, file.fd);
   put_in_place(unnamed, path);
   // Saving a page takes away the right to write to it. The first write to it then
   // costs 2 us, and 1 ms on a bad day. Pay for that here, not on the live path.

@@ -29,20 +29,13 @@ inline void save(const std::string& path, const State& s, const std::array<Place
   }
   put(u64(crc32(out.data(), out.size())));
   std::string tmp = path + ".tmp";
-  int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-  if (fd < 0) fail("write checkpoint");
-  try {
-    for (size_t done = 0; done < out.size();) {
-      ssize_t n = write(fd, out.data() + done, out.size() - done);
-      if (n <= 0) fail("write checkpoint");
-      done += size_t(n);
-    }
-    sync_disk(fd);
-  } catch (...) {
-    close(fd);
-    throw;
+  File file(tmp, O_WRONLY | O_CREAT | O_TRUNC);
+  for (size_t done = 0; done < out.size();) {
+    ssize_t n = write(file.fd, out.data() + done, out.size() - done);
+    if (n <= 0) fail("write " + tmp);
+    done += size_t(n);
   }
-  if (close(fd)) fail("write checkpoint");
+  sync_disk(file.fd);
   put_in_place(tmp, path);
 }
 // False if there is none or it is damaged. Then nothing was changed.

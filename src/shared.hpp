@@ -29,9 +29,9 @@ inline i64 boot_number(const std::string& dir) {
   if (!f || fscanf(f, "%63s", machine) != 1) fail("ask which start of the machine this is");
   fclose(f);
 #endif
-  std::filesystem::create_directories(dir);
-  int fd = ::open((dir + "/boot").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-  if (fd < 0 || flock(fd, LOCK_EX) || pread(fd, text, sizeof text - 1, 0) < 0) fail("read the boot number");
+  const File file(dir + "/boot", O_RDWR | O_CREAT);
+  const int fd = file.fd;
+  if (flock(fd, LOCK_EX) || pread(fd, text, sizeof text - 1, 0) < 0) fail("read the boot number");
   long long number = 0;
   const bool old = sscanf(text, "%63s %lld", id, &number) == 2;
   if (!old && (!log_files(dir, 'A').empty() || !log_files(dir, 'B').empty()))
@@ -42,7 +42,6 @@ inline i64 boot_number(const std::string& dir) {
     if (pwrite(fd, text, size_t(size), 0) != size) fail("write the boot number");
     sync_disk(fd);
   }
-  close(fd);
   return number;
 }
 
@@ -50,14 +49,12 @@ template <class T>
 class Shared {
  public:
   Shared(const std::string& path, bool write) {
-    int fd = ::open(path.c_str(), write ? O_RDWR | O_CREAT | O_CLOEXEC : O_RDONLY | O_CLOEXEC, 0644);
-    if (fd < 0) fail("open " + path);
+    const File file(path, write ? O_RDWR | O_CREAT : O_RDONLY);
     struct stat s;
-    if (fstat(fd, &s)) fail("stat " + path);
-    if (write) reserve(fd, u64(s.st_size), sizeof(T));
+    if (fstat(file.fd, &s)) fail("stat " + path);
+    if (write) reserve(file.fd, u64(s.st_size), sizeof(T));
     if (!write && size_t(s.st_size) < sizeof(T)) errno = 0, fail(path + " is too small");
-    void* p = mmap(nullptr, sizeof(T), write ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, fd, 0);
-    close(fd);
+    void* p = mmap(nullptr, sizeof(T), write ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, file.fd, 0);
     if (p == MAP_FAILED) fail("map " + path);
     at_ = static_cast<T*>(p);
   }

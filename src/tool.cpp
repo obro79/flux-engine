@@ -64,7 +64,11 @@ void set_base(const std::string& dir, size_t s, State& from, const Place& place)
 // The oldest file of each log that a running engine still reads.
 std::array<u64, 2> still_read(const std::string& dir) {
   std::array<u64, 2> file{~u64(0), ~u64(0)};
-  if (!held(dir, "engine")) return file;
+  try {
+    Lock none(dir, "engine", "", LOCK_SH | LOCK_NB);
+    return file;
+  } catch (const std::exception&) {  // It is running.
+  }
   Shared<Board> board(dir + "/board", false);
   for (size_t i = 0; i < board->workers; i++) {
     Status w{};  // One that cannot be read may need every file.
