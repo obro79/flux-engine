@@ -196,11 +196,97 @@ def lines_add_up():
         v.close()
 
 
+def frozen_mid_write():
+    """Freeze the engine while it is writing its status, about one freeze in 160. The page must not show 27 days."""
+    v = Visitor(BUILD)
+    try:
+        run, end = v.stage.run, time.monotonic() + 90
+        while time.monotonic() < end:
+            run.signal("engine", signal.SIGSTOP)
+            time.sleep(0.0005)
+            if run.tool("view", 5)["feed_age_ms"] > 1e8:
+                time.sleep(0.7)
+                assert v.state["behind_ms"] < 1e8, f"the page says the engine is {v.state['behind_ms']:.0f} ms behind"
+            run.signal("engine", signal.SIGCONT)
+            time.sleep(0.003)
+    finally:
+        v.close()
+
+
+# These pass today. tests/demo.py does not notice when the thing each one checks is broken.
+
+
+@contextlib.contextmanager
+def visitor():
+    v = Visitor(BUILD)
+    try:
+        yield v
+    finally:
+        v.close()
+
+
+def second_run_loss():
+    """The history of a second run counts its own losses from zero."""
+    with visitor() as v:
+        v.break_it("drop", "both")
+        v.stage.run.began = 0
+        v.until("a second run", lambda s: s.get("run") == 2 and s["phase"] == "running")
+        assert v.break_it("drop", "both")["proof"]["lost_here"] == 100
+
+
+def loss_without_a_press():
+    """Messages that go missing by themselves get their own line."""
+    with visitor() as v:
+        v.stage.run.say("drop A 100\ndrop B 100")
+        s = v.until("the loss", lambda s: s["total"]["lost"] == 100)
+        time.sleep(1)
+        s = v.state
+        assert [(f["what"], f["proof"]["lost_here"]) for f in s["faults"]] == [("lost", 100)], s["faults"]
+
+
+def saver_dies():
+    """A dead checkpoint saver is shown and ends the run."""
+    with visitor() as v:
+        v.stage.run.up["saver"].kill()
+        s = v.until("a second run", lambda s: s.get("run") == 2 and s["phase"] == "running", 20)
+        assert (s["faults"][0]["what"], s["faults"][0]["to"]) == ("ended", "saver")
+
+
+def nobody_watching():
+    """With no viewer everything stops."""
+    old, stage.IDLE = stage.IDLE, 1
+    try:
+        with visitor() as v:
+            v.stage.viewers = 0
+            v.stage.last_viewer = time.monotonic()
+            end = time.monotonic() + 15
+            while v.stage.run:
+                assert time.monotonic() < end, "still running with nobody watching"
+                time.sleep(0.1)
+            v.stage.viewers = 1  # The follower was there all along.
+    finally:
+        stage.IDLE = old
+
+
+def engine_back_is_true():
+    """The engine is not called back while it has only just been started again."""
+    with visitor() as v:
+        run = v.stage.run
+        with tempfile.TemporaryDirectory() as temp:
+            slow = Path(temp) / "engine"
+            slow.write_text(f'#!/bin/sh\nsleep 1\nexec "{BUILD}/engine" --dir "{run.dir}" --audit-every 20\n')
+            slow.chmod(0o755)
+            run.commands["engine"] = [slow]
+            f = v.break_it("kill", "engine")
+        assert f["recovered_ms"] > 1000, f"called back after {f['recovered_ms']:.0f} ms, after a sleep of 1000 ms"
+
+
 TESTS = {
     f.__name__: f
     for f in (
         lost_at_the_end_disk, lost_at_the_end_exchange, hung_checker, hung_checker_disk, nobody_pressed, wrong_press,
-        never_starts, ctrl_z, lines_add_up,
+        never_starts, frozen_mid_write, ctrl_z, lines_add_up, second_run_loss, loss_without_a_press, saver_dies,
+        nobody_watching, engine_back_is_true,
     )
 }  # fmt: skip
 
