@@ -1,4 +1,4 @@
-"""Attacks on the break-it page from the third review. All fail on c6f4973 but the last two.
+"""Attacks on the break-it page from the third review. All fail on c6f4973 but the last four.
 
 python3 tests/demo_attack.py [name ...]
 """
@@ -169,9 +169,37 @@ def disk_to_start(v):
     return {}
 
 
+def top_line(v):
+    """The biggest sentence on the page is never calm while something is broken, and it tells a loss."""
+    lost = v.break_it("drop", "both")["id"]
+    v.hit("kill", "engine")
+    v.hit("kill", "A")
+    v.until("the end", demo.all_done)
+    states = v.states[:]  # More keep coming.
+    for s, page in zip(states, demo.read_page(*states), strict=True):
+        if s["phase"] != "running":
+            continue
+        (now, tone), fine = page["now"], set(s["parts"].values()) == {"ok"} and not s["unread"]
+        assert fine or tone != "good" and "Nothing is broken" not in now, (s["parts"], now)
+        if fine and s["faults"] and s["faults"][0]["id"] == lost and s["faults"][0]["step"] == "done":
+            assert now.startswith("100 messages were lost for good"), now
+    return {}
+
+
+def counted_elsewhere(v):
+    """A line that overlapped with a loss says so, and does not say that nothing was lost."""
+    v.hit("drop", "both")
+    v.hit("kill", "engine")
+    s = v.until("the end", demo.all_done)
+    line = demo.read_page(s)[0]["lines"][0]
+    assert "Killed the engine" in line and "counted under" in line and "were lost." not in line, line
+    return {}
+
+
 TESTS = [
     second_drop_while_looking_again, burst_and_freeze, burst_never_alone, open_line_pushed_out, server_restarted,
     killed_during_check, three_runs, disk_to_start,
+    top_line, counted_elsewhere,
 ]  # fmt: skip
 TESTS = {f.__name__: f for f in TESTS}
 
