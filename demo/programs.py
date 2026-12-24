@@ -20,6 +20,7 @@ from pathlib import Path
 
 NORMAL = 2_000  # Messages a second.
 MARKETS = 48
+FILE_MB = 4  # "tool verify" searches the whole empty end of a file for lost pages, so small files keep it quick.
 
 # The head of a record, from Rec in src/log.hpp.
 HEAD = struct.Struct("<IIQqqQHBBI")
@@ -30,6 +31,14 @@ NOT_YET, NEXT_FILE = 0, 2**64 - 1  # What the first eight bytes can say instead 
 def now_ns():
     """The same clock the recorder stamps its records with, so the two can be compared."""
     return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW if sys.platform == "darwin" else time.CLOCK_MONOTONIC)
+
+
+AGES = ("engine_age_ms", "feed_age_ms")
+
+
+def age(ms):
+    """An age from "tool view", or None. A time never written is zero, which would make it as old as the clock."""
+    return ms if isinstance(ms, (int, float)) and now_ns() - ms * 1e6 > 1e9 else None
 
 
 class Ended(Exception):
@@ -120,14 +129,15 @@ class Run:
         self.errors = open(self.dir / "stderr", "w")  # noqa: SIM115
         self.up, self.helper = {}, None
         self.group = 0  # The exchange leads a process group and the rest join it, for the helper.
-        self.over = threading.Event()  # No program may be started any more.
-        self.closed = False
+        self.ended = threading.Event()  # No program may be started any more. The logs are still there.
+        self.deleted = False  # Now they are gone too.
+        self.seen = None  # The last answer from the engine's status, and when we got it.
         self.starting, self.typing, self.reading = threading.Lock(), threading.Lock(), threading.Lock()
         self.logs = {name: Log(self.dir, name) for name in "AB"}
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = str(s.getsockname()[1])
-        recorder = ["recorder", "--dir", self.dir, "--port", port, "--file-mb", "32", "--name"]
+        recorder = ["recorder", "--dir", self.dir, "--port", port, "--file-mb", str(FILE_MB), "--name"]
         self.commands = {
             "exchange": ["exchange", "--port", port, "--seed", str(seed), "--rate", str(NORMAL)],
             "A": [*recorder, "A"],
@@ -150,7 +160,7 @@ class Run:
 
     def start(self, name, **pipes):
         with self.starting:  # Never after end() or close(), so nothing can slip past them.
-            if self.over.is_set():
+            if self.ended.is_set():
                 raise Ended
             self.up[name] = self.spawn(self.commands[name], self.group, **({"stdin": subprocess.DEVNULL} | pipes))
 
@@ -176,10 +186,22 @@ class Run:
                 log.read()
         return self.logs
 
+    def spoken_since(self):
+        """The latest moment after which every market has sent another message. Zero if one never spoke.
+
+        A lost message shows as a hole only when its market speaks again, so a
+        check can vouch for everything up to this moment and nothing after it.
+        """
+        a, b = self.read().values()
+        oldest = now_ns()
+        for market in range(MARKETS):
+            oldest = min(oldest, max(a.heard[market], b.heard[market]))
+        return oldest
+
     def tool(self, what, seconds):
         """What the tool printed, or None if it failed."""
         with self.starting:
-            if self.closed:
+            if self.deleted:
                 raise Ended
             command = ["tool", what, "--dir", self.dir]
             p = self.up[what] = self.spawn(command, 0, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
@@ -192,27 +214,44 @@ class Run:
             p.kill()
             p.wait()
 
+    def view(self):
+        """What the engine says about itself, or None if it has said nothing yet.
+
+        It cannot be read while the engine is paused half way through writing it.
+        Then this is the last answer, grown older. An age is None if unknown.
+        """
+        new = self.tool("view", 5) or {}
+        new |= {k: age(new.get(k)) for k in AGES}
+        if new["engine_age_ms"] is not None:
+            self.seen = now_ns(), new
+            return new
+        if not self.seen:
+            return None
+        at, last = self.seen
+        since = (now_ns() - at) / 1e6
+        return last | {k: last[k] + since for k in AGES if last[k] is not None}
+
     def size(self):
         with contextlib.suppress(FileNotFoundError):  # One can be renamed as we look.
             return sum(f.stat().st_size for f in self.dir.iterdir())
         return 0
 
     def end(self):
-        """Stops every program, but keeps the logs for one last check."""
-        self.over.set()
+        """Stops every program, but keeps the logs for one last check, which waits for this."""
         with self.starting:
+            self.ended.set()
             for name, p in self.up.items():
                 p.send_signal(signal.SIGCONT)  # A frozen one could not hear us.
-                p.kill() if name in "AB" else p.terminate()
+                p.terminate() if name == "engine" else p.kill()  # It still has answers to save for the check.
             for p in self.up.values():
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     p.wait(5)
 
     def close(self):
         """Stops everything at once and deletes the logs. Safe to call twice."""
-        self.over.set()
+        self.ended.set()
         with self.starting:
-            self.closed = True
+            self.deleted = True
             for p in self.up.values():
                 p.kill()
                 p.wait()

@@ -25,7 +25,7 @@ def wait(run, test, seconds=GIVE_UP, every=0.002):
     while not (found := test()):
         if time.monotonic() > end:
             raise TimeoutError
-        if run.over.wait(every):
+        if run.ended.wait(every):
             raise Ended
     return found
 
@@ -90,7 +90,7 @@ def freeze(run, fault):
 
 
 def hold(run, fault, t):
-    if run.over.wait(HOLD):
+    if run.ended.wait(HOLD):
         raise Ended
     since = now_ns()
     fault["down_ms"] = (since - t) / 1e6
@@ -102,8 +102,9 @@ def wait_engine(run, fault, since):
     """Back means answering again, and answering from what is arriving now."""
 
     def back():
-        seen = run.tool("view", 5)
-        return seen and seen["ready"] and seen["engine_age_ms"] < 50 and behind(run, seen) < 60
+        seen = run.view()
+        late = behind(run, seen)
+        return late is not None and late < 60 and seen["ready"] and seen["engine_age_ms"] < 50
 
     wait(run, back)
     fault["recovered_ms"] = (now_ns() - since) / 1e6
@@ -115,6 +116,8 @@ def quiet(*logs):
 
 
 def behind(run, seen):
-    """Age of the newest message the engine has used. Its own figure also counts the
-    recorders' ticks, which go on without any messages, so ask the logs as well."""
+    """Age of the newest message the engine has used, or None if we do not know. Its own figure
+    also counts the recorders' ticks, which go on without any messages, so ask the logs as well."""
+    if not seen or seen["feed_age_ms"] is None:
+        return None
     return max(seen["feed_age_ms"], quiet(*run.read().values()))

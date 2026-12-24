@@ -118,7 +118,7 @@ h3 {
 }
 .tally dd[data-tone="old"],
 #cost[data-tone="old"],
-body[data-phase="old"] :is(.figure b, #cost, td) {
+body:not([data-phase="running"]) :is(.figure b, #cost, td) {
   color: var(--muted);
 }
 .tally p {
@@ -355,7 +355,8 @@ td {
   font: 12px Geist, system-ui, sans-serif;
 }
 
-#empty {
+#empty,
+#older {
   margin-top: 8px;
   color: var(--muted);
 }
