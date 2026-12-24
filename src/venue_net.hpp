@@ -2,6 +2,8 @@
 // connections are to 127.0.0.1, and multicast uses the loopback interface with a
 // time to live of 0, which no network card will carry.
 #pragma once
+#include <sys/resource.h>
+
 #include <functional>
 #include <memory>
 
@@ -20,6 +22,16 @@ inline i64 fine_ns() {
   clock_gettime(CLOCK_MONOTONIC, &t);
 #endif
   return i64(t.tv_sec) * 1'000'000'000 + t.tv_nsec;
+}
+
+// macOS gives a program 256 open files unless it asks for more, and a log that
+// can not open its next file ends the exchange.
+inline void need_files(rlim_t n) {
+  rlimit now;
+  if (getrlimit(RLIMIT_NOFILE, &now)) fail("read the limit on open files");
+  if (now.rlim_cur >= n) return;
+  now.rlim_cur = n;
+  if (setrlimit(RLIMIT_NOFILE, &now)) fail("may not open " + std::to_string(n) + " files");
 }
 
 inline sockaddr_in group(int line, int port) {  // The A line and the B line are two groups.
@@ -58,65 +70,93 @@ using Framing = size_t (*)(const char*, size_t);
 class Pipe {
   int fd_;
   std::vector<char> in_ = std::vector<char>(1 << 16);
-  size_t have_ = 0, sent_ = 0;
+  size_t at_ = 0, have_ = 0, sent_ = 0;  // in_[at_, have_) has arrived and is not used yet.
   std::string out_;
 
  public:
+  bool more = false;      // Whole messages may be waiting in in_.
+  i64 moved = fine_ns();  // When a byte last went either way.
+
   explicit Pipe(int fd) : fd_(fd) { tune(fd); }
   Pipe(const Pipe&) = delete;
   ~Pipe() { close(fd_); }
   int fd() const { return fd_; }
-  bool waiting() const { return sent_ < out_.size(); }
   size_t backlog() const { return out_.size() - sent_; }
   void put(std::string_view m) { out_.append(m); }
   // Both return false when the connection is finished.
   bool flush() {
-    while (waiting()) {
-      ssize_t n = ::send(fd_, out_.data() + sent_, out_.size() - sent_, 0);
+    while (backlog()) {
+      ssize_t n = ::send(fd_, out_.data() + sent_, backlog(), 0);
       if (n < 0) return errno == EAGAIN || errno == EINTR;
       sent_ += size_t(n);
+      moved = fine_ns();
     }
     out_.clear(), sent_ = 0;
     return true;
   }
-  template <class F>
-  bool read(Framing framing, F&& on_message) {
-    ssize_t n = recv(fd_, in_.data() + have_, in_.size() - have_, 0);
-    if (n == 0) return false;
-    if (n < 0) return errno == EAGAIN || errno == EINTR;
-    have_ += size_t(n);
-    size_t at = 0;
+  // Hands out whole messages for as long as go_on() says so. What is left stays
+  // for next time, and then `more` is true and nothing new is taken in.
+  template <class Go, class F>
+  bool read(Framing framing, Go&& go_on, F&& on_message) {
+    if (!more && !fill()) return false;
+    more = true;
     try {
-      while (size_t size = framing(in_.data() + at, have_ - at)) {
-        if (have_ - at < size) {
-          if (in_.size() < size) in_.resize(size * 2);
-          break;
-        }
-        on_message(std::string_view(in_.data() + at, size));
-        at += size;
+      while (go_on()) {
+        size_t size = framing(in_.data() + at_, have_ - at_);
+        if (size > in_.size()) in_.resize(size * 2);
+        if (!size || have_ - at_ < size) return more = false, true;
+        at_ += size;
+        on_message(std::string_view(in_.data() + at_ - size, size));
       }
     } catch (const std::invalid_argument&) {
       return false;
     }
-    memmove(in_.data(), in_.data() + at, have_ - at);
-    have_ -= at;
+    return true;
+  }
+
+ private:
+  bool fill() {  // Only part of a message is left by now, so there is room.
+    memmove(in_.data(), in_.data() + at_, have_ - at_);
+    have_ -= at_, at_ = 0;
+    ssize_t n = recv(fd_, in_.data() + have_, in_.size() - have_, 0);
+    if (n == 0) return false;
+    if (n < 0) return errno == EAGAIN || errno == EINTR;
+    have_ += size_t(n);
+    moved = fine_ns();
     return true;
   }
 };
 
-// The listening end of a service. Every connection gets a number that is never
-// used again, so a late reply cannot reach whoever connects next.
+// The listening end of a service. Every connection gets a higher number than the
+// one before, so a late reply cannot reach whoever connects next.
+//
+// Whatever one client does must not hurt the others:
+//   crowds         only so many connections are open at once, so that there are
+//                  always files left for the log. One that says nothing for five
+//                  seconds is closed. Honest clients speak every second.
+//   floods         a connection gets a short slice of each round. And while it
+//                  leaves answers unread, its next question has to wait.
+//   slow readers   what is waiting to be sent has one limit for the whole door.
+//                  Past it, whoever has the most waiting is cut off. It can come
+//                  back and ask for what it missed.
 class Door {
+ public:
+  static constexpr size_t kMost = 512;  // Connections. Twice the number of traders there can be.
+
+ private:
+  static constexpr size_t kUnread = 64 << 10, kLimit = 64 << 20;
+  static constexpr i64 kSlice = 200'000, kSilent = 5'000'000'000;
+  using Open = std::map<NodeId, std::unique_ptr<Pipe>>;
   int fd_;
   Framing framing_;
-  size_t limit_;
   NodeId next_ = 16;
-  std::map<NodeId, std::unique_ptr<Pipe>> open_;
+  Open open_;
   std::vector<pollfd> polls_;
+  size_t held_ = 0;  // Bytes waiting to be sent, for everyone together.
 
  public:
   u64 kicked = 0;
-  Door(int port, Framing framing, size_t limit) : fd_(socket(AF_INET, SOCK_STREAM, 0)), framing_(framing), limit_(limit) {
+  Door(int port, Framing framing) : fd_(socket(AF_INET, SOCK_STREAM, 0)), framing_(framing) {
     int one = 1;
     setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     auto at = local(port);
@@ -125,28 +165,54 @@ class Door {
   }
   ~Door() { close(fd_); }
   void send(NodeId to, std::string_view m) {
-    if (auto i = open_.find(to); i != open_.end()) i->second->put(m);
+    auto i = open_.find(to);
+    if (i == open_.end()) return;
+    i->second->put(m);
+    held_ += m.size();
   }
-  // Waits up to `ms`, then handles everything that has arrived.
+  // Waits up to `ms`, then gives every connection its turn.
   void serve(int ms, const std::function<void(NodeId, std::string_view)>& on_message) {
     polls_.assign(1, {fd_, POLLIN, 0});
-    for (auto& [id, p] : open_) polls_.push_back({p->fd(), short(p->waiting() ? POLLIN | POLLOUT : POLLIN), 0});
-    if (poll(polls_.data(), nfds_t(polls_.size()), ms) <= 0) return;
+    for (auto& [id, p] : open_) {
+      bool listens = p->backlog() <= kUnread;
+      if (p->more && listens) ms = 0;
+      polls_.push_back({p->fd(), short((listens ? POLLIN : 0) | (p->backlog() ? POLLOUT : 0)), 0});
+    }
+    if (poll(polls_.data(), nfds_t(polls_.size()), ms) < 0) return;
     size_t k = 1;
     for (auto i = open_.begin(); i != open_.end(); k++) {
-      bool ok = !(polls_[k].revents & ~POLLOUT) || i->second->read(framing_, [&](std::string_view m) { on_message(i->first, m); });
+      Pipe& p = *i->second;
+      bool ok = true;
+      if (p.more || polls_[k].revents & ~POLLOUT) {
+        i64 end = fine_ns() + kSlice;
+        ok = p.read(framing_, [&] { return p.backlog() <= kUnread && held_ <= kLimit && fine_ns() < end; }, [&](std::string_view m) { on_message(i->first, m); });
+      }
       i = ok ? std::next(i) : open_.erase(i);
     }
-    if (polls_[0].revents)
-      if (int fd = accept(fd_, nullptr, nullptr); fd >= 0) open_.emplace(next_++, std::make_unique<Pipe>(fd));
+    if (!polls_[0].revents) return;
+    int fd = accept(fd_, nullptr, nullptr);
+    if (fd < 0) return;
+    if (open_.size() < kMost) open_.emplace(next_++, std::make_unique<Pipe>(fd));
+    else close(fd);
   }
-  // A client too slow to read its messages is cut off. It can come back and ask
-  // for what it missed. Nobody waits for it.
   void flush() {
+    i64 now = fine_ns();
+    held_ = 0;
+    auto most = open_.end();
     for (auto i = open_.begin(); i != open_.end();) {
-      bool ok = !i->second->waiting() || i->second->flush();
-      if (ok && i->second->backlog() > limit_) ok = false, kicked++;
-      i = ok ? std::next(i) : open_.erase(i);
+      Pipe& p = *i->second;
+      if (!p.flush() || now - p.moved > kSilent) {
+        i = open_.erase(i);
+        continue;
+      }
+      held_ += p.backlog();
+      if (most == open_.end() || p.backlog() > most->second->backlog()) most = i;
+      ++i;
+    }
+    if (held_ > kLimit) {
+      held_ -= most->second->backlog();
+      open_.erase(most);
+      kicked++;
     }
   }
 };

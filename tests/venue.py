@@ -13,30 +13,69 @@ import argparse
 import collections
 import json
 import random
+import resource
 import shutil
 import signal
 import socket
+import statistics
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zlib
 from pathlib import Path
 
 BUILD = Path(__file__).parent.parent / "build"
-COMMAND = struct.Struct("<qQQIIHBBI")  # t id target price qty trader act side magic
-REPORT = struct.Struct("<QqQQQqqIIHBBBBH")
+COMMAND = struct.Struct("<qQQqIIHBBI")  # t id target program price qty trader act side magic
+REPORT = struct.Struct("<QqQQqQqqIIHBBBBH")
 CHANGE = struct.Struct("<BBBBIQIIq")
+PACKET = struct.Struct("<IIQqqQqqB3sI")  # magic count first session previous since sent asked kind zero crc
 Report = collections.namedtuple(
     "Report",
-    "number t order request qty session previous price open trader what why side maker magic",
+    "number t order request program qty session previous price open trader what why side maker magic",
 )
-assert (COMMAND.size, REPORT.size, CHANGE.size) == (40, 72, 32)
+assert (COMMAND.size, REPORT.size, CHANGE.size, PACKET.size) == (48, 80, 32, 64)
 MAGIC = 0x31444D43
-LIMIT, MARKET, IOC, POST_ONLY, CANCEL, REPLACE, LOGIN = range(7)
+LIMIT, MARKET, IOC, POST_ONLY, CANCEL, REPLACE, LOGIN, BEGIN = range(8)
 ACCEPTED, TRADED, CANCELED, REPLACED, REJECTED, _, WELCOME, REFUSED = range(8)
-ALREADY_DONE, NUMBER_GAP, NOT_LOGGED_IN, UNKNOWN_REPORT = 11, 12, 13, 14
+BAD_COMMAND = 7
+ALREADY_DONE, NUMBER_GAP, NOT_LOGGED_IN, UNKNOWN_REPORT, TOO_MANY_TRADES, TAKEN_OVER = range(11, 17)
+MOST_CONNECTIONS, MOST_TRADES = 512, 1000
+
+
+def command(act, number, who, price=5000, qty=1, side=0, target=0, program=0):
+    return COMMAND.pack(0, number, target, program, price, qty, who, act, side, MAGIC)
+
+
+def call(port, who=0):
+    """A plain connection, logged in if `who` is given. Has to be used at least every five seconds."""
+    s = socket.create_connection(("127.0.0.1", port), 5)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    if who:
+        s.sendall(command(LOGIN, 0, who))
+        assert hear(s).what == WELCOME
+    return s
+
+
+def hear(s):
+    return Report._make(REPORT.unpack(s.recv(REPORT.size, socket.MSG_WAITALL)))
+
+
+def answers(s, n):
+    """Reads until this many commands were answered. Returns every report on the way."""
+    data, heard = b"", []
+    while n:
+        more = s.recv(1 << 20)
+        assert more, "the exchange hung up"
+        data += more
+        whole = len(data) // REPORT.size * REPORT.size
+        new = [Report._make(r) for r in REPORT.iter_unpack(data[:whole])]
+        n -= sum(r.request > 0 for r in new)
+        heard += new
+        data = data[whole:]
+    return heard
 
 
 def free_ports(n):
@@ -60,10 +99,10 @@ class Rig:
         self.watchers = {}
         self.start()
 
-    def run(self, program, *options, **kw):
-        return subprocess.Popen(
-            [str(x) for x in (self.build / program, *self.ports, *options)], stderr=self.errors, **kw
-        )
+    def run(self, program, *options, files="-Sn 256", **kw):
+        # 256 open files is what macOS gives a program unless told otherwise.
+        command = ["sh", "-c", f'ulimit {files}; exec "$@"', "sh", self.build / program, *self.ports, *options]
+        return subprocess.Popen([str(x) for x in command], stderr=self.errors, **kw)
 
     def start(self, *options):
         self.venue = self.run("venue", "--dir", self.dir / "log", "--file-mb", 1, *options)
@@ -98,7 +137,7 @@ class Rig:
         read = lambda name: (self.dir / f"truth.{name}").read_bytes()  # noqa: E731
         self.commands = collections.defaultdict(list)
         for c in COMMAND.iter_unpack(read("commands")):
-            self.commands[c[5]].append(c)
+            self.commands[c[6]].append(c)
         self.reports = collections.defaultdict(list)
         for r in map(Report._make, REPORT.iter_unpack(read("reports"))):
             self.reports[r.trader].append(r)
@@ -124,7 +163,8 @@ class Trader(threading.Thread):
     def __init__(self, port, who, seed, count):
         super().__init__(daemon=True)
         self.port, self.who, self.count = port, who, count
-        self.rnd = random.Random(seed * 1000 + who)
+        self.program = seed * 1000 + who
+        self.rnd = random.Random(self.program)
         self.asked, self.told = [], []
         self.answered = self.refused = self.logins = 0
         self.sock, self.error = None, None
@@ -144,7 +184,7 @@ class Trader(threading.Thread):
             self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.data = b""
             session = self.told[-1].session if self.told else 0
-            self.sock.sendall(COMMAND.pack(0, len(self.told), session, 0, 0, self.who, LOGIN, 0, MAGIC))
+            self.sock.sendall(command(LOGIN, len(self.told), self.who, target=session))
             hello = self.next()
             while hello.number:
                 self.hear(hello)
@@ -171,7 +211,7 @@ class Trader(threading.Thread):
         side = r.randint(0, 1)
         price = 0 if act == MARKET else 5000 + r.randint(0, 20) - (5 if side else 15)
         target = max(0, number - r.randint(1, 20)) if act in (CANCEL, REPLACE) else 0
-        return COMMAND.pack(0, number, target, price, r.randint(0, 50), self.who, act, side, MAGIC)
+        return command(act, number, self.who, price, r.randint(0, 50), side, target, self.program)
 
     def next(self):
         while len(self.data) < REPORT.size:
@@ -192,6 +232,7 @@ class Trader(threading.Thread):
         self.told.append(r)
         if r.request:
             assert r.request == self.answered + 1, "a command was answered twice or out of turn"
+            assert r.program == self.program, "an answer names the wrong program"
             self.answered = r.request
 
     def check(self, rig):
@@ -322,17 +363,11 @@ def lose(rig, rnd):
 def rude(rig, rnd):
     """Nonsense, stolen names, old connections and readers who never read."""
 
-    def call():
-        return socket.create_connection(("127.0.0.1", rig.port), 5)
-
     def say(s, act, number, who=9, target=0):
-        s.sendall(COMMAND.pack(0, number, target, 5000, 1, who, act, 0, MAGIC))
-
-    def hear(s):
-        return Report._make(REPORT.unpack(s.recv(REPORT.size, socket.MSG_WAITALL)))
+        s.sendall(command(act, number, who, target=target))
 
     rig.ready()
-    a = call()
+    a = call(rig.port)
     say(a, LIMIT, 1)
     assert hear(a).why == NOT_LOGGED_IN
     say(a, LOGIN, 0)
@@ -344,7 +379,7 @@ def rude(rig, rnd):
     assert first.what == ACCEPTED and first.session
     say(a, LIMIT, 1)
     assert hear(a).why == ALREADY_DONE
-    b = call()
+    b = call(rig.port)
     say(b, LOGIN, 1, target=first.session + 1)
     assert hear(b).why == UNKNOWN_REPORT
     say(b, LOGIN, 5, target=first.session)
@@ -352,23 +387,152 @@ def rude(rig, rnd):
     say(b, LOGIN, 0)
     assert hear(b).what == WELCOME and hear(b).what == ACCEPTED
     say(a, LIMIT, 2)
-    assert hear(a).why == NOT_LOGGED_IN, "an old connection could still trade"
+    assert hear(a).why == TAKEN_OVER, "an old connection could still trade"
+    say(a, LOGIN, 0)
+    assert hear(a).why == TAKEN_OVER, "an old connection could take the trader number back"
+    for number, act in ((2, BEGIN), (3, LOGIN + 2), (4, 255)):  # The first is the exchange's own mark for a start.
+        say(b, act, number)
+        r = hear(b)
+        assert (r.request, r.what, r.why) == (number, REJECTED, BAD_COMMAND), r
+        say(b, act, number)
+        assert hear(b).why == ALREADY_DONE
     say(b, LIMIT, 1 << 40, who=0)  # Not a trader. No answer, and no harm.
-    c = call()
+    c = call(rig.port)
     c.sendall(rnd.randbytes(4000))
     try:
         assert c.recv(1) == b"", "nonsense was answered"
     except ConnectionResetError:
         pass
     # Asks for its whole history again and again, and never reads a byte of it.
-    lazy = call()
+    lazy = call(rig.port)
     lazy.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
     say(lazy, LOGIN, 0, who=1)
     crowd = play(rig, rnd, 20_000, lambda: time.sleep(0.05))
-    return settle(rig, crowd)
+    truth = settle(rig, crowd)
+    assert len(rig.commands[0]) == 1 and len(rig.commands[9]) == 4, "a session mark that the exchange did not write"
+    return truth
 
 
-TESTS = {"kill": kill, "lose": lose, "rude": rude}
+def crowd(rig, rnd):
+    """More idle connections than the exchange will hold, on both ports, while it goes on trading and changing log files."""
+    mine = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (4096, mine[1]))
+    rig.ready()
+    trader, number = call(rig.port, 1), 0
+    idle = [call(port) for port in (rig.port, rig.ports[3]) for _ in range(MOST_CONNECTIONS + 50)]
+    began, worst = time.time(), 0
+    while time.time() - began < 3:  # Long enough for the log to be saved twice.
+        t = time.time()
+        trader.sendall(b"".join(command(LIMIT, number + i, 1) for i in range(1, 101)))
+        answers(trader, 100)
+        number += 100
+        worst = max(worst, (time.time() - t) * 1000)
+        assert rig.venue.poll() is None, rig.log()
+    files = len(list((rig.dir / "log").glob("V-*.log")))
+    assert files > 6, "the log never had to open another file"
+    turned_away = 0
+    for s in idle:
+        s.setblocking(False)
+        try:
+            turned_away += s.recv(1) == b""
+        except BlockingIOError:
+            pass
+    assert turned_away >= 100, turned_away
+    while time.time() - began < 7:  # The silent ones are closed, and then there is room again.
+        time.sleep(0.5)
+        number += 1
+        trader.sendall(command(LIMIT, number, 1))
+        answers(trader, 1)
+    late = call(rig.port, 2)
+    late.sendall(command(LIMIT, 1, 2))
+    answers(late, 1)
+    rig.kill()
+    truth = rig.audit()
+    # Where even asking for more is not allowed, it must not start.
+    poor = rig.run("venue", "--dir", rig.dir / "other", files="-n 300")
+    assert poor.wait(10) == 1 and "may not open" in rig.log()
+    resource.setrlimit(resource.RLIMIT_NOFILE, mine)
+    return {"open": len(idle), "turned_away": turned_away, "log_files": files, "slowest_100_ms": round(worst, 1), "commands": truth["commands"]}
+
+
+def question(kind, first=0, count=0, session=0):
+    h = [0x31544B50, count, first, session, 0, 0, 1, 0, kind, b"\0\0\0", 0]
+    h[-1] = zlib.crc32(PACKET.pack(*h))
+    return PACKET.pack(*h)
+
+
+def flood(rig, rnd, levels=20_000):
+    """Clients ask for thousands of snapshots and read none of them. Another asks politely."""
+    rig.ready()
+    s = call(rig.port, 1)
+    for at in range(0, levels, 1000):
+        s.sendall(b"".join(command(LIMIT, at + i + 1, 1, price=1 + at + i) for i in range(1000)))
+        answers(s, 1000)
+
+    def memory():
+        return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(rig.venue.pid)])) // 1024
+
+    polite = call(rig.ports[3])
+
+    def ask():
+        t = time.time()
+        polite.sendall(question(4))
+        left = PACKET.size + levels * CHANGE.size
+        while left:
+            more = len(polite.recv(min(left, 1 << 20)))
+            assert more, "the polite client was cut off"
+            left -= more
+        return (time.time() - t) * 1000
+
+    alone, before, most, waits = min(ask() for _ in range(5)), memory(), 0, []
+    bad = [call(rig.ports[3]) for _ in range(50)]
+    for b in bad:
+        b.sendall(question(4) * 1000)
+    for _ in range(20):
+        waits.append(ask())
+        most = max(most, memory())
+    assert most - before < 200, f"the exchange grew from {before} to {most} MB"
+    middle = statistics.median(waits)
+    assert middle < 300, f"a polite client waited {middle:.0f} ms"
+    return {"memory_mb": [before, most], "polite_ms": {"alone": round(alone, 1), "median": round(middle, 1), "worst": round(max(waits), 1)}}
+
+
+def sweep(rig, rnd, orders=300_000):
+    """One trader sends orders that trade with a huge number of waiting ones. How long do the others wait?"""
+    rig.ready()
+    s, taker, other = call(rig.port, 1), call(rig.port, 2), call(rig.port, 3)
+    waits = {"before": [], "during": []}
+    number = 0
+
+    def look(when):
+        nonlocal number
+        number += 1
+        t = time.time()
+        other.sendall(command(LIMIT, number, 3, price=1))
+        assert hear(other).what == ACCEPTED
+        waits[when].append((time.time() - t) * 1000)
+
+    for at in range(0, orders, 1000):
+        s.sendall(b"".join(command(LIMIT, at + i + 1, 1, price=5000 + i, side=1) for i in range(1000)))
+        answers(s, 1000)
+        look("before")
+    big = orders // MOST_TRADES
+    taker.sendall(b"".join(command(MARKET, i + 1, 2, qty=orders) for i in range(big)))
+    heard = []
+    reader = threading.Thread(target=lambda: heard.extend(answers(taker, big)))
+    reader.start()
+    while reader.is_alive():
+        look("during")
+    assert sum(r.what == TRADED for r in heard) == orders
+    canceled = [r.why for r in heard if r.what == CANCELED]
+    assert canceled[:-1] == [TOO_MANY_TRADES] * (big - 1), collections.Counter(canceled)
+    # Counting turns and not only time, because a busy machine can pause anything.
+    assert len(waits["during"]) > big / 5, f"others got {len(waits['during'])} answers during {big} huge orders"
+    middle = {k: round(statistics.median(v), 2) for k, v in waits.items()}
+    return {"answers_to_others": len(waits["during"]), "median_ms": middle, "worst_ms": {k: round(max(v), 1) for k, v in waits.items()}}
+
+
+TESTS = {"kill": kill, "lose": lose, "rude": rude, "crowd": crowd, "flood": flood, "sweep": sweep}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
