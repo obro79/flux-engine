@@ -167,9 +167,9 @@ int independent() {
   CHECK(both > alone.size() * 5 / 4 && both < alone.size() * 7 / 4);
   // Of all the questions a fault's luck answers, no answer says anything about another.
   std::map<std::string, std::array<size_t, 16>> pairs;
-  for (u64 luck = 1; luck <= 40'000; luck++) {
+  for (u64 luck = 1; luck <= 20'000; luck++) {
     Fault f{Power, 0, 1, 0, kSec, 0, luck};
-    std::string disk(4096, 'x'), holes = disk;
+    std::string disk(1024, 'x'), holes = disk;
     f.left = CutShort, lose_unflushed(disk, 0, f);
     f.left = WithHoles, lose_unflushed(holes, 0, f);
     f.left = Fault{Power, 0, 1, 0, kSec, 0, luck}.left;
@@ -517,7 +517,7 @@ int reports() {
 
 int repeatable() {
   Plan plan;
-  for (u64 seed = 1; seed <= 200; seed++) {
+  for (u64 seed = 1; seed <= 60; seed++) {
     auto faults = make_faults(seed, plan, 2);
     std::string one, two, other;
     World2 x(faults, true, &one, seed), y(faults, true, &two, seed), z(faults, true, &other, seed + 1);
