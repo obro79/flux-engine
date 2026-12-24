@@ -63,7 +63,9 @@ inline std::string log_path(const std::string& dir, char name, u64 index) {
 // Waking a sleeping thread costs tens of microseconds, sometimes milliseconds.
 // Linux: pin to `cpu`, which should be one kept free for us (isolcpus).
 // macOS cannot pin. Its scheduler lowers the priority of any thread that never
-// sleeps, then pauses it for up to 10 ms at a time. A fixed priority stops that.
+// sleeps, then pauses it for 10 ms or more at a time. A fixed priority stops
+// nearly all of that. Only worth it with a fast core free for every program that
+// does this: on a crowded machine two of them take turns, and lose to sleeping.
 inline void own_core([[maybe_unused]] int cpu) {
 #if defined(__APPLE__)
   sched_param p{};
