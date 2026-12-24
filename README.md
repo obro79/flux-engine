@@ -43,7 +43,7 @@ Every row is a test that you can run. Tests named `x.py` are in `tests/` and use
 | The exchange's machine loses power | It starts again. **Up to about the last second of answered orders is gone.** A trader or follower who knows more is told so | `venue.py power`, `build/feed` |
 | **Pair** | | |
 | The leading copy is killed, frozen or cut off, or loses its disk, while both are level | The other takes over. No released record is lost or changed | `pair.py kill stale split blank` |
-| Two of the three are gone | It stops and says why | `pair.py halt` |
+| The only copy with the newest records is gone | The other one refuses to lead and prints why. The service stops until it is back | `pair.py halt` |
 | **The decisions of the exchange and the pair** | | |
 | Lost, late and repeated messages, kills, power cuts, freezes and slow clocks, from a seed | No promise is broken. A failure would be cut down to its shortest list of faults | `make sim` |
 
