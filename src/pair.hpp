@@ -183,6 +183,7 @@ class Pair : public Node {
   };
   struct Reader {
     u64 have = 0, sent = 0;
+    bool greeted = false;  // Knows who leads. A new leader says so, even with nothing to release.
   };
 
   // ---- Votes
@@ -229,7 +230,7 @@ class Pair : public Node {
     heard_[from] = w.now();
     floor_ = last();  // Any of these may already have been released.
     lose_place();
-    for (auto& [id, r] : readers_) r.sent = r.have;
+    for (auto& [id, r] : readers_) r = {r.have, r.have, false};
     set_note(w, me_);  // It cannot know what the other copy has.
   }
   void follow(World& w, u64 term) {
@@ -266,7 +267,8 @@ class Pair : public Node {
     bool free = state_.only == me_ && agreed_ && !close;
     released_ = std::max(released_, free ? durable_ : std::min(durable_, match_));
     for (auto& [id, r] : readers_) {
-      while (r.sent < released_ && r.sent - r.have < kReaderWindow) {
+      while (!r.greeted || (r.sent < released_ && r.sent - r.have < kReaderWindow)) {
+        r.greeted = true;
         Msg m{};
         m.kind = Say::Release;
         m.seq = r.sent + 1;
@@ -353,6 +355,7 @@ class Pair : public Node {
       Reader& r = readers_[from];
       r.have = std::min(m.seq, last());
       r.sent = m.yes ? r.have : std::max(r.sent, r.have);
+      r.greeted &= !m.yes;
     }
     if (m.kind != Say::Submit || role_ != Leader) return;
     // Take each client's records in its own order, once. It sends again whatever
