@@ -236,7 +236,7 @@ if __name__ == "__main__":
     for name in options.tests or TESTS:
         rig = Rig(build=BUILD)
         try:
-            print(json.dumps({"test": name, "passed": True, **TESTS[name](rig, random.Random(options.seed))}), flush=True)
+            print(json.dumps({"test": name, "passed": True, **(TESTS[name](rig, random.Random(options.seed)) or {})}), flush=True)
         except Exception as error:
             failed += 1
             print(json.dumps({"test": name, "passed": False, "why": f"{type(error).__name__}: {error}"}), flush=True)
