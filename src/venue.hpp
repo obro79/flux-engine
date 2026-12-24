@@ -188,7 +188,7 @@ class VenueNode : public Node {
   void tell(World& w, NodeId to, u16 who, What what, Why why) {
     const Trader& t = trader_[who];
     const u64 gone = t.reports.forgotten();
-    w.send(to, bytes(Report{0, w.now(), t.taken, t.reports.size(), 0, gone, session_.name, t.reports.session_of(gone), 0, 0, who, what, why, 0, 0, kReportMagic}));
+    w.send(to, bytes(Report{0, w.now(), t.taken, t.reports.size(), 0, gone, session_.name, t.reports.session_of(gone), 0, book_.waiting(who), who, what, why, 0, 0, kReportMagic}));
   }
 
  public:
