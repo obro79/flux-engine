@@ -466,14 +466,18 @@ def snapshot(rig, rnd):
     point = ["random"]
     crowd = play(rig, rnd, 150_000, during)
     assert len(how) == len(points), how
-    if rig.venue.poll() is not None:
-        rig.start()
+    if rig.venue.poll() is None:
+        rig.kill()  # It may still be on its way to the point where it has to die.
+    rig.start()
     rig.ready()
     assert ask_for_all() == before, "a trader heard something else after the restarts"
-    left = len(list((rig.dir / "log").glob("V-*.log")))
+    files = lambda: len(list((rig.dir / "log").glob("V-*.log")))  # noqa: E731
+    end = time.time() + 20  # Taking the snapshots that the dead ones did not get to can take a while.
+    while (left := files()) > 7 and time.time() < end:  # In use, what the last two snapshots need, and three made ahead.
+        time.sleep(0.05)
     truth = settle(rig, crowd)
-    made = len(list((rig.dir / "log").glob("V-*.log")))
-    assert left < made / 2, f"{left} of {made} log files were still there"
+    made = files()
+    assert left <= 7 < made / 2, f"{left} of {made} log files were still there"
     assert truth["snapshots"] > 0 and "from a snapshot" in rig.log()
     return {"kills": how, "log_files": [made, left], **truth}
 
