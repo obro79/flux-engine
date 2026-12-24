@@ -120,7 +120,7 @@ function show(s) {
   put($("prices"), s.recorded ? "Left: recorded prices, played again. Right: made up" : "All prices here are made up");
   showMarket(s);
   showVenue(s);
-  showParts("recorder", s.parts.recorder, "First with the message", (p) => ((p.share ?? null) === null ? "–" : `${p.share}%`));
+  showParts("recorder", s.parts.recorder, "Its copy was first", (p) => ((p.share ?? null) === null ? "–" : `${p.share}%`));
   showParts("leader", s.parts.leader, "Entries in its log", (p) => whole(p.entries));
   for (const side of ["recorder", "leader"]) showMoment(side, s.moments[side]);
 }
