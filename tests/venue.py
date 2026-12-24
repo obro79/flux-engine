@@ -26,17 +26,17 @@ from pathlib import Path
 
 BUILD = Path(__file__).parent.parent / "build"
 COMMAND = struct.Struct("<qQQIIHBBI")  # t id target price qty trader act side magic
-REPORT = struct.Struct("<QqQQQIIHBBBBHII")
+REPORT = struct.Struct("<QqQQQqqIIHBBBBH")
 CHANGE = struct.Struct("<BBBBIQIIq")
 Report = collections.namedtuple(
     "Report",
-    "number t order request qty price open trader what why side maker zero magic more",
+    "number t order request qty session previous price open trader what why side maker magic",
 )
-assert (COMMAND.size, REPORT.size, CHANGE.size) == (40, 64, 32)
+assert (COMMAND.size, REPORT.size, CHANGE.size) == (40, 72, 32)
 MAGIC = 0x31444D43
 LIMIT, MARKET, IOC, POST_ONLY, CANCEL, REPLACE, LOGIN = range(7)
 ACCEPTED, TRADED, CANCELED, REPLACED, REJECTED, _, WELCOME, REFUSED = range(8)
-ALREADY_DONE, NUMBER_GAP, NOT_LOGGED_IN, WRONG_SESSION = 11, 12, 13, 14
+ALREADY_DONE, NUMBER_GAP, NOT_LOGGED_IN, UNKNOWN_REPORT = 11, 12, 13, 14
 
 
 def free_ports(n):
@@ -126,7 +126,7 @@ class Trader(threading.Thread):
         self.port, self.who, self.count = port, who, count
         self.rnd = random.Random(seed * 1000 + who)
         self.asked, self.told = [], []
-        self.answered = self.session = self.repeats = self.refused = self.logins = 0
+        self.answered = self.refused = self.logins = 0
         self.sock, self.error = None, None
 
     def run(self):
@@ -143,16 +143,15 @@ class Trader(threading.Thread):
         with socket.create_connection(("127.0.0.1", self.port), 5) as self.sock:
             self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.data = b""
-            self.sock.sendall(COMMAND.pack(0, len(self.told), self.session, 0, 0, self.who, LOGIN, 0, MAGIC))
+            session = self.told[-1].session if self.told else 0
+            self.sock.sendall(COMMAND.pack(0, len(self.told), session, 0, 0, self.who, LOGIN, 0, MAGIC))
             hello = self.next()
             while hello.number:
                 self.hear(hello)
                 hello = self.next()
             assert hello.what == WELCOME, hello
-            assert self.session in (0, hello.t), "the exchange lost its log"
             assert hello.request >= len(self.told), "the exchange forgot reports it had sent"
             assert hello.order >= self.answered, "the exchange forgot a command it had answered"
-            self.session = hello.t
             self.logins += 1
             # Send again everything without an answer. Some may already be done, on purpose.
             again = self.asked[self.answered if self.rnd.random() < 0.5 else hello.order :]
@@ -189,6 +188,7 @@ class Trader(threading.Thread):
             self.refused += 1
             return
         assert r.number == len(self.told) + 1, f"report {r.number} after {len(self.told)}"
+        assert r.previous == (self.told[-1].session if self.told else 0)
         self.told.append(r)
         if r.request:
             assert r.request == self.answered + 1, "a command was answered twice or out of turn"
@@ -329,26 +329,27 @@ def rude(rig, rnd):
         s.sendall(COMMAND.pack(0, number, target, 5000, 1, who, act, 0, MAGIC))
 
     def hear(s):
-        return Report._make(REPORT.unpack(s.recv(64, socket.MSG_WAITALL)))
+        return Report._make(REPORT.unpack(s.recv(REPORT.size, socket.MSG_WAITALL)))
 
     rig.ready()
     a = call()
     say(a, LIMIT, 1)
     assert hear(a).why == NOT_LOGGED_IN
     say(a, LOGIN, 0)
-    session = hear(a).t
+    assert hear(a).what == WELCOME
     say(a, LIMIT, 2)
     assert hear(a).why == NUMBER_GAP
     say(a, LIMIT, 1)
-    assert hear(a).what == ACCEPTED
+    first = hear(a)
+    assert first.what == ACCEPTED and first.session
     say(a, LIMIT, 1)
     assert hear(a).why == ALREADY_DONE
     b = call()
-    say(b, LOGIN, 1, target=session + 1)
-    assert hear(b).why == WRONG_SESSION
-    say(b, LOGIN, 5, target=session)
-    assert hear(b).why == WRONG_SESSION, "a trader who knows more than the log was let in"
-    say(b, LOGIN, 0, target=session)
+    say(b, LOGIN, 1, target=first.session + 1)
+    assert hear(b).why == UNKNOWN_REPORT
+    say(b, LOGIN, 5, target=first.session)
+    assert hear(b).why == UNKNOWN_REPORT, "a trader who knows more than the log was let in"
+    say(b, LOGIN, 0)
     assert hear(b).what == WELCOME and hear(b).what == ACCEPTED
     say(a, LIMIT, 2)
     assert hear(a).why == NOT_LOGGED_IN, "an old connection could still trade"

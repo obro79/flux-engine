@@ -78,14 +78,14 @@ Command command_in(const Rec& r, const char* payload) {
   memcpy(&c, payload, sizeof c);
   return c;
 }
-void repair(const std::string& dir, RepairWorld& world, const std::atomic<bool>& done) {
+void repair(const std::string& dir, RepairWorld& world, u64 old, const std::atomic<bool>& done) {
   RepairNode node;
   LogReader log(dir, 'V');
   Rec r;
   const char* p;
   while (!done) {
     int n = 0;
-    while (n < 10'000 && log.next(r, p)) node.follow(command_in(r, p)), n++;
+    while (n < 10'000 && log.next(r, p)) node.follow(command_in(r, p), r.seq <= old), n++;
     world.door.serve(n ? 0 : 1, [&](NodeId from, std::string_view m) { node.receive(world, from, m); });
     world.door.flush();
   }
@@ -142,9 +142,9 @@ int main(int argc, char** argv) try {
   RepairWorld helper(int(args.num("repair-port")));
   // Started before our own replay, so that both catch up at the same time.
   std::atomic<bool> done{false};
-  std::thread second([&] {
+  std::thread second([&, old = log.seq()] {
     try {
-      repair(dir, helper, done);
+      repair(dir, helper, old, done);
     } catch (const std::exception& e) {
       fprintf(stderr, "venue repair: %s\n", e.what());
       _exit(1);  // Never run on without a repair service.

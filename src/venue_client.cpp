@@ -88,7 +88,7 @@ struct Feed : FeedNode {
   }
   void on_book(World&) override {
     u32 now = best(0);
-    if (now > bid && bid && rose) rose(now, last_t);
+    if (now > bid && rose) rose(now, last_t);
     bid = now;
   }
 };

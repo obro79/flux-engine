@@ -25,7 +25,7 @@ inline constexpr u32 kMaxOrders = 1u << 20;   // Changing this changes which ord
 enum class Act : u8 { Limit, Market, Ioc, PostOnly, Cancel, Replace, Login, Begin };  // The core ignores the last two.
 enum class What : u8 { Accepted, Traded, Canceled, Replaced, Rejected, LevelSet, Welcome, Refused };  // Nor does it send the last two.
 enum class Why : u8 { None, Asked, NoMoreToTrade, OwnOrder, AlreadyFilled, BadPrice, BadQty, BadCommand, UnknownOrder, WouldTrade, BookFull,
-                      AlreadyDone, NumberGap, NotLoggedIn, WrongSession };
+                      AlreadyDone, NumberGap, NotLoggedIn, UnknownReport };
 
 // What a trader sends, what the log keeps and what the core reads are one struct.
 struct Command {

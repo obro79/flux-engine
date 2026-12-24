@@ -3,10 +3,15 @@
 //
 // Orders (TCP): the trader sends Command, the exchange answers with Report.
 //   A connection starts with Login. `id` is the last report number the trader
-//   has, and `target` the session it belongs to, or 0. Commands are then
+//   has, and `target` that report's session. Commands are then
 //   numbered 1, 2, 3 for each trader, across connections and restarts.
 // Prices (UDP, the same bytes on line A and line B): Packet, then `count` Md.
 // Repair (TCP): a bare Packet asks. The answer is a Packet with its Md.
+//
+// Every start of the exchange is a new session, and names the one before it.
+// Numbers normally carry on across sessions. But if the whole machine died, the
+// log may have lost its end, and the new session hands out some numbers again.
+// The names are how anyone can tell.
 #pragma once
 #include <bit>
 #include <string_view>
@@ -16,7 +21,8 @@
 
 namespace flux {
 static_assert(std::endian::native == std::endian::little);
-inline constexpr u32 kCommandMagic = 0x31444d43, kReportMagic = 0x31545052, kPacketMagic = 0x31544b50;
+inline constexpr u16 kReportMagic = 0x5052;
+inline constexpr u32 kCommandMagic = 0x31444d43, kPacketMagic = 0x31544b50;
 
 struct Report {
   u64 number;   // This trader's reports are numbered from 1. 0 for Welcome and Refused, which are not kept.
@@ -24,28 +30,32 @@ struct Report {
   u64 order;    // The trader's id for the order. Welcome and Refused: the last command id taken.
   u64 request;  // The command this answers, or 0. Welcome: the last report number there is.
   u64 qty;
+  i64 session;  // The session this was first said in. With `number` it names one report and no other.
+  i64 previous;  // The session of the report numbered one less, or 0. A chain that a stale report can not join.
   u32 price, open;
   u16 trader;
   What what;
   Why why;
   u8 side, maker;
-  u16 zero;
-  u32 magic;
-  u32 more;  // Unused.
+  u16 magic;
 };
-static_assert(sizeof(Report) == 64);
+static_assert(sizeof(Report) == 72);
 
 enum class Pack : u8 { Data, Heartbeat, Snapshot, AskRange, AskSnapshot };
 struct Packet {
   u32 magic;
-  u32 count;    // How many Md follow. AskRange: how many are wanted.
+  u32 count;    // How many Md follow. AskRange: how many are wanted, or 0 to ask only for a Heartbeat.
   u64 first;    // Number of the first one. Heartbeat: the next number to come. Snapshot: the last number it includes.
-  i64 session;  // When this exchange's log began. Numbers mean nothing without it.
+  i64 session;  // Set at each start of the exchange. A name only: a later one may be lower.
+  i64 previous; // The session before it in the log, or 0.
+  u64 since;    // The first number given out in this session.
+  i64 sent;     // The sender's clock when this was sent.
+  i64 asked;    // An answer repeats the `sent` of its question.
   Pack kind;
   u8 zero[3];
   u32 crc;  // Of the header (with this field zero) and everything after it.
 };
-static_assert(sizeof(Packet) == 32);
+static_assert(sizeof(Packet) == 64);
 
 enum class MdKind : u8 { Level, Trade };
 struct Md {  // One numbered change.
@@ -63,7 +73,7 @@ static_assert(sizeof(Md) == 32);
 static_assert(std::has_unique_object_representations_v<Command> && std::has_unique_object_representations_v<Report> &&
               std::has_unique_object_representations_v<Packet> && std::has_unique_object_representations_v<Md>);
 
-inline constexpr u32 kMdPerPacket = 42;             // 1,376 bytes: fits one Ethernet frame.
+inline constexpr u32 kMdPerPacket = 42;             // 1,408 bytes: fits one Ethernet frame.
 inline constexpr u32 kMaxAsk = 4096;                // The most one repair answer holds.
 inline constexpr u32 kMaxPacketMd = 2 * kPrices;    // A snapshot of a book with every price in use.
 
@@ -78,9 +88,14 @@ inline u32 packet_crc(Packet h, std::string_view body) {
   h.crc = 0;
   return crc32(body.data(), body.size(), crc32(&h, sizeof h));
 }
-inline void write_packet(std::string& out, Pack kind, i64 session, u64 first, const Md* md, u32 count) {
+struct Session {
+  i64 name = 0, previous = 0;
+  u64 since = 0;
+  void begin(i64 t, u64 next) { previous = std::exchange(name, t), since = next; }
+};
+inline void write_packet(std::string& out, Pack kind, const Session& s, i64 now, u64 first, const Md* md, u32 count, i64 asked = 0) {
   std::string_view body{reinterpret_cast<const char*>(md), md ? count * sizeof(Md) : 0};
-  Packet h{kPacketMagic, count, first, session, kind, {}, 0};
+  Packet h{kPacketMagic, count, first, s.name, s.previous, s.since, now, asked, kind, {}, 0};
   h.crc = packet_crc(h, body);
   out.assign(bytes(h));
   out.append(body);
