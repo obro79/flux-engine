@@ -86,6 +86,7 @@ class Pair : public Node {
   i64 heard_witness() const { return heard_[kWitness]; }  // Leader only.
   // The last moment at which this copy surely was the only leader. Since then another
   // may have won. Alone it is sure until now: the witness lets no other copy win.
+  // This is a time on our own clock, so that has to go on while the machine sleeps.
   i64 sure_at(i64 now) const { return alone() && agreed_ ? now : asked_at_; }
   u64 newest_from(NodeId client) const { return log_.newest_from(client); }  // Its last record here, released or not.
   std::string take_refusal() { return std::exchange(refused_, {}); }  // A client record it would not take, and why.
@@ -94,10 +95,11 @@ class Pair : public Node {
   // client's records in order, once. False if it was not taken. Clients get here by
   // message. A program in the same Node may call it, and after each call to the pair
   // it looks at released(), at role() and term() in case the lead was lost, and at
-  // newest_from(), which goes back by itself when a new leader drops a record.
-  bool put_forward(World& w, NodeId client, u64 n, std::string_view data) {
+  // newest_from(), which goes back by itself when a new leader drops a record. It can
+  // have a record taken `even_if_full`, for the few without which nothing goes on.
+  bool put_forward(World& w, NodeId client, u64 n, std::string_view data, bool even_if_full = false) {
     if (role_ != Leader || n != newest_from(client) + 1) return false;
-    const char* why = data.size() > kMaxRecord ? "is too big" : log_.bytes() + data.size() > config_.max_bytes ? "does not fit in memory" : nullptr;
+    const char* why = data.size() > kMaxRecord ? "is too big" : !even_if_full && log_.bytes() + data.size() > config_.max_bytes ? "does not fit in memory" : nullptr;
     if (why) refused_ = "record " + std::to_string(n) + " of client " + std::to_string(client) + ", " + std::to_string(data.size()) + " bytes, " + why;
     if (why) return false;
     put(w, {state_.term, n, client, u32(data.size())}, data);
@@ -118,7 +120,8 @@ class Pair : public Node {
       }
     });
     if (good != stored.size()) throw std::runtime_error("storage has a torn end, cut it to whole() first");
-    if (stored.empty()) state_.blank = config_.blank, save(w);
+    if (stored.empty()) state_.whose = me_, state_.blank = config_.blank, save(w);
+    if (state_.whose != me_) throw std::runtime_error("this is the journal of node " + std::to_string(state_.whose) + ", and notes name nodes by number");
     flush(w);  // Rule 1. A killed program leaves bytes it wrote but never synced.
     heard_leader_ = w.now();
     be_patient(w);
@@ -305,7 +308,9 @@ class Pair : public Node {
     say(w, to, m, body);
   }
   void confirmed(World& w, NodeId from, const Msg& m) {
-    asked_at_ = std::max(asked_at_, i64(m.asked));  // It was still in our term when it got this, so nobody led in a later one.
+    // It was still in our term when it got this, so nobody led in a later one. A blank
+    // disk can not know that. It may have led itself, and forgotten (rule 7).
+    if (!m.blank) asked_at_ = std::max(asked_at_, i64(m.asked));
     if (from == kWitness) {
       heard_[from] = w.now();
       agreed_ = m.note == state_.note;
@@ -429,7 +434,7 @@ class Pair : public Node {
   u64 probe_ = 0;    // Where it is asked to compare its log with ours. Equal to match_ once they agree.
   u64 sent_ = 0;     // The last record on its way to it, in the batch below.
   u64 asked_ = 0;    // Numbers the messages that need an answer, by when they were sent.
-  i64 asked_at_ = 0;  // The newest one that anybody has answered in this term.
+  i64 asked_at_ = 0;  // The newest one that anybody who remembers his votes has answered in this term.
   u64 batch_ = 0;    // Which of them carried the last batch.
   u64 answered_ = 0;  // The newest one that the other copy has answered.
   u64 floor_ = 0;    // The end of our log when we won. Any of it may have been released.

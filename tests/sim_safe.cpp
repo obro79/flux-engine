@@ -13,6 +13,7 @@
 //     it calls good are never older than its own limit.
 //  5. When the faults end, everybody gets every answer. Or the pair may have
 //     stopped for good, but only if the notes on the disks say that it must.
+#include "pair_files.hpp"
 #include "safe_world.hpp"
 
 namespace {
@@ -39,15 +40,23 @@ std::string words(std::string_view m) {
   return std::string(name[size_t(p.kind) % 7]) + (p.yes ? " yes" : "") + " term " + std::to_string(p.term) + " seq " + std::to_string(p.seq) + " released " + std::to_string(p.released) + " +" + std::to_string(m.size() - sizeof p);
 }
 
-Scenario scenario(std::string name, u32 mortal, int blank_in_10 = 0, int stays_dead = 0, bool memory = false) {
-  Scenario s{std::move(name), kNodes, {}, {}, {}};
+struct Setting {
+  u32 mortal = 0;        // Which nodes the faults may kill, if they are not aimed.
+  int blank_in_10 = 0;   // How many of ten restarts of a machine bring a new disk.
+  int stays_dead = 0;    // How many machines in 1000 never return.
+  bool memory = false;   // Nothing is synced.
+  std::vector<Fault> (*aim)(u64) = nullptr;
+  bool heals = true;     // If not, the run ends one second after the lead was lost, with the faults still there.
+};
+Scenario scenario(std::string name, const Setting set) {
+  Scenario s{std::move(name), kNodes, {}, {}, set.aim};
   s.plan.active = 4 * kSec;
   s.plan.calm = 4 * kSec;
   s.plan.longest = kSec;
   s.plan.most = 16;
-  s.plan.mortal = mortal;
-  s.plan.stays_dead = stays_dead;
-  s.body = [plan = s.plan, blank_in_10, memory](Sim& sim) {
+  s.plan.mortal = set.mortal;
+  s.plan.stays_dead = set.stays_dead;
+  s.body = [set, end = set.heals ? s.plan.active + s.plan.calm : 2 * kSec](Sim& sim) {
     sim.describe = words;
     Truth truth(sim);
     u64 disks = 0;
@@ -56,8 +65,8 @@ Scenario scenario(std::string name, u32 mortal, int blank_in_10 = 0, int stays_d
     bool restarted[kNodes]{};
     sim.before_loss = [&](NodeId id) { restarted[id] = true; };
     auto mend = [&](NodeId i, std::string_view stored) -> size_t {
-      if (i < 2 && int(mix(sim.seed(), 0xB1A + i, sim.lives(kExchange + i)) % 10) < blank_in_10 && sim.lives(kExchange + i)) return disks++, 0;
-      if (i < 2 && memory && std::exchange(restarted[kExchange + i], false)) return disks++, 0;
+      if (i < 2 && int(mix(sim.seed(), 0xB1A + i, sim.lives(kExchange + i)) % 10) < set.blank_in_10 && sim.lives(kExchange + i)) return disks++, 0;
+      if (i < 2 && set.memory && std::exchange(restarted[kExchange + i], false)) return disks++, 0;
       sim.check(!pair::damaged(stored), "a power cut was mistaken for damage");
       return pair::whole(stored);
     };
@@ -67,14 +76,14 @@ Scenario scenario(std::string name, u32 mortal, int blank_in_10 = 0, int stays_d
       sim.add("machine " + std::to_string(i), [&, i] {
         pair::Config c;
         if (sim.lives(kExchange + i) && sim.disk(kExchange + i).empty()) c.blank = ++disks;
-        return std::make_unique<Machine>(i, c, !memory);
+        return std::make_unique<Machine>(i, c, !set.memory);
       }, [&, i](std::string_view stored) { return mend(i, stored); });
     sim.add("witness", [] { return std::make_unique<Witness>(); }, [&](std::string_view stored) { return mend(2, stored); });
     sim.add("follower", [&] { return std::make_unique<Watcher>(truth); });
     for (NodeId i = 0; i < 4; i++)
-      sim.add("trader " + std::to_string(kWho[i]) + "ab"[i == 3], [&, i] { return std::make_unique<Clicker>(truth, kWho[i], u32(sim.lives(kTrade + i)), sim.seed() * 4 + i, i == 3 ? u32(mix(sim.seed(), 0xB) % 300) : 0); });
-    while (sim.step(plan.active + plan.calm)) truth.look();
-    if (sim.failure().empty()) finish(sim, truth, disks);
+      sim.add("trader " + std::to_string(kWho[i]) + "ab"[i == 3], [&, i] { return std::make_unique<Clicker>(truth, kWho[i], u32(sim.lives(kTrade + i)), sim.seed() * 4 + i, i == 3 && set.heals ? u32(mix(sim.seed(), 0xB) % 300) : 0); });
+    while (sim.step(end)) truth.look();
+    if (sim.failure().empty()) set.heals ? finish(sim, truth, disks) : all_have_moved(sim, truth);
   };
   return s;
 }
@@ -106,10 +115,61 @@ std::vector<Fault> logins_on_their_way(u64 seed) {
     if (i64 at = t + some(seed, trader, 200 * kMs); some(seed, trader + 9, 3)) f.push_back({Kill, trader, 0, at, at + 100 * kUs, 0, 1, false, 0});
   return f;
 }
-Scenario aimed(std::string name, std::vector<Fault> (*aim)(u64)) {
-  Scenario s = scenario(std::move(name), 0);
-  s.aim = aim;
-  return s;
+// Machine 0 leads and is cut off from both others. Machine 1 wins, trades and is
+// destroyed. Its new disk has forgotten that it led. Machine 0 reaches it again, but not
+// the witness. A follower that starts now must not take the old prices for new ones.
+std::vector<Fault> forgot_that_it_led(u64 seed) {
+  i64 t = kSec + some(seed, 1, kSec), dead = t + 300 * kMs + some(seed, 2, 60 * kMs), end = t + 1500 * kMs;
+  return {{Split, 4, 6, t, end, 0, 1}, {Split, 4, 5, t, dead, 0, 1}, {Kill, 5, 0, dead, dead + kMs, 0, 1, false, 0}, {Kill, 7, 0, dead + 5 * kMs, dead + 6 * kMs, 0, 1, false, 0}};
+}
+// The old leader copied an order and never heard that it arrived. The other machine wins
+// and tells the trader what became of it. That report bears the OLD leader's session,
+// because the order comes before the new mark. Then the trader is back at the old
+// leader, which has no such report and must send him on.
+std::vector<Fault> told_in_the_old_session(u64 seed) {
+  i64 t = kSec + some(seed, 1, kSec), back = t + 260 * kMs + some(seed, 2, 100 * kMs), end = t + kSec;
+  return {{Cut, 5, 4, t - 20 * kMs, t, 0, 1},  // Its answers are lost, but the orders arrive.
+          {Split, 4, 5, t, end, 0, 1},
+          {Split, 4, 6, t, end, 0, 1},
+          {Delay, 6, 4, t - 150 * kMs, t, 450 * kMs, mix(seed, 5)},  // So the old leader believes for longer.
+          {Cut, 0, kAnyone, t, back, 0, 1},                          // No new orders, whose reports would bear the new session.
+          {Split, 8, 4, t, back, 0, 1},
+          {Split, 8, 5, back, end, 0, 1}};
+}
+// The leader freezes, the other one takes over, and the follower hears only the old one.
+// When that wakes up it speaks before it looks at the pair.
+std::vector<Fault> speaks_before_it_looks(u64 seed) {
+  i64 t = kSec + some(seed, 1, kSec), end = t + 400 * kMs + some(seed, 2, 400 * kMs);
+  std::vector<Fault> f{{Freeze, 4, 0, t, end, 0, 1, false, 0}};
+  for (NodeId line : {1u, 2u, 3u}) f.push_back({Cut, 5, line, t, end + 200 * kMs, 0, 1});
+  return f;
+}
+// Machine 0 takes orders that nobody else has. Machine 1 wins and has them dropped, but no
+// trader reaches it. Then it dies and machine 0 leads again. It must take them once more.
+std::vector<Fault> dropped_and_back(u64 seed) {
+  i64 t = kSec + some(seed, 1, 500 * kMs), level = t + 280 * kMs + some(seed, 2, 60 * kMs), dies = level + 60 * kMs + some(seed, 3, 40 * kMs), end = dies + 800 * kMs;
+  std::vector<Fault> f{{Split, 4, 5, t, level, 0, 1}, {Split, 4, 6, t, level, 0, 1}, {Kill, 5, 0, dies, end, 0, 1, false, 0}};
+  for (NodeId trader : {8u, 9u, 10u, 11u}) f.push_back({Split, 5, trader, t, end, 0, 1});
+  return f;
+}
+// Machine 0 is cut off after a second and stays so. The traders reach both all the time.
+std::vector<Fault> cut_off_for_good(u64) { return {{Split, 4, 5, kSec, 60 * kSec, 0, 1}, {Split, 4, 6, kSec, 60 * kSec, 0, 1}}; }
+
+// The pretend world takes one thing on trust: what was flushed is out of the program, so
+// a kill can not take it. Also when nothing is synced. This asks the real journal.
+bool flushed_is_out_of_the_program() {
+  char dir[] = "/tmp/flux-sim-safe-XXXXXX";
+  if (!mkdtemp(dir)) fail("make a folder");
+  bool good = true;
+  for (bool disk : {true, false}) {
+    const std::string path = std::string(dir) + "/journal" + (disk ? "-disk" : "-memory");
+    pair::Journal journal(path, true, disk);
+    journal.add("told"), journal.flush();
+    good &= std::filesystem::file_size(path) == 4;
+  }
+  std::filesystem::remove_all(dir);
+  if (!good) printf("the real journal FAILS: what a machine has confirmed is still inside the program\n");
+  return good;
 }
 }  // namespace
 
@@ -117,11 +177,21 @@ int main(int n, char** a) {
   name_seed_on_crash();
   setvbuf(stdout, nullptr, _IOLBF, 1 << 16);
   Options o(n, a);
-  int failed = 0;
+  int failed = !flushed_is_out_of_the_program();
   constexpr u32 kMachines = 0b111 << kExchange, kAnybody = 0xffe;
-  for (auto& s : {aimed("safe, an old leader goes on talking", old_leader), aimed("safe, a winner that is not sure yet", winner_not_sure),
-                  aimed("safe, logins still on their way", logins_on_their_way), scenario("safe", kAnybody), scenario("safe, only the exchange", kMachines), scenario("safe, one machine may never return", kMachines, 0, 300), scenario("safe, any restart may bring a blank disk", kMachines, 3),
-                  scenario("safe, stored in memory only", kMachines, 0, 0, true)}) {
+  for (auto& s : {scenario("safe, an old leader goes on talking", {.aim = old_leader}),
+                  scenario("safe, a winner that is not sure yet", {.aim = winner_not_sure}),
+                  scenario("safe, logins still on their way", {.aim = logins_on_their_way}),
+                  scenario("safe, a new disk has forgotten that it led", {.blank_in_10 = 10, .aim = forgot_that_it_led}),
+                  scenario("safe, told more in the old session", {.aim = told_in_the_old_session}),
+                  scenario("safe, a leader wakes up and speaks at once", {.aim = speaks_before_it_looks}),
+                  scenario("safe, orders are dropped and the lead comes back", {.aim = dropped_and_back}),
+                  scenario("safe, traders leave a machine that is cut off", {.aim = cut_off_for_good, .heals = false}),
+                  scenario("safe", {.mortal = kAnybody}),
+                  scenario("safe, only the exchange", {.mortal = kMachines}),
+                  scenario("safe, one machine may never return", {.mortal = kMachines, .stays_dead = 300}),
+                  scenario("safe, any restart may bring a blank disk", {.mortal = kMachines, .blank_in_10 = 3}),
+                  scenario("safe, stored in memory only", {.mortal = kMachines, .memory = true})}) {
     failed += explore(s, o);
     printf("  %llu takeovers, %llu programs replaced, %llu times stopped for good, %llu jumps by snapshot\n  oldest prices called good: %.1f ms\n\n", (unsigned long long)takeovers.exchange(0),
            (unsigned long long)replaced.exchange(0), (unsigned long long)stopped.exchange(0), (unsigned long long)jumps.exchange(0), double(oldest.exchange(0)) / 1e6);

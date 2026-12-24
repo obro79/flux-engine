@@ -80,7 +80,7 @@ struct State {
   u64 term = 0;
   Note note;
   NodeId vote = kNobody;  // Who got this node's vote in `term`.
-  u32 pad = 0;
+  NodeId whose = 0;       // The node that wrote this. In the folder of another one it would vote and lead by the wrong notes.
   u64 blank = 0;  // Not 0: this disk replaced a lost one and is not refilled yet. A name no disk had before.
 };
 struct StoredHead {

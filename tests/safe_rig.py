@@ -4,6 +4,7 @@ The traders and the follower are written from the message layout alone (see venu
 and share no code with the C++ ones.
 """
 
+import collections
 import json
 import os
 import shutil
@@ -55,6 +56,7 @@ class Follower(threading.Thread):
         self.changes, self.next, self.newest = {}, 1, 0
         self.session, self.last_sent = 0, {}
         self.again = self.asked = 0
+        self.from_line = collections.Counter()
         self.over, self.error = False, None
         self.start()
 
@@ -87,6 +89,7 @@ class Follower(threading.Thread):
         for n in range(200):
             try:
                 self.take(s.recv(2048), True)
+                self.from_line[s] += 1
             except BlockingIOError:
                 return n
         return 200
@@ -134,11 +137,11 @@ class Follower(threading.Thread):
 
 
 class Rig:
-    def __init__(self, build, store="disk", proxies=True):
+    def __init__(self, build, store="disk", proxies=True, more=()):
         self.dir, self.build, self.store = Path(tempfile.mkdtemp(prefix="flux-safe-")), build, store
         self.peers, self.ports, self.repair, self.lines = (venue.free_ports(n) for n in (3, 2, 2, 2))
         self.proxy = {(i, j): pair.Proxy(self.peers[j]) for i in range(3) for j in range(3) if i != j and proxies}
-        self.up, self.loads, self.crowd = {}, [], []
+        self.up, self.loads, self.crowd, self.more = {}, [], [], more
         self.errors = [open(self.dir / f"stderr{i}", "a") for i in range(4)]
         self.follower = Follower(self.lines, self.repair)
         for i in range(3):
@@ -150,18 +153,21 @@ class Rig:
         lines = ["--feed-port-a", self.lines[0], "--feed-port-b", self.lines[1]]
         return ["--port", both(self.ports), "--repair-port", both(self.repair), *lines]
 
-    def start(self, i, *options):
-        self.errors[i].write(f"pair {i}: term 0 starts\n")  # What it said in its last life is over.
-        self.errors[i].flush()
+    def command(self, i, *options):
         ports = [self.proxy[i, j].port if (i, j) in self.proxy else self.peers[j] for j in range(3)]
         command = [self.build / ("pair" if i == 2 else "safe"), "--id", i, "--dir", self.dir / str(i), "--file-mb", 16]
         command += ["--listen", f"127.0.0.1:{self.peers[i]}", "--peers", ",".join(f"127.0.0.1:{p}" for p in ports)]
         if i < 2:
             command += ["--port", self.ports[i], "--repair-port", self.repair[i]]
-            command += ["--feed-port-a", self.lines[0], "--feed-port-b", self.lines[1], "--store", self.store]
+            command += ["--feed-port-a", self.lines[0], "--feed-port-b", self.lines[1]]
+            command += ["--store", self.store, *self.more]
+        return [str(x) for x in [*command, *options]]
+
+    def start(self, i, *options):
+        self.errors[i].write(f"pair {i}: term 0 starts\n")  # What it said in its last life is over.
+        self.errors[i].flush()
         # A group of its own, so that a kill takes the whole side.
-        command = [str(x) for x in [*command, *options]]
-        self.up[i] = subprocess.Popen(command, stderr=self.errors[i], start_new_session=True)
+        self.up[i] = subprocess.Popen(self.command(i, *options), stderr=self.errors[i], start_new_session=True)
 
     def signal(self, i, number):
         assert self.up[i].poll() is None, f"machine {i} died by itself: {self.log()}"
@@ -175,10 +181,13 @@ class Rig:
         if self.store == "disk":
             shutil.rmtree(self.dir / str(i))
             return ["--rejoin", "yes"]
-        (self.dir / str(i) / "boot").write_text("another-start 1\n")
+        self.computer_restarted(i)
         journal = self.dir / str(i) / "journal"
         os.truncate(journal, max(0, journal.stat().st_size - rnd.randint(0, 200_000)))
         return []
+
+    def computer_restarted(self, i):
+        (self.dir / str(i) / "boot").write_text("another-start 1\n")
 
     roles, leader, alone, log, wait = (pair.Rig.roles, pair.Rig.leader, pair.Rig.alone, pair.Rig.log, pair.Rig.wait)
 
@@ -257,6 +266,8 @@ class Rig:
         assert b"".join(f.changes[n] for n in range(1, f.next)) == truth.changes, "the follower saw a wrong change"
         seen = json.loads((self.dir / "watch.json").read_text())
         assert seen["next"] == f.next and seen["book"] == truth.book, "the C++ follower ended with another book"
+        a, b = f.from_line.values()
+        assert min(a, b) > max(a, b) / 2, f"{a} packets on one line and {b} on the other"
         # Each session is named by a time after its leader won. On one computer all clocks agree.
         for old, new in zip(truth.sessions, truth.sessions[1:], strict=False):
             assert f.last_sent.get(old, 0) < new, "an old leader called its prices fresh after another one won"

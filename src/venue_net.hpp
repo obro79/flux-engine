@@ -153,7 +153,9 @@ class Door {
   NodeId next_ = 16;  // The next number to give out.
   std::map<NodeId, std::unique_ptr<Pipe>> open_;
   std::vector<pollfd> polls_;
-  std::vector<NodeId> talkers_;
+  // When each had its last turn, and who it is. Looking each of 500 up while
+  // sorting took longer than a whole round.
+  std::vector<std::pair<i64, NodeId>> talkers_;
   size_t held_ = 0;  // Memory taken by what waits to be sent, for everyone together.
 
  public:
@@ -196,11 +198,11 @@ class Door {
     for (auto& [id, p] : open_) {
       // Anything but POLLOUT: there are bytes to read, or the connection broke.
       const bool speaks = (p->more && p->held() <= kUnread) || polls_[k].revents & ~POLLOUT;
-      if (speaks) p->heard = now, talkers_.push_back(id);
+      if (speaks) p->heard = now, talkers_.push_back({p->turn, id});
       k++;
     }
-    std::sort(talkers_.begin(), talkers_.end(), [&](NodeId a, NodeId b) { return open_[a]->turn < open_[b]->turn; });
-    for (NodeId id : talkers_) {
+    std::sort(talkers_.begin(), talkers_.end());
+    for (auto [since, id] : talkers_) {
       if (now >= end || (waits_ && held_ > kFull)) break;
       Pipe& p = *open_[id];
       p.turn = now;
@@ -230,13 +232,18 @@ class Door {
   }
 
  private:
+  // Everybody who waits. A trader hangs up after 50 ms without a welcome and comes
+  // back at the end of the line. One at a time, most of those let in would be gone.
   void admit() {
-    int fd = accept(fd_, nullptr, nullptr), size = 64 << 10;
-    if (fd < 0) return;
-    if (open_.size() == kMost) return void(close(fd));
-    open_.emplace(next_++, std::make_unique<Pipe>(fd));
-    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size);  // Now that it is open, because opening asks for much more.
-    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
+    for (int fd, size = 64 << 10; (fd = accept(fd_, nullptr, nullptr)) >= 0;) {
+      if (open_.size() == kMost) {
+        close(fd);
+        continue;
+      }
+      open_.emplace(next_++, std::make_unique<Pipe>(fd));
+      setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size);  // Now that it is open, because opening asks for much more.
+      setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
+    }
   }
 };
 }  // namespace flux
