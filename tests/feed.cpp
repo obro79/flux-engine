@@ -235,7 +235,8 @@ struct Pretend {
         // Never called good while a known change is missing or the exchange is silent.
         CHECK(!x.good() || (x.next() > x.known[x.session()] && clock - x.heard <= 101'000'000 && clock - x.sent <= 101'000'000));
       }
-      for (; newcomers; newcomers--) add_trader(++traders, 500);
+      for (; newcomers; newcomers--)
+        if (traders + 1 < kTraders) add_trader(++traders, 500);
       if (crash && lives < 6 && rnd.below(3000) == 0) lives++, new_life();
       for (auto& [id, c] : clickers)
         if (rnd.below(20) == 0) c->act(*seat[id]);

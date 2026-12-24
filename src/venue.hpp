@@ -131,7 +131,6 @@ class VenueNode : public Node {
     each_command(stored, [&](const Command& c) { restore(c); });
     Command c = session_mark(w.now());
     w.append(bytes(c));
-    w.flush();
     restore(c);
     w.wake_at(w.now());
   }
