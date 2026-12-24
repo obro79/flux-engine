@@ -175,7 +175,7 @@ def shorten(books, depth):
 
 
 def kill(rig, rnd):
-    """Kill any one program, over and over, at random moments."""
+    """Kill any one program, over and over, at random moments. Each engine has other fees than the one before."""
     kills = dict.fromkeys(rig.up, 0)
     while not (rig.dir / "truth").exists():
         name = rnd.choice(list(rig.up))
@@ -183,6 +183,8 @@ def kill(rig, rnd):
         rig.kill(name)
         kills[name] += 1
         time.sleep(rnd.uniform(0, 0.1))
+        if name == "engine":
+            rig.engine = ["--fees-ppm", ",".join(str(rnd.randrange(10_000)) for _ in range(4))]
         rig.start(name)
         other = {"A": "B", "B": "A"}.get(name)
         if other:  # Only one recorder may be down at a time. Wait for it to be recording again.
