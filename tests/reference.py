@@ -207,6 +207,7 @@ def proven(book):
 def check(directory):
     audit = (Path(directory) / "audit").read_bytes()
     board = (Path(directory) / "board").read_bytes()
+    audit = audit[: len(audit) // QUOTE.size * QUOTE.size]  # A killed engine can leave half an answer at the end.
     # What viewers see comes from the board, not the audit file. Check both.
     shown = [board[i * SLOT + 8 : i * SLOT + 8 + QUOTE.size] for i in range(12)]
     shown.sort(key=lambda q: QUOTE.unpack(q)[:2])
