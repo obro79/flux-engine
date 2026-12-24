@@ -653,8 +653,8 @@ void turns() {
     CHECK(all - before <= 20);
   }
 }
-// One client leaves far too much unread. A door for orders goes on taking them
-// from everyone else. A door for large answers waits until it has cut that
+// One client leaves far too much unread. Its next questions have to wait. A door
+// for orders goes on taking them from everyone else. A door for large answers waits until it has cut that
 // client off, which must not take long, and somebody who only waits for their
 // turn meanwhile is not cut off with it.
 void hoarder(bool waits) {
@@ -664,12 +664,12 @@ void hoarder(bool waits) {
   door.serve(1000, [](NodeId, std::string_view) {});
   Caller polite(port);
   door.serve(1000, [](NodeId, std::string_view) {});
-  rude.say(1);
+  rude.say(10);
   const std::string large(80 << 20, 'x');
   door.serve(1000, [&](NodeId id, std::string_view) { door.send(id, large); });
   polite.say(1);
   int heard = 0;
-  for (int i = 0; i < 100 && !heard; i++) door.serve(10, [&](NodeId, std::string_view) { heard++; });
+  for (int i = 0; i < 100 && !heard; i++) door.serve(10, [&](NodeId id, std::string_view) { heard += id == 17 ? 1 : 100; });
   CHECK(heard == !waits);
   const i64 t = now_ns();
   while ((!heard || !door.kicked) && now_ns() - t < 3'000'000'000) door.flush(), door.serve(1, [&](NodeId, std::string_view) { heard++; });

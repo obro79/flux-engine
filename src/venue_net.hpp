@@ -203,7 +203,7 @@ class Door {
       if (now >= end || (waits_ && held_ > kFull)) break;
       Pipe& p = *open_[last_ = id];
       const i64 stop = now + kRound / i64(talkers_.size());
-      auto go_on = [&, first = true]() mutable { return p.held() <= kUnread && (std::exchange(first, false) || now_ns() < stop); };
+      auto go_on = [stop, first = true]() mutable { return std::exchange(first, false) || now_ns() < stop; };
       if (!p.read(framing_, go_on, [&](std::string_view m) { on_message(id, m); })) {
         p.flush();  // The reason, if there was an answer.
         open_.erase(id);
