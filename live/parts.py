@@ -148,7 +148,9 @@ class Parts(programs.Run):
         new = line.pop("answers")
         self.answers = (self.answers + new)[-3000:]
         self.delays = (self.delays + [(seen - sent) / 1000 for sent, seen, _, measured in new if measured])[-5000:]
-        self.looked = line
+        # An engine with one message left to do says that it is not ready. So keep when it last was.
+        old = self.looked or {"ready": 0}
+        self.looked = line | {"ready": line["beat"] if line["ready"] else old["ready"]}
 
     def heard_from_traders(self, line):
         self.took = (self.took + line["took_us"])[-2000:]
@@ -181,6 +183,19 @@ class Parts(programs.Run):
         leader = self.leader()
         return leader is not None and "both copies agree" in self.roles()[leader][1]
 
+    def witness(self):
+        """Without its vote the other machine can not take over. The leader hears it 50 times a second."""
+        if not self.alive("witness"):
+            return "Stopped"
+        if not (leader := self.leader()):
+            return "Waiting"
+        return "Not answering" if "no witness" in self.roles()[leader][1].lower() else "Working"
+
+    def sent(self):
+        """How many messages the exchange sent, as far as either log shows. A market's messages have numbers."""
+        a, b = self.read().values()
+        return sum(map(max, a.number, b.number))
+
     def check_told(self, machines):
         """Was everything that a trader was told really kept?
 
@@ -189,6 +204,7 @@ class Parts(programs.Run):
         follows from it. The first must be a beginning of the second, byte for byte.
         """
         size, missing, logs = venue.REPORT.size, set(), []
+        at = time.time()
         told = {int(f.name.split("-")[1]): f.read_bytes() for f in self.dir.glob("told-*")}
         time.sleep(0.2)  # A machine may answer a moment before it writes the order into this log.
         end = max(self.read_machines()[name].seq for name in machines)
@@ -201,11 +217,11 @@ class Parts(programs.Run):
                 logs.append((rig.dir / "truth.commands").read_bytes())
             for who, reports in told.items():
                 kept = b"".join(venue.REPORT.pack(*r) for r in rig.reports[who][: len(reports) // size])
-                at = range(0, len(reports), size)
-                missing |= {(who, n) for n in at if reports[n : n + size] != kept[n : n + size]}
+                places = range(0, len(reports), size)
+                missing |= {(who, n) for n in places if reports[n : n + size] != kept[n : n + size]}
         shortest = min(map(len, logs))
         same = all(log[:shortest] == logs[0][:shortest] for log in logs)
-        return {"told": sum(map(len, told.values())) // size, "missing": len(missing), "same": same}
+        return {"told": sum(map(len, told.values())) // size, "missing": len(missing), "same": same, "at": at}
 
     def size(self):
         with contextlib.suppress(FileNotFoundError):  # One can be deleted as we look.
