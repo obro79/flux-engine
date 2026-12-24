@@ -1,5 +1,5 @@
 // Tests that FAIL today. Each one is a story in which the rules in pair.hpp lose
-// or replace a released record. They use the same pretend world as pair_node.cpp.
+// a released record, elect two leaders, or stop for good. They use the same pretend world as pair_node.cpp.
 //
 //   make build/pair_attack && build/pair_attack
 #define main pair_node_main
@@ -76,6 +76,23 @@ void restart_must_not_trust_unflushed_bytes() {
   expect(t.copy(b)->role() != Pair::Leader, "an old copy led");
 }
 
+// The witness is gone for good. Both copies are up, connected and undamaged, and one
+// holds everything, but each still has its own note "only me", so each refuses the other.
+void two_good_copies_must_be_able_to_go_on() {
+  Town t(1);
+  NodeId a = wait_leader(t), b = a ^ 1, w = pair::kWitness;
+  t.go(500 * kMs);
+  for (NodeId x : {b, w}) t.m[a].cut[x] = t.m[x].cut[a] = true;
+  t.go(2000 * kMs);
+  expect(t.copy(b)->role() == Pair::Leader, "the story needs the other copy to lead");
+  t.crash(w, false);
+  t.crash(b, false);
+  for (NodeId x : {b, w}) t.m[a].cut[x] = t.m[x].cut[a] = false;
+  t.boot(b);
+  t.go(30'000 * kMs);
+  expect(t.copy(a)->role() == Pair::Leader || t.copy(b)->role() == Pair::Leader, "two healthy copies refused each other for 30 s");
+}
+
 // The same gap on a vote. The witness is killed after writing its vote and before
 // the sync. The request comes again, and it says yes from memory. Then a power cut.
 void a_vote_must_be_on_disk_before_it_is_sent() {
@@ -124,6 +141,7 @@ int main() {
            {"blank copy must not lead, old leader comes back", [] { blank_copy_must_not_lead(true); }},
            {"copy that was never filled must not lead", half_filled_copy_must_not_lead},
            {"a restart must not trust bytes that never reached the disk", restart_must_not_trust_unflushed_bytes},
+           {"two good copies must be able to go on", two_good_copies_must_be_able_to_go_on},
            {"a vote must be on disk before it is sent", a_vote_must_be_on_disk_before_it_is_sent}}) try {
       story();
       printf("ok   %s\n", name);
