@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0b0c0e" />
+    <title>Flux engine, live</title>
+    <link rel="icon" href="/flux.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/mono.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/page.css" />
+    <script type="module" src="/page.js"></script>
+  </head>
+  <body data-phase="starting">
+    <header>
+      <img src="/flux.svg" alt="" width="31" height="28" /><span class="brand">Flux engine</span>
+      <span id="status" role="status">Starting the programs.</span>
+      <strong id="prices">All prices here are made up</strong>
+    </header>
+    <main>
+      <section aria-labelledby="market-title">
+        <div class="head">
+          <div>
+            <h1 id="market-title">Market data engine</h1>
+            <p>Two recorders save the same feed. The engine prices a whole order across four exchanges.</p>
+          </div>
+          <button data-what="kill" data-to="recorder">Kill recorder A</button>
+        </div>
+        <div class="moment" id="recorder-moment">
+          <div>
+            <b>–</b><small>from the kill to the next new answer</small>
+          </div>
+          <p role="status"></p>
+        </div>
+        <div class="body">
+          <div class="cost">
+            <div>
+              <small>Buying <span id="order">–</span> now costs</small>
+              <b id="cost">–</b>
+            </div>
+            <div id="coins" role="group" aria-label="Coin"></div>
+          </div>
+          <table id="venues">
+            <thead>
+              <tr><th>Exchange</th><th>Best bid</th><th>Best ask</th><th>From recorder</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <dl class="figures">
+          <div><dt>Message to answer, half are faster</dt><dd id="delay-half">–</dd></div>
+          <div><dt>99 of 100 are faster</dt><dd id="delay-most">–</dd></div>
+          <div><dt>Messages a second</dt><dd id="messages">–</dd></div>
+        </dl>
+        <div class="parts" id="recorder-parts"></div>
+        <p class="foot"><span id="checked">–</span> of these answers were worked out again from the logs. <span id="wrong">–</span> came out different.</p>
+      </section>
+
+      <section aria-labelledby="venue-title">
+        <div class="head">
+          <div>
+            <h1 id="venue-title">Exchange on two machines</h1>
+            <p>Four test traders send orders. If the machine that leads dies, the other takes over.</p>
+          </div>
+          <button data-what="kill" data-to="leader">Kill the leader</button>
+        </div>
+        <div class="moment" id="leader-moment">
+          <div>
+            <b>–</b><small>from the kill to the first new answer</small>
+          </div>
+          <p role="status"></p>
+        </div>
+        <div class="body two">
+          <table id="book">
+            <thead>
+              <tr><th>Price</th><th>Quantity</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <table id="trades">
+            <thead>
+              <tr><th>Trades</th><th>Quantity</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <dl class="figures">
+          <div><dt>Order to answer, half are faster</dt><dd id="took-half">–</dd></div>
+          <div><dt>99 of 100 are faster</dt><dd id="took-most">–</dd></div>
+          <div><dt>Orders a second</dt><dd id="orders">–</dd></div>
+        </dl>
+        <div class="parts" id="leader-parts"></div>
+        <p class="foot">Both “machines” are on this laptop. An answer waits for both of them, but not for a disk.</p>
+      </section>
+    </main>
+    <p id="refused" role="alert"></p>
+  </body>
+</html>
