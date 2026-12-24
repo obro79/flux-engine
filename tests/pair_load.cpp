@@ -103,7 +103,7 @@ int main(int argc, char** argv) try {
     auto [who, first] = speakers.try_emplace(head.term, from);
     if (who->second != from) wrong("both copies released in term " + std::to_string(head.term));
     i64 now = now_ns();
-    u64 seq = head.seq - 1;
+    u64 seq = head.seq - 1, before = seen;
     pair::each_entry(m.substr(sizeof head), [&](const pair::EntryHead& h, std::string_view data) {
       u32 crc = crc32(data.data(), data.size(), crc32(&h, sizeof h));
       if (++seq < sum.size()) {
@@ -127,6 +127,7 @@ int main(int argc, char** argv) try {
       if (r.sent && !real) delay.add(now - r.sent);
       moved = now;
     });
+    if (seen == before) return;  // Only repeats.
     if (last_new && now - last_new > args.num("gap-ms") * 1'000'000) gaps.push_back({now - last_new, last_new - start, last_term, head.term});
     last_new = now;
     last_term = head.term;

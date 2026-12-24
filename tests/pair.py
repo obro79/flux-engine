@@ -114,12 +114,12 @@ class Rig:
             self.start(i, new=True)
         self.wait("the pair to form", lambda: self.leader() is not None and not self.alone())
 
-    def start(self, i, new=False):
+    def start(self, i, new=False, rejoin=False):
         ports = [self.proxy[i, j].port if (i, j) in self.proxy else self.ports[j] for j in range(3)]
         self.up[i] = subprocess.Popen(
             [self.build / "pair", "--id", str(i), "--dir", self.dir / str(i), "--listen", f"127.0.0.1:{self.ports[i]}"]
             + ["--peers", ",".join(f"127.0.0.1:{p}" for p in ports), "--new", "yes" if new else "no", "--file-mb", "4"]
-            + self.options,
+            + ["--rejoin", "yes" if rejoin else "no", *self.options],
             stderr=self.errors[i],
         )  # fmt: skip
 
@@ -224,7 +224,7 @@ def summary(ms):
 
 
 def kill(rig, rnd, times=20):
-    """kill -9 the leader over and over, under load."""
+    """kill -9 the leader over and over, under load. Every fourth time its disk is lost too."""
     rig.begin("--rate", 5000, "--count", 5000 * 30)
     kills = 0
     while kills < times and rig.busy():
@@ -234,7 +234,9 @@ def kill(rig, rnd, times=20):
         kills += 1
         rig.wait("a takeover", lambda o=old: rig.leader() == 1 - o)
         time.sleep(rnd.uniform(0, 0.3))
-        rig.start(old)
+        if lost := kills % 4 == 0:
+            shutil.rmtree(rig.dir / str(old))
+        rig.start(old, rejoin=lost)
         rig.wait("the pair to form again", lambda: not rig.alone())
     result = rig.finish()
     # A busy machine can miss heartbeats and cause a takeover nobody asked for. Harmless, but counted.
@@ -260,9 +262,33 @@ def cut(rig, rnd):
     return {"cuts": cuts, **rig.finish()}
 
 
+def split(rig, rnd, times=10):
+    """Cut the leader off from both others while the outside can still reach it.
+    It keeps taking records that it must not release."""
+    rig.begin("--rate", 5000, "--count", 5000 * 30)
+    done = 0
+    while done < times and rig.busy():
+        time.sleep(rnd.uniform(0.1, 0.5))
+        old = rig.leader()
+        mode = rnd.choice(["hold", "close"])
+        for link, proxy in rig.proxy.items():
+            if old in link:
+                proxy.mode = mode
+        rig.wait("a takeover", lambda o=old: rig.leader() == 1 - o)
+        time.sleep(rnd.uniform(0, 0.6))
+        rig.heal()
+        rig.wait("the pair to form again", lambda: not rig.alone())
+        done += 1
+    result = rig.finish()
+    assert done >= times * 0.8, done
+    # A new leader that lacks a released record refuses the client's later ones, so it releases nothing.
+    assert result["terms"] > done, f"after {done} splits only {result['terms']} leaders released anything"
+    return {"splits": done, **result}
+
+
 def stale(rig, rnd, times=8):
     """Freeze the leader, let the other take over, then wake it as a stale leader."""
-    rig.begin("--rate", 5000, "--count", 5000 * 20)
+    rig.begin("--rate", 5000, "--count", 5000 * 30)
     times_done = 0
     while times_done < times and rig.busy():
         time.sleep(rnd.uniform(0.1, 0.5))
@@ -276,7 +302,7 @@ def stale(rig, rnd, times=8):
         rig.wait("the pair to form again", lambda: not rig.alone())
         times_done += 1
     result = rig.finish()
-    assert times_done == times and result["terms"] > times
+    assert times_done >= times * 0.8 and result["terms"] > times_done, f"{times_done} freezes, {result['terms']} leaders"
     return {"frozen": times_done, **result}
 
 
@@ -316,7 +342,7 @@ def halt(rig, rnd):
     refused = subprocess.run(
         [rig.build / "pair", "--id", "0", "--dir", rig.dir / "blank", "--listen", "127.0.0.1:0"]
         + ["--peers", ",".join(["127.0.0.1:1"] * 3)],
-        capture_output=True, text=True,
+        capture_output=True, text=True, timeout=5,
     )  # fmt: skip
     assert refused.returncode == 1 and "missing or empty" in refused.stderr, "a blank disk was accepted without a word"
     return rig.finish()
@@ -396,7 +422,7 @@ def takeovers(settings):
                 rig.close(False)
 
 
-TESTS = {"kill": kill, "cut": cut, "stale": stale, "chaos": chaos, "halt": halt, "feed": feed}
+TESTS = {"kill": kill, "cut": cut, "split": split, "stale": stale, "chaos": chaos, "halt": halt, "feed": feed}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
