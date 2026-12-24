@@ -9,7 +9,7 @@ const calm = matchMedia("(prefers-reduced-motion: reduce)");
 
 function span(ms) {
   if (ms >= 1000) return `${(ms / 1000).toFixed(1)} seconds`;
-  return ms >= 10 ? `${Math.round(ms)} ms` : `${ms.toFixed(1)} ms`;
+  return ms >= 10 ? `${Math.round(ms)} ms` : `${ms.toFixed(1)} ms`;
 }
 // A log is still being written while it is counted, so the last few can be off by one or two.
 const about = (n) => (n < 10 ? "a few" : `about ${whole(Number(n.toPrecision(2)))}`);
@@ -227,7 +227,7 @@ function showDelay(s) {
   let marks = "";
   for (const [ms, label] of [[1, "1 ms"], [100, "0.1 s"], [10_000, "10 s"]])
     marks += `<line x1="38" x2="${w}" y1="${y(ms)}" y2="${y(ms)}"/><text x="0" y="${y(ms) + 4}">${label}</text>`;
-  marks += `<text x="38" y="${h - 1}">1 minute ago</text><text x="${w}" y="${h - 1}" text-anchor="end">now</text>`;
+  marks += `<text x="38" y="${h - 4}">1 minute ago</text><text x="${w}" y="${h - 4}" text-anchor="end">now</text>`;
   let line = "";
   past.forEach(([t, ms], i) => {
     line += `${i && t - past[i - 1][0] < 1500 ? "L" : "M"}${x(t).toFixed(1)} ${y(Math.max(ms, 0.1)).toFixed(1)}`;
