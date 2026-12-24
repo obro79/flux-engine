@@ -3,7 +3,7 @@ MARCH ?= -march=native
 CXXFLAGS ?= -O2 -g
 FLAGS := -std=c++20 -pthread -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror $(MARCH) $(CXXFLAGS)
 OUT ?= build
-PROGRAMS := recorder engine tool exchange venue venue_client
+PROGRAMS := recorder engine tool exchange venue venue_client pair
 
 all: $(PROGRAMS:%=$(OUT)/%)
 $(OUT)/%: src/%.cpp $(wildcard src/*.hpp)
@@ -12,6 +12,11 @@ $(OUT)/%: src/%.cpp $(wildcard src/*.hpp)
 $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
+# The failure simulator: checks itself, then the pair, then the exchange.
+sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed
+	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000
+demo: all
+	python3 demo/server.py
 clean:
 	rm -rf build build-asan
-.PHONY: all clean
+.PHONY: all clean sim demo
