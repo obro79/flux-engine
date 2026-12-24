@@ -36,6 +36,12 @@ inline void add_market_data(const std::vector<Event>& events, i64 t, std::vector
   }
   if (out.size() > before) out.back().last = 1;
 }
+// The exchange writes this into its log each time it starts. It is the only
+// command from trader 0, and nobody else can send one: receive() lets no message
+// from trader 0 in, whatever it says.
+inline Command session_mark(i64 now) { return {now, 0, 0, 0, 0, 0, 0, Act::Begin, 0, kCommandMagic}; }
+inline bool is_session_mark(const Command& c) { return c.trader == 0; }
+
 template <class F>
 void each_command(std::string_view stored, F&& f) {
   for (; stored.size() >= sizeof(Command); stored.remove_prefix(sizeof(Command))) {
@@ -50,7 +56,7 @@ class VenueNode : public Node {
     u64 taken = 0;  // The last command id accepted.
     std::deque<Report> reports;  // Everything ever said to this trader. A deque grows without copying.
     u64 sent = 0;   // How many of those went to the current connection.
-    NodeId at = 0;  // The connection that logged in last. Earlier ones are ignored.
+    NodeId at = 0;  // The newest connection to have logged in. Only it may trade.
     bool waiting = false;
   };
   Matcher book_;
@@ -70,7 +76,7 @@ class VenueNode : public Node {
     return login.id == 0 || (login.id <= all.size() && all[login.id - 1].session == i64(login.target));
   }
   void apply(const Command& c, bool live) {
-    if (c.act == Act::Begin) return session_.begin(c.t, md_first_);
+    if (is_session_mark(c)) return session_.begin(c.t, md_first_);
     events_.clear();
     book_.apply(c, events_);
     trader_[c.trader].taken = c.id;
@@ -78,18 +84,22 @@ class VenueNode : public Node {
       if (e.what == What::LevelSet) continue;
       Trader& to = trader_[e.trader];
       i64 before = to.reports.empty() ? 0 : to.reports.back().session;
-      to.reports.push_back({to.reports.size() + 1, c.t, e.order, e.request, e.qty, session_.name, before, e.price, e.open, e.trader, e.what, e.why, e.side, e.maker, kReportMagic});
+      to.reports.push_back({to.reports.size() + 1, c.t, e.order, e.request, e.request ? c.program : 0, e.qty, session_.name, before, e.price, e.open, e.trader,
+                            e.what, e.why, e.side, e.maker, kReportMagic});
       if (live) wants_reports(e.trader);
     }
     add_market_data(events_, c.t, md_);
     if (!live) md_first_ += md_.size(), md_.clear();
   }
   void wants_reports(u16 who) {
-    if (trader_[who].at && !std::exchange(trader_[who].waiting, true)) waiting_.push_back(who);
+    Trader& t = trader_[who];
+    if (!t.at || t.waiting) return;
+    t.waiting = true;
+    waiting_.push_back(who);
   }
   void tell(World& w, NodeId to, u16 who, What what, Why why) {
     Trader& t = trader_[who];
-    w.send(to, bytes(Report{0, w.now(), t.taken, t.reports.size(), 0, session_.name, 0, 0, 0, who, what, why, 0, 0, kReportMagic}));
+    w.send(to, bytes(Report{0, w.now(), t.taken, t.reports.size(), 0, 0, session_.name, 0, 0, 0, who, what, why, 0, 0, kReportMagic}));
   }
 
  public:
@@ -97,7 +107,7 @@ class VenueNode : public Node {
   void restore(const Command& c) { apply(c, false); }
   void start(World& w, std::string_view stored) override {
     each_command(stored, [&](const Command& c) { restore(c); });
-    Command c{w.now(), 0, 0, 0, 0, 0, Act::Begin, 0, kCommandMagic};
+    Command c = session_mark(w.now());
     w.append(bytes(c));
     w.flush();
     restore(c);
@@ -109,6 +119,10 @@ class VenueNode : public Node {
     memcpy(&c, message.data(), sizeof c);
     if (c.magic != kCommandMagic || c.trader == 0 || c.trader >= kTraders) return;
     Trader& t = trader_[c.trader];
+    // Connections are numbered as they come, so a lower number is an older one.
+    // Once a newer one has logged in, an old program that wakes up can not take
+    // the trader number back.
+    if (from < t.at) return tell(w, from, c.trader, What::Refused, Why::TakenOver);
     if (c.act == Act::Login) {
       if (!agrees(c)) return tell(w, from, c.trader, What::Refused, Why::UnknownReport);
       t.at = from;
@@ -135,7 +149,8 @@ class VenueNode : public Node {
     for (u16 who : waiting_) {
       Trader& t = trader_[who];
       for (int n = 0; n < 256 && t.sent < t.reports.size(); n++) w.send(t.at, bytes(t.reports[t.sent++]));
-      if ((t.waiting = t.sent < t.reports.size())) waiting_[left++] = who;
+      t.waiting = t.sent < t.reports.size();
+      if (t.waiting) waiting_[left++] = who;
     }
     waiting_.resize(left);
     for (size_t at = 0; at < md_.size(); at += kMdPerPacket) {
@@ -161,7 +176,8 @@ class VenueNode : public Node {
 class RepairNode : public Node {
   Matcher book_;
   std::vector<Event> events_;
-  std::vector<Md> md_, answer_;
+  std::vector<Md> md_, answer_, snapshot_;
+  u64 snapshot_at_ = ~u64(0);  // What snapshot_ includes. Good for every question until the next change.
   std::vector<Md> kept_;  // The newest changes, each at its number modulo the size.
   u64 last_ = 0;
   Session session_;
@@ -173,8 +189,10 @@ class RepairNode : public Node {
   // The next command in the log. `old` if it was there before this start: until
   // the exchange has begun its new session, there is no true name to answer under.
   void follow(const Command& c, bool old = false) {
-    live_ |= !old && c.act == Act::Begin;
-    if (c.act == Act::Begin) return session_.begin(c.t, last_ + 1);
+    if (is_session_mark(c)) {
+      if (!old) live_ = true;
+      return session_.begin(c.t, last_ + 1);
+    }
     events_.clear(), md_.clear();
     book_.apply(c, events_);
     add_market_data(events_, c.t, md_);
@@ -190,9 +208,12 @@ class RepairNode : public Node {
     if (!read_packet(message, ask, body) || !live_) return;
     bool forgotten = ask.first == 0 || ask.first + kept_.size() <= last_;
     if (ask.kind == Pack::AskSnapshot || ask.session != session_.name || forgotten) {
-      answer_.clear();
-      book_.each_level([&](u8 side, u32 price, u64 qty, u32 orders) { answer_.push_back({MdKind::Level, side, 0, 0, price, qty, orders, 0, 0}); });
-      write_packet(packet_, Pack::Snapshot, session_, w.now(), last_, answer_.data(), u32(answer_.size()), ask.sent);
+      if (snapshot_at_ != last_) {
+        snapshot_at_ = last_;
+        snapshot_.clear();
+        book_.each_level([&](u8 side, u32 price, u64 qty, u32 orders) { snapshot_.push_back({MdKind::Level, side, 0, 0, price, qty, orders, 0, 0}); });
+      }
+      write_packet(packet_, Pack::Snapshot, session_, w.now(), last_, snapshot_.data(), u32(snapshot_.size()), ask.sent);
       return w.send(from, packet_);
     }
     if (ask.kind != Pack::AskRange) return;

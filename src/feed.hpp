@@ -20,8 +20,8 @@ class FeedNode : public Node {
     u64 won[2];                                           // Which line brought each change first.
   } counts{};
 
-  // True when the book holds every change known to exist, and the exchange said
-  // something less than 100 ms ago. "Ago" is by when it was SENT, so neither
+  // True when the book holds every change known to exist, whole commands only, and
+  // the exchange said something less than 100 ms ago. "Ago" is by when it was SENT, so neither
   // silence nor a slow receiver working through old packets passes for fresh.
   // Otherwise the prices must not be used. As of the last time this Node was told
   // anything, so a program that was frozen must let it catch up first.
@@ -42,11 +42,7 @@ class FeedNode : public Node {
     // mends that. Guessing which of two sessions is older could leave us deaf.
     if (h.session != session_.name) change_session(h, w.now());
     if (from == kLineA || from == kLineB) fresh_ = std::max(fresh_, h.sent);
-    // This answer was sent after we asked. So its clock said `sent` at a moment
-    // when ours said `asked` or later, whatever either clock is set to. Only a
-    // question asked since we moved to this session counts: a session that is
-    // over can not answer one, so it can never pass for good.
-    if (h.asked && h.asked >= moved_at_) offset_ = h.asked - h.sent, timed_ = true, time_again_ = w.now() + kTiming;
+    compare_clocks(h, w.now());
     if (h.kind == Pack::Data) {
       for (u32 i = 0; i < h.count; i++) hold(h.first + i, md_at(body, i), from);
       if (h.count) newest_ = std::max(newest_, h.first + h.count - 1);
@@ -58,7 +54,10 @@ class FeedNode : public Node {
     if (joined_)
       for (; number_[next_ % kWindow] == next_; next_++) use(w, held_[next_ % kWindow]);
     see_age(w.now());
-    if (good() && std::exchange(told_, next_) != next_) on_book(w);  // Also when it only now became good.
+    if (good() && told_ != next_) {  // Something new, or it only now became good.
+      told_ = next_;
+      on_book(w);
+    }
     check(w);
   }
 
@@ -75,6 +74,20 @@ class FeedNode : public Node {
   static constexpr i64 kTiming = 1'000'000'000;    // Clocks drift, so compare them again this often.
   static constexpr i64 kNever = -(i64(1) << 62);   // Not 0: a machine that just started has a clock near 0.
 
+  // How old is a packet, when the two clocks may be set differently? Ask the
+  // exchange something. With numbers: our clock says 500 when we ask, and the
+  // answer says it was sent at 9520 by the exchange's clock. It was sent after we
+  // asked, so at 9520 there it was 500 or later here: offset = 500 - 9520 = -9020.
+  // Now it is 640 here. A packet sent at 9600 there was sent at 9600 - 9020 = 580
+  // or later here, so it is 60 old at the most. The bound errs on the safe side.
+  // Only a question asked since we moved to this session counts: a session that
+  // is over can not answer one, so it can never pass for good.
+  void compare_clocks(const Packet& h, i64 now) {
+    if (!h.asked || h.asked < moved_at_) return;
+    offset_ = h.asked - h.sent;
+    timed_ = true;
+    time_again_ = now + kTiming;
+  }
   void see_age(i64 now) { stale_ = !timed_ || now - offset_ - fresh_ >= kStale; }
   void ask(World& w, Pack kind, u32 count) {
     write_packet(ask_, kind, session_, w.now(), next_, nullptr, count);
@@ -99,12 +112,16 @@ class FeedNode : public Node {
     moved_at_ = now;
   }
   void hold(u64 n, const Md& m, NodeId from) {
-    u64& there = number_[n % kWindow];
-    // While joining we do not know what we need, so the newest wins its place.
-    if (joined_ ? n < next_ || n >= next_ + kWindow || there == n : n <= there) return void(counts.repeated++);
-    there = n;
+    if (!wanted(n)) return void(counts.repeated++);
+    number_[n % kWindow] = n;
     held_[n % kWindow] = m;
     if (from == kLineA || from == kLineB) counts.won[from - kLineA]++;
+  }
+  bool wanted(u64 n) const {
+    u64 there = number_[n % kWindow];
+    // While joining we do not know what we need, so the newest wins its place.
+    if (!joined_) return n > there;
+    return n >= next_ && n < next_ + kWindow && n != there;
   }
   void set(const Md& m) {
     if (m.kind != MdKind::Level || m.side > 1 || m.price == 0 || m.price >= kPrices) return;
@@ -114,6 +131,9 @@ class FeedNode : public Node {
   void use(World& w, const Md& m) {
     set(m);
     counts.used++;
+    // Half way through a command. So there is a next change, even if nobody has
+    // told us of it yet, and the book is not good until it is here.
+    if (!m.last) newest_ = std::max(newest_, next_ + 1);
     on_change(w, next_, m);
   }
   void load(World& w, const Packet& h, std::string_view body) {
@@ -164,15 +184,26 @@ class FeedNode : public Node {
 // break it logs in again, saying which report it has last. The exchange fills in
 // the missing reports, and any command the exchange never took is sent again
 // under its old number.
+//
+// A program that starts with an empty memory first hears its whole history. Only
+// then is it ready: it knows what it owns and which command numbers are used up.
+//
+// Two programs may use one trader number by mistake, say when a hung one was
+// replaced and then woke up. Each stops with TakenOver when it finds out. It never
+// takes an answer to the other's command for its own, because every answer names
+// the program that asked.
+struct TakenOver : std::runtime_error {
+  TakenOver() : std::runtime_error("another program is using this trader number") {}
+};
 class TraderNode : public Node {
  public:
   explicit TraderNode(u16 trader) : who_(trader) {}
-  bool ready() const { return welcome_; }  // Not before the exchange has said which numbers are used up.
+  bool ready() const { return ready_; }  // Send nothing before this.
   size_t waiting() const { return pending_.size(); }
   u64 seen() const { return seen_; }
 
   u64 submit(World& w, Command c) {
-    c.trader = who_, c.id = ++last_, c.magic = kCommandMagic;
+    c.trader = who_, c.id = ++last_, c.program = program_, c.magic = kCommandMagic;
     pending_.push_back(c);
     if (!lost_) w.send(kExchange, bytes(c));
     if (pending_.size() == 1) quiet_until(w);
@@ -180,15 +211,18 @@ class TraderNode : public Node {
   }
   void login(World& w, bool lost = true) {
     lost_ = lost;
-    Command c{0, seen_, u64(session_), 0, 0, who_, Act::Login, 0, kCommandMagic};
+    Command c{0, seen_, u64(session_), program_, 0, 0, who_, Act::Login, 0, kCommandMagic};
     w.send(kExchange, bytes(c));
     quiet_until(w);
   }
-  void start(World& w, std::string_view) override { login(w); }
+  void start(World& w, std::string_view) override {
+    program_ = w.now();  // Only a name. Two would have to start in the same tick of the clock to share it.
+    login(w);
+  }
   void wake(World& w) override {
     // With nothing outstanding, still look in now and then: a fill whose report
     // was lost would otherwise stay unknown until the next one.
-    login(w, lost_ || !pending_.empty());
+    login(w, lost_ || busy());
   }
   void receive(World& w, NodeId, std::string_view message) override {
     Report r;
@@ -196,16 +230,21 @@ class TraderNode : public Node {
     memcpy(&r, message.data(), sizeof r);
     if (r.magic != kReportMagic || r.trader != who_) return;
     if (r.what == What::Welcome) {
-      welcome_ = true, lost_ = false;
-      last_ = std::max(last_, r.order);
+      lost_ = false;
+      history_ = r.request;
+      if (seen_ >= history_) ready_ = true;
       resent_ = r.order;
       return resend(w, r.order);
     }
     if (r.what == What::Refused) {
       if (r.why == Why::UnknownReport) throw std::runtime_error("this trader was told things that the exchange's log no longer has");
+      if (r.why == Why::TakenOver) throw TakenOver();
       if (r.why == Why::NotLoggedIn && !lost_) login(w);
       // One lost command makes every later one refused. Answer only the first.
-      if (r.why == Why::NumberGap && std::exchange(resent_, r.order) != r.order) resend(w, r.order);
+      if (r.why == Why::NumberGap && resent_ != r.order) {
+        resent_ = r.order;
+        resend(w, r.order);
+      }
       return;  // AlreadyDone: its report is on the way or already here.
     }
     if (r.number <= seen_) return;  // Seen before.
@@ -215,9 +254,10 @@ class TraderNode : public Node {
       if (!lost_) login(w);
       return;
     }
+    if (r.request) answered(r);
     seen_++;
     session_ = r.session;
-    while (r.request && !pending_.empty() && pending_.front().id <= r.request) pending_.pop_front();
+    if (seen_ == history_) ready_ = true;
     quiet_until(w);
     on_report(w, r);
   }
@@ -227,7 +267,15 @@ class TraderNode : public Node {
 
  private:
   static constexpr i64 kQuiet = 50'000'000, kIdle = 1'000'000'000;
-  void quiet_until(World& w) { w.wake_at(w.now() + (lost_ || !pending_.empty() ? kQuiet : kIdle)); }
+  bool busy() const { return !ready_ || !pending_.empty(); }
+  void quiet_until(World& w) { w.wake_at(w.now() + (lost_ || busy() ? kQuiet : kIdle)); }
+  // Every command gets one answer, in order. So this is either history from before
+  // this program was ready, or the answer to the oldest command still waiting.
+  void answered(const Report& r) {
+    if (!ready_) return void(last_ = r.request);
+    if (pending_.empty() || pending_.front().id != r.request || r.program != program_) throw TakenOver();
+    pending_.pop_front();
+  }
   void resend(World& w, u64 taken) {
     for (auto& c : pending_)
       if (c.id > taken) w.send(kExchange, bytes(c));
@@ -235,7 +283,9 @@ class TraderNode : public Node {
   u16 who_;
   std::deque<Command> pending_;
   u64 last_ = 0, seen_ = 0, resent_ = 0;
+  u64 history_ = 0;  // How many reports there were when we were last welcomed.
   i64 session_ = 0;  // Of the last report seen.
-  bool welcome_ = false, lost_ = true;
+  i64 program_ = 0;
+  bool ready_ = false, lost_ = true;
 };
 }  // namespace flux
