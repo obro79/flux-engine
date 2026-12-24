@@ -18,6 +18,7 @@ int run_checkpoints(const Args& args) {
   LogReader a(dir, 'A', at[0]), b(dir, 'B', at[1]);
   std::array<LogReader*, 2> log{&a, &b};
   i64 saved = now_ns();
+  std::string said;
   while (!stopping) {
     bool did = false;
     for (size_t s = 0; s < 2; s++) {
@@ -27,28 +28,37 @@ int run_checkpoints(const Args& args) {
     }
     if (now_ns() - saved > args.num("every-ms") * 1'000'000) {
       saved = now_ns();
-      checkpoint::save(dir + "/checkpoint", *state, {a.place(), b.place()});
+      try {
+        checkpoint::save(dir + "/checkpoint", *state, {a.place(), b.place()});
+        said.clear();
+      } catch (const std::exception& e) {  // Perhaps a full disk. The old one is still good, so try again next time.
+        if (said != e.what()) fprintf(stderr, "checkpoint: %s. Will keep trying\n", e.what());
+        said = e.what();
+      }
     }
     if (!did) usleep(1000);
   }
   return 0;
 }
 
-// Deletes the log files that the checkpoint makes unnecessary. A copy of that
-// checkpoint is kept as the new beginning of the logs, which is where a replay,
-// or an engine whose checkpoint does not fit, then starts.
+// Deletes the log files that the checkpoint makes unnecessary. That checkpoint is
+// kept as the new beginning of the logs, which is where a replay, or an engine
+// whose checkpoint does not fit, then starts. It is kept as a second name for the
+// same file, because a disk that needs pruning may have no room for a copy.
 int run_prune(const Args& args) {
-  const std::string dir = args.str("dir");
+  const std::string dir = args.str("dir"), next = dir + "/base.next";
   Lock only(dir, "prune", "another prune is running");
+  unlink(next.c_str());
+  if (link((dir + "/checkpoint").c_str(), next.c_str())) fail("nothing was deleted, because there is no checkpoint to start from");
   auto state = std::make_unique<State>();
   std::array<Place, 2> at{};
-  if (!checkpoint::load(dir + "/checkpoint", *state, at)) errno = 0, fail("no checkpoint to start from, so nothing was deleted");
+  if (!checkpoint::load(next, *state, at)) errno = 0, fail("nothing was deleted, because the checkpoint is damaged");
   for (size_t s = 0; s < 2; s++) {
-    if (!checkpoint::fits(dir, s, at[s])) errno = 0, fail(std::string("the checkpoint does not fit log ") + char('A' + s) + ", so nothing was deleted");
+    if (!checkpoint::fits(dir, s, at[s])) errno = 0, fail(std::string("nothing was deleted, because the checkpoint does not fit log ") + char('A' + s));
     // The record that proves the new beginning must outlive a power cut.
     sync_disk(map_log(log_path(dir, char('A' + s), at[s].file)).fd());
   }
-  checkpoint::save(dir + "/base", *state, at);
+  if (rename(next.c_str(), (dir + "/base").c_str())) fail("nothing was deleted, because the checkpoint could not be kept");
   u64 deleted = 0, bytes = 0;
   for (size_t s = 0; s < 2; s++)
     for (u64 file : log_files(dir, char('A' + s))) {

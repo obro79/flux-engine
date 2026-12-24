@@ -14,7 +14,7 @@ $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
 TESTS := unit crashes match feed pair_node
 tests: $(TESTS:%=$(OUT)/%)
-check: tests
+check: all tests
 	set -e; for t in $(TESTS); do echo "== $$t"; $(OUT)/$$t; done
 # The failure simulator: checks itself, then the pair, then the exchange.
 sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed

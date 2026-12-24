@@ -627,6 +627,24 @@ int torn_audit(bool check_engine) {
   return 0;
 }
 int full_disk_stops_engine() { return torn_audit(true); }
+int full_disk_stops_checkpoints() {
+  Dir d;
+  LogWriter a(d.path, 'A', 1 << 20), b(d.path, 'B', 1 << 20);
+  add(a, book(100, 1));
+  auto run = [&](rlim_t limit) {
+    pid_t pid = start({"tool", "checkpoint", "--every-ms", "20", "--dir", d.path}, limit);
+    usleep(300'000);
+    bool up = alive(pid);
+    end(pid, SIGTERM);
+    return up;
+  };
+  CHECK(run(0));
+  auto good = slurp(d.path + "/checkpoint");
+  add(a, book(200, 2));
+  CHECK(run(100) && good.size() > 1000 && slurp(d.path + "/checkpoint") == good);  // The old one is still there.
+  CHECK(run(0) && slurp(d.path + "/checkpoint") != good);
+  return 0;
+}
 int full_disk_tears_audit() { return torn_audit(false); }
 
 // A file that somebody deleted must not look like a log with nothing in it yet.
@@ -894,6 +912,7 @@ int main(int argc, char** argv) {
            {"a past disk error stops nothing", full_disk_that_recovered},
            {"a full disk is reported early and retried", full_disk_is_reported_early},
            {"a full disk does not stop prices", full_disk_stops_engine},
+           {"nor the checkpoint program", full_disk_stops_checkpoints},
            {"half an answer never shifts the rest", full_disk_tears_audit},
            {"a missing file is noticed", old_files_deleted},
            {"pruned logs still restart and verify", pruned_logs},
