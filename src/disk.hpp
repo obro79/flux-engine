@@ -175,7 +175,9 @@ inline Map make_file(const std::string& path, u64 bytes, std::string_view start 
   put_in_place(unnamed, path);
   // Saving a page takes away the right to write to it. The first write to it then
   // costs 2 us, and 1 ms on a bad day. Pay for that here, not on the live path.
-  for (size_t at = 0; at < bytes; at += 4096) __atomic_fetch_or(reinterpret_cast<u64*>(m.data() + at), 0, __ATOMIC_RELAXED);
+  // Linux saves such pages again after about 30 s, so there it only helps a busy log.
+  // Volatile, or the compiler sees that nothing changes and leaves the write out.
+  for (size_t at = 0; at < bytes; at += 4096) __atomic_fetch_or(reinterpret_cast<volatile u64*>(m.data() + at), 0, __ATOMIC_RELAXED);
   return m;
 }
 }  // namespace flux
