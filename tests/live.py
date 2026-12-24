@@ -66,6 +66,7 @@ class Visitor:
     """Watches the page as a browser does, with the server in this process."""
 
     def __init__(self, build, **options):
+        show.HOLD = options.get("hold", 6)  # Seconds that a killed part stays dead.
         self.web = show.serve(0, build, options.get("recording"), 300)
         self.port, self.show, self.run = self.web.server_port, self.web.stage, self.web.stage.run
         self.state, self.states, self.dead, self.left = {"phase": "starting"}, [], {}, False
@@ -328,7 +329,7 @@ def outside(build):
 
 def stuck(build):
     """A job after a kill fails. What it killed has to come back, and the page must not forget that it failed."""
-    v = Visitor(build)
+    v = Visitor(build, hold=1)
     try:
         run, usual, show.PATIENCE = v.run, show.PATIENCE, 2
         for frozen, side in (("engine", "recorder"), ("witness", "leader")):  # The buttons still trust these two.
@@ -479,7 +480,7 @@ def slow(build):
 
 def unproven(build):
     """While no check covers the kill, the page does not say that nothing is missing, however long that takes."""
-    v = Visitor(build)
+    v = Visitor(build, hold=1)
     try:
         run, before, go = v.run, now_ns(), threading.Event()
         real_time, real_check = run.spoken_since, run.check_told
@@ -531,12 +532,12 @@ def recording(build):
     with tempfile.TemporaryDirectory(prefix="flux-live-") as folder:
         v = Visitor(build)
         try:
-            time.sleep(8)
+            time.sleep(5)
             for path in sorted(v.run.dir.glob("A-*.log")):
                 shutil.copy(path, folder)
         finally:
             v.close()
-        v = Visitor(build, recording=Path(folder))
+        v = Visitor(build, recording=Path(folder), hold=1)
         try:
             assert v.state["recorded"], "the page calls recorded prices made up"
             v.kill("recorder")
