@@ -44,15 +44,32 @@ function problems(s) {
     else if (both) out.push(["bad", "Both feeds dropped the same messages. Those are lost for good."]);
     else out.push(["mend", `Feed ${me} dropped messages. It is asking for a fresh copy.${rest}`]);
   }
-  if (engine === "dead") out.push(["bad", "The engine is dead, so prices have stopped. Both recorders keep saving."]);
-  else if (engine === "frozen") out.push(["bad", "The engine is frozen, so prices are old. Both recorders keep saving."]);
+  if (engine === "dead") out.push(["bad", "The engine is dead, so prices have stopped. Both recorders are still running."]);
+  else if (engine === "frozen") out.push(["bad", "The engine is frozen, so prices are old. Both recorders are still running."]);
   else if (s.busy.includes("engine")) out.push(["mend", "The engine is catching up."]);
   // Only claim the recorders are fine while the engine is down if they are.
   if (engine !== "ok" && (A !== "ok" || B !== "ok")) out.at(-1)[1] = `The engine is ${engine}, so prices have stopped.`;
   return out;
 }
 
+// For a few seconds after the proof arrives, the top line gives the result.
+const ended = new Map(); // fault id -> when this page first saw its proof
+function outcome(faults) {
+  const f = faults[0];
+  if (!f?.proof) return null;
+  if (!ended.has(f.id)) ended.set(f.id, open.has(f.id) ? performance.now() : -Infinity);
+  if (performance.now() - ended.get(f.id) > 12_000) return null;
+  const { lost_here: lost, answers_wrong: wrong } = f.proof;
+  if (lost > 0) return ["bad", `${whole(lost)} messages were lost for good. Neither recorder got them.`];
+  if (f.failed || wrong) return ["bad", "Something went wrong. The history below has the details."];
+  const back = f.recovered_ms ? `Recovered in ${span(f.recovered_ms)}. ` : "Recovered. ";
+  return ["good", `${back}Every message was checked and none were lost.`];
+}
+// Faults that finished before this page opened are history, not news.
+const open = new Set();
+
 function showNow(s) {
+  for (const f of s.faults) if (f.step !== "done") open.add(f.id);
   const wrong = problems(s);
   const checking = s.faults.find((f) => f.step === "checking");
   let tone = "good";
@@ -65,6 +82,9 @@ function showNow(s) {
     text = `Sending ${whole(s.rate)} messages a second.`;
   } else if (checking) {
     text = "Working again. Checking every message to see if any were lost.";
+  } else {
+    const end = outcome(s.faults);
+    if (end) [tone, text] = end;
   }
   $("now").dataset.tone = tone;
   put($("now"), text);
@@ -99,21 +119,23 @@ function recovery(f) {
     return f.step === "broken" || !f.fastest
       ? "Running now."
       : `Ran for 10 seconds. The most a recorder saved in a second was ${whole(f.fastest)}. The furthest behind we saw the engine was ${span(f.worst_ms)}.`;
-  if (f.what === "drop" || (f.within_ms && !time)) {
+  const fed = ["cut", "drop", "damage"].includes(f.what);
+  if (f.what === "drop" || (fed && f.within_ms)) {
     if (!f.within_ms) return "Repairing.";
     const noticed = f.noticed_ms ? `Noticed the gap after ${span(f.noticed_ms)}. ` : "";
     const its = f.to === "both" ? "each copy" : "its copy";
     return `${noticed}The next full reading of ${its}, done ${span(f.within_ms)} after the fault, found every price list good again.`;
   }
-  if (f.what === "cut" || f.what === "damage")
+  if (fed)
     return time ? `Reconnected and saving again after ${span(time)}.` : "Reconnecting.";
   if (!f.down_ms) return f.what === "freeze" ? "Frozen for 2 seconds." : "Restarting in 2 seconds.";
   const held = f.what === "freeze" ? "Held still" : "Left dead";
   const back = f.what === "freeze" ? "Caught up" : f.to === "engine" ? "Giving prices again" : "Saving again";
   const from = f.what === "freeze" ? "being released" : "restarting";
   if (time) return `${held} for ${span(f.down_ms)} on purpose. ${back} ${span(time)} after ${from}.`;
-  if (f.step === "recovering") return "Coming back.";
-  return "Came back. We could not time it, because the engine we time it with was down too.";
+  // The engine is what we time a recorder with. If it was not answering, the time is only a limit.
+  if (f.within_ms) return `${held} for ${span(f.down_ms)} on purpose. ${back} within ${span(f.within_ms)} of ${from}.`;
+  return "Coming back.";
 }
 
 function proof(f) {

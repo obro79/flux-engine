@@ -1,7 +1,7 @@
 """Presses every button on the break-it page's server and checks what it claims.
 
-    python3 tests/demo.py            against build/
-    python3 tests/demo.py --build X  against another build, such as one with a bug planted in it
+python3 tests/demo.py            against build/
+python3 tests/demo.py --build X  against another build, such as one with a bug planted in it
 """
 
 import argparse
@@ -134,6 +134,7 @@ def truthful_now(v):
     v.press("kill", "engine")
     s = v.until("a dead engine", lambda s: s["parts"]["engine"] == "dead", 2)
     s = v.until("the delay to grow", lambda s: s["behind_ms"] > 1000, 3)
+    assert s["saving"] is None, "a stale count was shown as the recorders' speed"
     assert v.press("cut", "A")[0] == 409 and v.press("freeze", "engine")[0] == 409
     v.until("recovery", lambda s: all(f["step"] == "done" for f in s["faults"]))
     v.press("freeze", "engine")
@@ -145,6 +146,18 @@ def truthful_now(v):
     s = v.until("recovery", lambda s: all(f["step"] == "done" for f in s["faults"]))
     assert s["total"]["lost"] > 0, "both recorders were dead and nothing was called lost"
     return {"lost_with_both_dead": s["total"]["lost"]}
+
+
+def two_at_once(v):
+    """Kill the engine while a recorder is dead. The recorder's time may then only be given as a limit."""
+    v.press("kill", "A")
+    time.sleep(1)
+    v.press("kill", "engine")
+    s = v.until("recovery", lambda s: len(s["faults"]) == 2 and all(f["step"] == "done" for f in s["faults"]))
+    a = next(f for f in s["faults"] if f["to"] == "A")
+    assert "recovered_ms" not in a and a["within_ms"] > 500, f"timed with an engine that was down: {a}"
+    assert s["total"]["lost"] == 0, s["total"]
+    return {}
 
 
 def by_itself(v):
@@ -177,7 +190,9 @@ def limits(v):
     return {}
 
 
-TESTS = {f.__name__: f for f in (bad_input, one_part, real_loss, truthful_now, by_itself, next_run, limits)}
+TESTS = {
+    f.__name__: f for f in (bad_input, one_part, real_loss, truthful_now, two_at_once, by_itself, next_run, limits)
+}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

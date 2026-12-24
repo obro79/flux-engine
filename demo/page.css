@@ -96,6 +96,11 @@ h3 {
   align-content: center;
   gap: 4px 16px;
 }
+.tally > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
 .tally dt {
   color: var(--soft);
   font-size: 13px;
@@ -164,14 +169,17 @@ button[aria-disabled="true"] {
   position: sticky;
   top: 0;
   z-index: 2;
-  padding: 11px 16px;
+  display: flex;
+  align-items: center;
+  min-height: 62px; /* Room for two lines, so buttons never move under a thumb. */
+  padding: 8px 16px;
   border-block: 1px solid var(--border);
   background: var(--chrome);
   font-weight: 545;
 }
 .now::before {
   content: "";
-  display: inline-block;
+  flex: none;
   width: 8px;
   height: 8px;
   margin-right: 9px;
@@ -409,17 +417,6 @@ details p {
     inset: auto 16px 16px auto;
   }
 }
-@media (min-width: 700px) and (max-width: 1099px) {
-  .node.exchange {
-    order: 0;
-  }
-  .node.engine {
-    order: 1;
-  }
-  .node.lane {
-    order: 2;
-  }
-}
 /* Exchange on the left, two recorders between, engine on the right: the order messages travel. */
 @media (min-width: 1100px) {
   .desk {
@@ -477,6 +474,9 @@ details p {
   }
   .intro {
     padding-block: 16px;
+  }
+  .now {
+    min-height: 44px;
   }
   .node {
     padding: 11px 14px;

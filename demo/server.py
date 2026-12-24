@@ -144,7 +144,7 @@ class Stage:
         self.build = build
         self.lock = threading.RLock()
         self.news = threading.Condition(self.lock)
-        self.closing = False
+        self.over = threading.Event()
         self.viewers, self.last_viewer = 0, time.monotonic()
         self.run, self.runs = None, 0
         self.state, self.serial = {"phase": "starting"}, 0
@@ -214,10 +214,11 @@ class Stage:
             for p in fault["parts"]:
                 self.busy.pop(p, None)
             asked = time.monotonic()
-            self.news.wait_for(lambda: self.closing or (self.check and self.check["began"] > asked), 60)
+            self.news.wait_for(lambda: self.over.is_set() or (self.check and self.check["began"] > asked), 60)
             check = self.check  # Of the same run: a run never ends while a fault is waiting for its proof.
             if check and check["began"] > asked:
-                fault["proof"] = {k: check[k] for k in ("messages", "missing", "answers_checked", "answers_wrong", "only_a", "only_b")}
+                shown = ("messages", "missing", "answers_checked", "answers_wrong", "only_a", "only_b")
+                fault["proof"] = {k: check[k] for k in shown}
                 fault["proof"]["lost_here"] = check["missing"] - fault["lost_before"]
             fault["step"] = "done"
 
@@ -284,24 +285,30 @@ class Stage:
             run.up[name].send_signal(signal.SIGKILL)
             run.up[name].wait()
         time.sleep(HOLD)
-        count = (run.view() or {}).get("seq")
+        seen = run.view()
         fault["down_ms"] = (time.monotonic() - t) * 1000
         fault["step"] = "recovering"
         t = time.monotonic()
         run.start(name)
         if name == "engine":
             return self.wait_engine(run, fault, t)
-        side, blind = "AB".index(name), False
+        # Counts come from the engine. If it is down too, start counting when it is
+        # back. The time is then only an upper limit, and is shown as one.
+        side, start, blind = "AB".index(name), None, False
         while True:
-            seen = run.view()
-            blind |= not seen or seen["engine_age_ms"] > 100  # Counts come from the engine, so they would be late.
-            # One "connected" note and 48 fresh lists come first. Past those, it is recording news.
-            if seen and count and seen["seq"][side] >= count[side] + LISTS + 12:
-                break
+            if seen and seen["ready"] and seen["engine_age_ms"] < 100:
+                n = seen["seq"][side]
+                # One "connected" note and 48 fresh lists come first. Past those, it is recording news.
+                if start is None:
+                    start = n
+                elif n >= start + LISTS + 12:
+                    break
+            else:
+                blind = True
             self.not_forever(t)
             time.sleep(0.003)
-        if not blind:
-            fault["recovered_ms"] = (time.monotonic() - t) * 1000
+            seen = run.view()
+        fault["within_ms" if blind else "recovered_ms"] = (time.monotonic() - t) * 1000
 
     def freeze(self, run, fault):
         t = time.monotonic()
@@ -327,11 +334,12 @@ class Stage:
         self.set_rate(run, RATES[fault["to"]])
         fault["fastest"], fault["worst_ms"] = 0, 0.0
         end = time.monotonic() + BURST
-        while time.monotonic() < end and not self.closing:
+        while time.monotonic() < end and not self.over.is_set():
             time.sleep(0.2)
             if self.state.get("saving"):
                 fault["fastest"] = max(fault["fastest"], *self.state["saving"])
-            fault["worst_ms"] = max(fault["worst_ms"], self.state.get("behind_ms") or 0)
+            if "engine" not in self.busy:  # A delay somebody else caused is not this fault's.
+                fault["worst_ms"] = max(fault["worst_ms"], self.state.get("behind_ms") or 0)
         self.set_rate(run, NORMAL)
 
     def set_rate(self, run, rate):
@@ -350,14 +358,14 @@ class Stage:
 
     def watch(self):
         """Looks at the system five times a second and tells every page."""
-        while not self.closing:
+        while not self.over.is_set():
             began = time.monotonic()
             try:
                 self.look(began)
             except Exception as error:
                 print(f"demo: watching: {error!r}", flush=True)
                 time.sleep(1)
-            time.sleep(max(0.0, began + 0.2 - time.monotonic()))
+            self.over.wait(max(0.0, began + 0.2 - time.monotonic()))
 
     def look(self, now):
         run = self.run
@@ -383,17 +391,28 @@ class Stage:
         seen = run.view()
         state = {"phase": "running" if seen and self.check else "starting", "rate": self.rate, "run": self.runs}
         if seen:
-            self.samples.append((now, seen["seq"]))
-            (t0, a), (t1, b) = self.samples[0], self.samples[-1]
+            # The recorders' counts reach us through the engine. While it is down or
+            # behind they are old, which would look like slow recorders. Show nothing then.
+            if seen["engine_age_ms"] < 100 and seen["feed_age_ms"] < 100:
+                self.samples.append((now, seen["seq"]))
+            else:
+                self.samples.clear()
             coin = seen["quotes"][0]
             state |= {
                 "behind_ms": seen["feed_age_ms"],
                 "engine_age_ms": seen["engine_age_ms"],
-                "saving": [max(0, round((b[i] - a[i]) / (t1 - t0))) for i in (0, 1)] if t1 > t0 else None,
+                "saving": self.saving(),
                 "cost": coin["buy_cost"] if coin["venues"] else None,
                 "sources": coin["venues"],
             }
         self.tell(state)
+
+    def saving(self):
+        """Records a second at each recorder, over the last second or two."""
+        if len(self.samples) < 2:
+            return None
+        (t0, a), (t1, b) = self.samples[0], self.samples[-1]
+        return [max(0, round((b[i] - a[i]) / (t1 - t0))) for i in (0, 1)]
 
     def tell(self, state):
         with self.news:
@@ -432,13 +451,16 @@ class Stage:
         return "ok"
 
     def prove(self):
-        """Runs the proof over and over, resting three times as long as it takes."""
-        while not self.closing:
+        """Runs the proof over and over. Rests three times as long as it takes, unless a fault is waiting."""
+        while not self.over.is_set():
             run, took = self.run, 0.0
             if run:
                 with contextlib.suppress(Exception):
                     took = self.check_run(run)
-            time.sleep(max(0.4, took * 3))
+            rested = time.monotonic() + max(0.4, took * 3)
+            while time.monotonic() < rested and not self.over.wait(0.1):
+                if took and any(f["step"] == "checking" for f in self.faults):
+                    break
 
     def check_run(self, run):
         before = self.check
@@ -495,7 +517,7 @@ class Stage:
 
     def close(self):
         with self.news:
-            self.closing = True
+            self.over.set()
             self.news.notify_all()
         for t in self.threads:
             t.join(10)
@@ -570,9 +592,9 @@ class Page(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             seen = -1
-            while not stage.closing:
+            while not stage.over.is_set():
                 with stage.news:
-                    stage.news.wait_for(lambda last=seen: stage.closing or stage.serial != last, 5)
+                    stage.news.wait_for(lambda last=seen: stage.over.is_set() or stage.serial != last, 5)
                     seen, state = stage.serial, json.dumps(stage.state)
                 self.wfile.write(f"data: {state}\n\n".encode())
         except OSError:

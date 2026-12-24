@@ -91,13 +91,19 @@
             <h2>Engine <span class="state"></span></h2>
             <p>Works out the best price.</p>
             <p class="figure"><b id="behind">–</b> behind</p>
-            <p class="small">Age of the newest message it has used.</p>
+            <p class="small">Age of the newest message it has used. 1&nbsp;ms is a thousandth of a second.</p>
             <svg id="chart" role="img" aria-label="How far behind the engine was over the last minute"></svg>
             <div class="buttons">
               <button data-what="kill" data-to="engine">Kill the engine</button>
               <button data-what="freeze" data-to="engine">Freeze it</button>
             </div>
           </article>
+        </section>
+
+        <section class="log" aria-labelledby="logTitle">
+          <h2 id="logTitle">What broke, and what happened next</h2>
+          <p id="empty">Nothing yet. Press any button above.</p>
+          <ol id="faults"></ol>
         </section>
 
         <section class="book" aria-labelledby="bookTitle">
@@ -119,12 +125,6 @@
             <tbody id="gap"></tbody>
             <tbody id="bids" aria-label="People buying"></tbody>
           </table>
-        </section>
-
-        <section class="log" aria-labelledby="logTitle">
-          <h2 id="logTitle">What broke, and what happened next</h2>
-          <p id="empty">Nothing yet. Press any button above.</p>
-          <ol id="faults"></ol>
         </section>
       </div>
 
