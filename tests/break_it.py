@@ -29,6 +29,7 @@ BUILD = Path(__file__).parent.parent / "build"
 class Rig:
     def __init__(self, count, rate, seed, build=BUILD, engine=(), checkpoints=True, slow=False):
         self.dir = Path(tempfile.mkdtemp(prefix="flux-"))
+        self.depth = 25  # How many levels of each final book must be right.
         self.build, self.engine, self.count = build, list(engine), count
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -69,6 +70,10 @@ class Rig:
     def log(self):
         self.errors.flush()
         return (self.dir / "stderr").read_text()[-2000:]
+
+    def venues(self):
+        """How many venues each answer is using right now."""
+        return [q["venues"] for q in self.view().get("quotes", [])]
 
     def wait(self, what, test, seconds=60):
         end = time.monotonic() + seconds
@@ -120,11 +125,16 @@ class Rig:
             pairs = [[n[i], n[i + 1]] for i in range(0, len(n), 2)]
             truth[stream] = {"src": src, "bids": pairs[:25], "asks": pairs[25:]}
         mine = {b.pop("stream"): b for b in result.pop("books")}
+        shorten(mine, self.depth)
+        shorten(truth, self.depth)
         assert mine == truth, "the engine's final books differ from the exchange's"
         assert result["answers_wrong"] == 0, "a replay gave a different answer"
         slow = reference.check(self.dir)
+        shorten(slow["books"], self.depth)
         assert slow["books"] == truth, "the Python version's final books differ"
         assert slow["answers_wrong"] == 0, "the Python version disagrees with a published answer"
+        assert slow["answers_false"] == 0, "an answer used prices the exchange never had"
+        assert slow["board_late"] == 0, "the board still shows an answer the logs no longer support"
         result["python_agreed_on"] = slow["answers_checked"]
         assert slow["answers_checked"] > 20, "too few answers were checked to mean anything"
         return result
@@ -139,6 +149,12 @@ class Rig:
             print(f"  kept {self.dir}")
         else:
             shutil.rmtree(self.dir)
+
+
+def shorten(books, depth):
+    for book in books.values():
+        for side in ("bids", "asks"):
+            book[side] = book[side][:depth]
 
 
 def kill(rig, rnd):
@@ -160,11 +176,13 @@ def kill(rig, rnd):
     result = rig.stop()
     assert result["missing"] == 0, f"{result['missing']} messages lost"
     assert min(kills.values()) > 0, kills
+    assert " past a checkpoint" in (rig.dir / "stderr").read_text(), "no restart ever used a checkpoint"
     return {"kills": kills, **result}
 
 
 def lie(rig, rnd):
     """Lose, damage and cut one feed at a time. No wrong price may pass as good."""
+    rig.depth = 10  # Kraken's checksum proves ten levels, and only those are priced.
     faults = 0
     while not (rig.dir / "truth").exists():
         name = rnd.choice("AB")
@@ -179,6 +197,7 @@ def lie(rig, rnd):
 
 def both(rig, rnd):
     """Lose the same messages on both feeds. The loss must be reported, not hidden."""
+    rig.depth = 10
     time.sleep(0.5)
     rig.say("drop A 400\ndrop B 400")
     result = rig.stop()
@@ -199,8 +218,77 @@ def freeze(rig, rnd):
     return result
 
 
+def hang(rig, rnd):
+    """The feed goes silent but the link stays up. Prices must not stay on show."""
+    rig.wait("the exchange to finish", rig.done)
+    rig.wait("every venue", lambda: rig.venues() == [4] * 12)
+    rig.exchange.send_signal(signal.SIGSTOP)
+    rig.wait("old prices to go", lambda: rig.venues() == [0] * 12, 4)
+    rig.exchange.send_signal(signal.SIGCONT)
+    rig.wait("prices to come back", lambda: rig.venues() == [4] * 12, 20)
+    return rig.stop()
+
+
+def orphan(rig, rnd):
+    """One recorder dies, then the other loses its feed. A dead copy must not stay on show."""
+    rig.wait("the exchange to finish", rig.done)
+    rig.wait("every venue", lambda: rig.venues() == [4] * 12)
+    rig.kill("A")
+    rig.up.pop("A")
+    rig.exchange.kill()
+    rig.wait("the dead recorder's prices to go", lambda: rig.venues() == [0] * 12, 5)
+    return {}
+
+
+def header(rig, rnd):
+    """Damage the header of a message, not its contents. It must be as loud as any other damage."""
+    rig.depth = 10
+    rig.wait("both links", lambda: rig.view()["ready"] and min(rig.view()["seq"]) > 60)
+    for where in range(28):
+        rig.say(f"damage {'AB'[where % 2]} {where}")
+        want = where // 2 + 1
+        name = "AB"[where % 2]
+        rig.wait(
+            f"recorder {name} to notice header byte {where}",
+            lambda n=name, w=want: (rig.dir / "stderr").read_text().count(f"recorder {n}: damaged") >= w, 5,
+        )  # fmt: skip
+        time.sleep(0.2)
+    return rig.stop()
+
+
+def last(rig, rnd):
+    """Lose the very last messages on both feeds. Nothing later can reveal it, so the count must."""
+    rig.depth = 10
+    rig.say("last 30")
+    rig.wait("the exchange to finish", rig.done)
+    time.sleep(1)
+    out = subprocess.run([rig.build / "tool", "verify", "--dir", rig.dir], capture_output=True, text=True)
+    missing = json.loads(out.stdout)["missing"]
+    assert missing == 30, f"30 messages were lost at the end, {missing} were reported"
+    return {"missing": missing}
+
+
 def flood(rig, rnd):
     """Send far more than it can answer one by one. Keep everything, answer with the newest."""
+    rig.wait("the exchange to finish", rig.done)
+    time.sleep(1)
+    # Restart with no checkpoint. Until it has read everything it must not say it is ready.
+    before = sum(rig.view()["seq"])
+    rig.kill("engine")
+    rig.kill("checkpoint")
+    (rig.dir / "checkpoint").unlink()
+    rig.start("engine")
+    rig.start("checkpoint")
+    behind = 0
+    end = time.monotonic() + 30
+    while time.monotonic() < end:
+        view = rig.view()
+        if sum(view.get("seq", [0])) >= before and view["ready"] and behind:
+            break
+        if 0 < sum(view.get("seq", [0])) < before:
+            behind += 1
+            assert not view["ready"], "the engine said it was ready while still catching up"
+    assert behind, "never saw the engine catching up, so this proved nothing"
     result = rig.stop()
     assert result["missing"] == 0
     return result
@@ -211,6 +299,10 @@ TESTS = {
     "lie": (lie, dict(count=150_000, rate=20_000)),
     "both": (both, dict(count=60_000, rate=30_000)),
     "freeze": (freeze, dict(count=100_000, rate=30_000)),
+    "hang": (hang, dict(count=20_000, rate=30_000)),
+    "orphan": (orphan, dict(count=20_000, rate=30_000)),
+    "header": (header, dict(count=250_000, rate=20_000)),
+    "last": (last, dict(count=20_000, rate=30_000)),
     "flood": (flood, dict(count=300_000, rate=5_000_000)),
 }
 

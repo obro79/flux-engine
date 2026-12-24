@@ -30,6 +30,9 @@ struct Side {
 // lost update, so it is not used to price anything.
 inline constexpr std::array<size_t, kVenues> kProven{25, 10, 25, 25};
 inline constexpr i64 kStale = 1'000'000'000;
+// One market can hang while the rest tick. Over 14 recorded minutes no healthy
+// one was silent for more than 15 s, which is Bitfinex's own heartbeat.
+inline constexpr i64 kSilent = 30'000'000'000;
 
 class State {
  public:
@@ -52,6 +55,7 @@ class State {
     if (r.kind == End) x.ended = true;
     if ((r.kind != Frame && r.kind != Snapshot) || r.stream >= kStreams) return -1;
     Book& b = x.book[r.stream];
+    b.heard = r.t;
     Result result = flux::apply(b, r, payload);
     if (result == Result::Ignored) return -1;
     if (result == Result::Bad) {
@@ -67,9 +71,11 @@ class State {
   // the exchange's own clock, so a slow copy can never pull prices backwards.
   int pick(int stream) const {
     const Book &a = side[0].book[size_t(stream)], &b = side[1].book[size_t(stream)];
-    bool ga = a.valid && side[1].last - side[0].last <= kStale;
-    bool gb = b.valid && side[0].last - side[1].last <= kStale;
-    if (ga && gb) return b.stamp > a.stamp;
+    const i64 now = std::max(side[0].last, side[1].last);
+    bool ga = a.valid && now - side[0].last <= kStale && now - a.heard <= kSilent;
+    bool gb = b.valid && now - side[1].last <= kStale && now - b.heard <= kSilent;
+    // Bitfinex sends no time, so its stamps tie. Leave a copy that went quiet.
+    if (ga && gb) return a.stamp != b.stamp ? b.stamp > a.stamp : b.heard - a.heard > kStale;
     return ga ? 0 : gb ? 1 : 2;
   }
 
@@ -135,7 +141,7 @@ class State {
 // A checkpoint is a saved State plus both read positions, so a restart reads
 // only what came after. Written beside the old one, then renamed over it.
 namespace checkpoint {
-inline constexpr u64 kMagic = 0x32304b4358554c46;  // FLUXCK02
+inline constexpr u64 kMagic = 0x33304b4358554c46;  // FLUXCK03
 struct Where {
   u64 index = 1, offset = 0;
 };
@@ -148,7 +154,7 @@ inline void save(const std::string& path, const State& s, const std::array<Where
     put(where[i]);
     put(x.seq), put(x.bad), put(x.updates), put(x.last), put(u64(x.ended));
     for (const Book& b : x.book) {
-      put(u64(b.valid)), put(b.next), put(b.stamp), put(b.channel), put(b.src), put(b.pdec), put(b.qdec);
+      put(u64(b.valid)), put(b.next), put(b.stamp), put(b.heard), put(b.channel), put(b.src), put(b.pdec), put(b.qdec);
       for (auto& v : b.side) {
         put(u64(v.size()));
         auto p = reinterpret_cast<const char*>(v.data());
@@ -190,7 +196,7 @@ inline bool load(const std::string& path, State& s, std::array<Where, 2>& where)
     get(x.seq), get(x.bad), get(x.updates), get(x.last), get(n), x.ended = n;
     for (Book& b : x.book) {
       get(n), b.valid = n;
-      get(b.next), get(b.stamp), get(b.channel), get(b.src), get(b.pdec), get(b.qdec);
+      get(b.next), get(b.stamp), get(b.heard), get(b.channel), get(b.src), get(b.pdec), get(b.qdec);
       for (auto& v : b.side) {
         get(n);
         v.resize(n);

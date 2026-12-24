@@ -40,6 +40,7 @@ int main(int argc, char** argv) try {
   std::future<void> saving;
   bool all = true;
   u32 dirty = 0;
+  std::array<u8, kStreams> shown{};  // Which copy each market on the board is priced from.
   int idle = 0;
 
   while (!stopping) {
@@ -64,6 +65,11 @@ int main(int argc, char** argv) try {
         }
         board->busy.store(0, std::memory_order_release);
         if (asset == kAssets) dirty = (1u << kAssets) - 1;
+        // Silence sends no message to react to. Every tick, ask whether time alone
+        // has made a price on the board unusable.
+        if (r.kind == Tick)
+          for (int i = 0; i < kStreams; i++)
+            if (state->pick(i) != shown[size_t(i)]) dirty |= 1u << i % kAssets;
         if (asset < 0 || asset == kAssets) continue;
         status.merged += dirty >> asset & 1;
         dirty |= 1u << asset;
@@ -88,6 +94,7 @@ int main(int argc, char** argv) try {
       if (!(dirty >> asset & 1)) continue;
       Quote q = state->quote(asset);
       board->quote[asset].write(q);
+      for (int v = 0; v < kVenues; v++) shown[size_t(v * kAssets + asset)] = q.from[v];
       if (audit_every && ++status.published % audit_every == 0) audited.push_back(q);
     }
     dirty = 0;

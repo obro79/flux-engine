@@ -1,7 +1,8 @@
 // A fake exchange that misbehaves on request. It speaks Kraken's format on all
 // 48 markets, checksums included, from a seed, so a run can be repeated.
 //
-// Commands on standard input: "cut A", "drop A 5", "damage B", "rate 50000".
+// Commands on standard input: "cut A", "drop A 5", "damage B" or
+// "damage B 6" (which byte), "last 30" (lose the final messages everywhere).
 #include <deque>
 #include <random>
 #include <sstream>
@@ -22,7 +23,7 @@ struct Client {
   std::vector<char> out;
   size_t sent = 0;
   int drop = 0;
-  bool damage = false;
+  i64 damage = -1;  // Which byte of the next message to break.
 };
 
 struct Random {  // Small, fast and the same everywhere.
@@ -137,6 +138,7 @@ class Exchange {
 
 void send_to(Client& c, Kind kind, int stream, u64 src, i64 sent, const std::string& text) {
   Wire w{u32(text.size()), u16(stream), kind, Kraken, sent, src, crc32(text.data(), text.size()), 0};
+  w.head = head_crc(w);
   auto p = reinterpret_cast<const char*>(&w);
   c.out.insert(c.out.end(), p, p + sizeof w);
   c.out.insert(c.out.end(), text.begin(), text.end());
@@ -162,6 +164,7 @@ int main(int argc, char** argv) try {
       send_to(c, Snapshot, i, exchange.src(i), 0, exchange.snapshot(i));
   };
   u64 made = 0, dropped = 0, kicked = 0;
+  u64 lose = 0;
   bool running = false, ended = false;
   double due = 0;  // When the next message should leave, whether or not we manage it.
   i64 beat = 0;
@@ -173,9 +176,9 @@ int main(int argc, char** argv) try {
       fcntl(fd, F_SETFL, 0);
       if (recv(fd, &name, 1, MSG_WAITALL) == 1) {
         tune(fd);
-        clients.push_back({fd, name, {}, 0, 0, false});
+        clients.push_back({fd, name, {}, 0, 0, -1});
         all(clients.back(), -1);
-        if (ended) send_to(clients.back(), End, kAll, 0, 0, "");
+        if (ended) send_to(clients.back(), End, kAll, made, 0, "");
       } else {
         close(fd);
       }
@@ -187,29 +190,33 @@ int main(int argc, char** argv) try {
       std::istringstream line(typed.substr(0, end));
       std::string verb, who;
       line >> verb >> who;
+      if (verb == "last") lose = std::stoull(who);
       if (verb == "rate") rate = std::stod(who), due = double(now);
       for (auto& c : clients) {
         if (who != std::string(1, c.name)) continue;
         if (verb == "cut") shutdown(c.fd, SHUT_RDWR);
         if (verb == "drop") line >> c.drop;
-        if (verb == "damage") c.damage = true;
+        if (verb == "damage") c.damage = 1 << 20, line >> c.damage;
       }
     }
     for (int n = 0; n < 256 && running && !ended && due <= double(now); n++) {
       int i;
       const std::string& text = exchange.update(i);
       for (auto& c : clients) {
-        if (c.drop > 0) {
-          c.drop--;
+        if (c.drop > 0 || (count && made + lose >= count)) {
+          c.drop -= c.drop > 0;
           dropped++;
           continue;
         }
         send_to(c, Frame, i, exchange.src(i), i64(due), text);
-        if (c.damage) c.damage = false, c.out.back() ^= 1;
+        if (c.damage >= 0) {
+          size_t size = sizeof(Wire) + text.size(), byte = std::min(size_t(std::exchange(c.damage, -1)), size - 1);
+          c.out[c.out.size() - size + byte] ^= 1;
+        }
       }
       due += 1e9 / rate;
       if (++made == count) {
-        for (auto& c : clients) send_to(c, End, kAll, 0, 0, "");
+        for (auto& c : clients) send_to(c, End, kAll, made, 0, "");  // Says how many there were.
         ended = true;
         if (!args.str("truth").empty()) {
           FILE* f = fopen(args.str("truth").c_str(), "w");

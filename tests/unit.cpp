@@ -129,6 +129,26 @@ int damage_is_kept() {
   return 0;
 }
 
+// Every record left is perfect, but one is gone. Only the numbers can show it.
+int holes_are_noticed() {
+  Dir d;
+  {
+    LogWriter w(d.path, 'A', 4096);
+    for (int i = 0; i < 5; i++) w.add(rec("payload"), "payload");
+  }
+  auto path = log_path(d.path, 'A', 1);
+  auto s = slurp(path);
+  s.erase(2 * record_size(7), record_size(7));
+  write_file(path, s);
+  try {
+    read_all(d.path);
+  } catch (const std::runtime_error&) {
+    return 0;
+  }
+  fprintf(stderr, "a missing record went unnoticed\n");
+  return 1;
+}
+
 // A crash at every point around a change of file, including just after it.
 int restart_every_record() {
   Dir d;
@@ -232,6 +252,105 @@ int damaged_messages() {
     }
   }
   CHECK(applied > 100000);
+  return 0;
+}
+
+Result feed(Book& b, u8 v, const std::string& text) { return apply(b, rec(text, u16(v * kAssets), v), text.data()); }
+std::string coinbase(int n, const char* type = "update") {
+  return R"({"channel":"l2_data","timestamp":"2026-12-23T21:46:03.1Z","sequence_num":)" + std::to_string(n) + R"(,"events":[{"type":")" + type +
+         R"(","product_id":"BTC-USD","updates":[{"side":"bid","event_time":"","price_level":"1","new_quantity":"1"},{"side":"offer","event_time":"","price_level":"2","new_quantity":"1"}]}]})";
+}
+std::string bitstamp(int micros, const char* bid) {
+  return R"({"data":{"timestamp":"1","microtimestamp":")" + std::to_string(micros) + R"(","bids":[[")" + bid + R"(","1"]],"asks":[["9","1"]]},"channel":"order_book_btcusd","event":"data"})";
+}
+
+// The fake exchange only speaks Kraken, so the other three rules for noticing a
+// lost, repeated or late message are checked here.
+int lost_messages_are_noticed() {
+  Book b;
+  CHECK(feed(b, Coinbase, coinbase(0, "snapshot")) == Result::Updated && feed(b, Coinbase, coinbase(1)) == Result::Updated);
+  CHECK(feed(b, Coinbase, coinbase(3)) == Result::Bad && !b.valid);
+  b = {};
+  feed(b, Coinbase, coinbase(0, "snapshot"));
+  CHECK(feed(b, Coinbase, coinbase(0)) == Result::Bad && !b.valid);  // The same number twice.
+
+  const char *hello = R"({"event":"subscribed","channel":"book","chanId":7,"symbol":"tBTCUSD"})", *snap = "[7,[[1,1,1],[2,1,-1]],1]";
+  for (auto text : {"[7,[1,2,1],3]", "[7,[1,2,1],1]", "[7,\"hb\",3]"}) {
+    b = {};
+    feed(b, Bitfinex, hello);
+    CHECK(feed(b, Bitfinex, snap) == Result::Updated && feed(b, Bitfinex, text) == Result::Bad && !b.valid);
+  }
+  b = {};
+  CHECK(feed(b, Bitstamp, bitstamp(5, "3")) == Result::Updated && feed(b, Bitstamp, bitstamp(4, "2")) == Result::Ignored);
+  CHECK(b.best(0).price == 3 * kOne);
+  CHECK(feed(b, Bitstamp, bitstamp(6, "9")) == Result::Bad && !b.valid);  // Bid meets ask.
+
+  b = {};  // Kraken: right numbers, wrong checksum.
+  std::string kraken = R"({"channel":"book","type":"snapshot","data":[{"symbol":"BTC/USD","bids":[{"price":1.0,"qty":1.00000000}],"asks":[{"price":2.0,"qty":1.00000000}],"checksum":)";
+  std::string end = R"(,"timestamp":"2026-12-23T21:46:04.2Z"}]})", sum = std::to_string(crc32("2010000000010100000000", 22));
+  CHECK(feed(b, Kraken, kraken + sum + end) == Result::Updated && b.valid);
+  CHECK(feed(b, Kraken, kraken + "1" + end) == Result::Bad && !b.valid);
+  return 0;
+}
+
+// Which copy each venue is priced from, one rule at a time.
+int the_right_copy_is_used() {
+  auto s = std::make_unique<State>();
+  constexpr i64 second = 1'000'000'000;
+  auto book = [&](size_t copy, u8 v, i64 stamp) {
+    Book& b = s->side[copy].book[size_t(v * kAssets)];
+    b.valid = true, b.stamp = stamp, b.heard = 0;
+    b.side[0] = {{1, 1}}, b.side[1] = {{2, 1}};
+  };
+  for (u8 v = 0; v < kVenues; v++) book(0, v, 5), book(1, v, v == Bitfinex ? 5 : 6);
+  CHECK(s->pick(0) == 1 && s->pick(12) == 1);  // The newer copy.
+  s->side[1].book[0].valid = false;
+  CHECK(s->pick(0) == 0);  // Newer once, but broken now, with its old levels still there.
+  s->side[0].last = 3 * second;
+  CHECK(s->pick(12) == 0 && s->pick(0) == 0);  // Copy B stopped three seconds ago.
+  s->side[0].book[0].valid = false;
+  CHECK(s->pick(0) == 2 && s->quote(0).from[0] == 2 && s->quote(0).venues == 3);
+  // Bitfinex sends no time. A copy that went quiet must lose to one that did not.
+  s->side[1].last = 3 * second, s->side[1].book[36].heard = 3 * second;
+  CHECK(s->pick(36) == 1);
+  // One venue frozen on both copies while the others tick.
+  s->side[0].last = s->side[1].last = 40 * second;
+  for (size_t i = 0; i < 48; i += 12) s->side[0].book[i].heard = i == 24 ? 0 : 40 * second;
+  s->side[1].book[24].heard = second;
+  CHECK(s->pick(24) == 2 && s->pick(12) != 2);
+  // Kraken's checksum covers ten levels, so an order may not reach the eleventh.
+  Book& k = s->side[0].book[12];
+  k.stamp = 9;
+  k.side[1].clear();
+  for (i64 p = 25; p > 0; p--) k.side[1].push_back({p + 1, 1});
+  std::array<const Book*, kVenues> only{nullptr, &k};
+  i64 cost, filled;
+  State::route(only, 1, 100, cost, filled);
+  CHECK(filled == 10);
+  return 0;
+}
+
+// A writer going flat out must never let a reader see half of one answer.
+int no_half_written_answers() {
+  struct Wide {
+    std::array<u64, 64> w;
+  };
+  auto slot = std::make_unique<Slot<Wide>>();
+  std::atomic<bool> stop = false;
+  auto writer = std::async(std::launch::async, [&] {
+    Wide v;
+    for (u64 n = 1; !stop; n++) v.w.fill(n), slot->write(v);
+  });
+  u64 mixed = 0, seen = 0;
+  for (int i = 0; i < 2'000'000; i++) {
+    Wide v;
+    if (!slot->read(v)) continue;
+    seen++;
+    for (u64 w : v.w) mixed += w != v.w[0];
+  }
+  stop = true;
+  writer.get();
+  CHECK(seen > 1000 && mixed == 0);
   return 0;
 }
 
@@ -429,11 +548,19 @@ int saved_state() {
   s->side[1].book[5].valid = true;
   s->side[1].book[5].side[0] = {{1, 2}, {3, 4}};
   s->side[1].book[5].side[1] = {{9, 9}};
+  Book& all_set = s->side[0].book[40];  // Broken, but still holding levels: it must not come back usable.
+  all_set.next = 2, all_set.stamp = 3, all_set.heard = 4, all_set.channel = 5, all_set.src = 6, all_set.pdec = 7, all_set.qdec = 8;
+  all_set.side[0] = {{1, 2}}, all_set.side[1] = {{3, 4}};
+  s->side[0].bad = 9, s->side[0].updates = 10, s->side[0].last = 11, s->side[0].ended = true;
   std::array<checkpoint::Where, 2> w{{{1, 2}, {3, 4}}}, v{};
   auto path = d.path + "/c";
   checkpoint::save(path, *s, w);
   CHECK(checkpoint::load(path, *t, v) && t->side[1].seq == 77 && v[1].offset == 4);
   CHECK(t->side[1].book[5].side[0] == s->side[1].book[5].side[0] && t->quote(5) == s->quote(5));
+  const Book& back = t->side[0].book[40];
+  CHECK(!back.valid && back.next == 2 && back.stamp == 3 && back.heard == 4 && back.channel == 5 && back.src == 6 && back.pdec == 7 && back.qdec == 8);
+  const Side& other = t->side[0];
+  CHECK(other.bad == 9 && other.updates == 10 && other.last == 11 && other.ended && v[0].index == 1 && v[0].offset == 2 && v[1].index == 3);
   auto all = slurp(path);
   for (size_t at = 0; at < all.size(); at += 13) {  // Any damage means start from the log instead.
     auto broken = all;
@@ -457,11 +584,13 @@ int delays() {
 int main() {
   int bad = 0;
   for (auto [name, test] : std::initializer_list<std::pair<const char*, int (*)()>>{
-           {"published checksum", published_checksum}, {"killed mid write", killed_mid_write}, {"damage is kept", damage_is_kept},
+           {"published checksum", published_checksum}, {"killed mid write", killed_mid_write}, {"damage is kept", damage_is_kept}, {"holes are noticed", holes_are_noticed},
            {"restart every record", restart_every_record},
            {"one writer only", one_writer_only}, {"files roll over", files_roll_over},
            {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
+           {"lost messages are noticed", lost_messages_are_noticed}, {"the right copy is used", the_right_copy_is_used},
+           {"no half written answers", no_half_written_answers},
            {"saved state", saved_state}, {"delays", delays}}) {
     int r = test();
     printf("%s %s\n", r ? "FAIL" : "ok  ", name);
