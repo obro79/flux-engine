@@ -16,10 +16,13 @@ The two machines are really this one computer.
 """
 
 import argparse
+import concurrent.futures
 import json
 import random
 import resource
 import shutil
+import signal
+import socket
 import statistics
 import subprocess
 import sys
@@ -53,6 +56,7 @@ def manners(rig):
     assert rig.follower.asked_of(rig.repair[i]), "the leader does not answer about prices"
     i = 1 - i
     s = venue.call(rig.ports[i])
+    s.settimeout(2)  # It closes silent connections after five.
     s.sendall(venue.command(venue.LOGIN, 0, 77))
     assert venue.hear(s).why == venue.NOT_LOGGED_IN and venue.gone(s)
     before = rig.follower.asked_of(rig.repair[i])
@@ -72,6 +76,122 @@ def kill(rig, rnd, times=100):
         rig.start(old, *(rig.lose(old, rnd) if n % 5 == 0 else []))
         rig.whole()
     return {"kills": times, "machines_lost": times // 5, "first_answer_ms": pair.summary(gaps), **rig.finish()}
+
+
+def login(rig, who, program, has=0, session=0, patience=0.05):
+    """A connection to the machine that leads. Like TraderNode, it hangs up after 50 ms and tries the other."""
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        for port in rig.ports:
+            try:
+                s = socket.create_connection(("127.0.0.1", port), patience)
+                s.settimeout(patience)
+                s.sendall(venue.command(venue.LOGIN, has, who, target=session, program=program))
+                if venue.hear(s).what == venue.WELCOME:
+                    return s
+            except (OSError, AssertionError):
+                pass
+            time.sleep(0.01)
+    raise AssertionError(f"trader {who} was not let in")
+
+
+def crowd(rig, rnd, traders=200):
+    """The leader dies, and 200 traders want to be let in by the other one. None of them waits for long."""
+    rig.trade(rnd)
+    everybody = range(20, 20 + traders)
+
+    def come(who):
+        login(rig, who, 1000 + who).close()
+        return time.monotonic()
+
+    with concurrent.futures.ThreadPoolExecutor(traders) as threads:
+        list(threads.map(come, everybody))
+        rig.rest(0.3)
+        rig.signal(rig.leader(), KILL)
+        killed = time.monotonic()
+        waited = sorted((t - killed) * 1000 for t in threads.map(come, everybody))
+    assert waited[-1] < 3000, f"the first trader was let in after {waited[0]:.0f} ms, the last after {waited[-1]:.0f}"
+    return {"traders": traders, "first_in_ms": round(waited[0]), "last_in_ms": round(waited[-1]), **rig.finish()}
+
+
+def full(rig, rnd):
+    """The log is full, so no orders are taken. Reports of old ones are still handed over, by a new leader too."""
+    rig.trade(rnd, 1)
+    rig.wait("the log to be full", lambda: "does not fit in memory" in rig.log())
+    for p in rig.loads:
+        p.kill()
+    for t in rig.crowd:
+        t.count = 0
+        t.join(10)
+
+    def missed_ten(t):
+        s = login(rig, t.who, t.program, len(t.told) - 10, t.told[-11].session)
+        assert [venue.hear(s) for _ in range(10)] == t.told[-10:], "it was sent other reports than before"
+
+    for _ in range(2):
+        old = rig.leader()
+        for t in rig.crowd:
+            missed_ten(t)
+        rig.signal(old, KILL)
+        rig.wait("a takeover", lambda old=old: rig.leader() == 1 - old)
+        for t in rig.crowd:
+            missed_ten(t)
+        rig.start(old)
+        rig.whole()
+    return {"takeovers_when_full": 2}
+
+
+def synced(rig, rnd):
+    """What was synced is never thrown away as if it had not been. The pair used --store memory before, and
+    then somebody starts a second program with that by mistake. After that both computers restart."""
+    rig.trade(rnd)
+    rig.rest(0.5)
+    for i in range(3):
+        rig.signal(i, signal.SIGTERM)
+    for i in range(3):
+        assert rig.up[i].wait(20) == 0, rig.log()
+    rig.store = "disk"
+    for i in range(3):
+        rig.start(i)
+    first_answer(rig, time.monotonic())
+    rig.whole()
+    rig.store = "memory"
+    for i in range(2):
+        second = subprocess.run(rig.command(i), capture_output=True, text=True, timeout=10)
+        assert second.returncode == 1 and "another program runs" in second.stderr, second.stderr
+    rig.store = "disk"
+    rig.rest(0.3)
+    for i in range(3):
+        rig.signal(i, KILL)
+    for i in range(3):
+        rig.computer_restarted(i)
+        rig.start(i)
+    first_answer(rig, time.monotonic())
+    return rig.finish()
+
+
+def swapped(rig, rnd):
+    """Somebody mixes up the two folders. The machines refuse, and do not go on with the older log."""
+    rig.trade(rnd)
+    rig.rest(0.3)
+    rig.signal(1 - rig.leader(), KILL)
+    rig.rest(1)  # What is told now is in one folder only.
+    for i in (rig.leader(), 2):
+        rig.signal(i, KILL)
+
+    def swap():
+        a, b, c = (rig.dir / name for name in ("0", "1", "between"))
+        a.rename(c), b.rename(a), c.rename(b)
+
+    swap()
+    for i in range(2):
+        rig.start(i)
+        assert rig.up[i].wait(10) == 1 and f"journal of node {1 - i}" in rig.log(), rig.log()
+    swap()
+    for i in range(3):
+        rig.start(i)
+    first_answer(rig, time.monotonic())
+    return rig.finish()
 
 
 def freeze(rig, rnd, times=10):
@@ -198,8 +318,11 @@ def chaos(rig, rnd, seconds=30):
     return {"faults": faults, **rig.finish()}
 
 
-TESTS = {test.__name__: test for test in (kill, freeze, cut, witness, together, chaos, power, no_power)}
-STORE = {"power": "disk", "no_power": "memory"}  # The others are run either way.
+ALL = (kill, crowd, freeze, cut, witness, together, chaos, power, no_power, synced, full, swapped)
+TESTS = {test.__name__: test for test in ALL}
+# The others are run either way. A kill of all three at once is the harder test without syncs.
+STORE = dict(power="disk", swapped="disk", together="memory", no_power="memory", synced="memory", full="memory")
+MORE = {"full": ["--max-mb", 2]}  # Options for both machines.
 
 
 def watched(build):
@@ -288,7 +411,8 @@ if __name__ == "__main__":
         if name == "power" and sys.platform != "darwin":
             print(json.dumps({"test": name, "skipped": "only macOS can tell what was synced"}), flush=True)
             continue
-        rig = Rig(watched(options.build) if name == "power" else options.build, STORE.get(name, options.store))
+        build = watched(options.build) if name == "power" else options.build
+        rig = Rig(build, STORE.get(name, options.store), more=MORE.get(name, ()))
         more = {"times": options.kills} if name == "kill" else {}
         try:
             result = TESTS[name](rig, random.Random(options.seed), **more)
