@@ -273,8 +273,11 @@ def outside(build):
         run.signal("engine", KILL)
         shows("engine", "Stopped")
         other = show.OTHER[run.leader()]
+        run.signal("traders", STOP)  # Then no log grows, and only the leader knows that it is alone.
+        time.sleep(0.3)
         run.signal(other, STOP)
         shows(other, "Catching up")
+        v.refused("leader")
         run.signal(other, KILL)
         shows(other, "Stopped")
         v.refused("leader")

@@ -307,14 +307,14 @@ class Show:
         }  # fmt: skip
 
     def machines(self):
-        run, leader = self.run, self.run.leader()
+        run, leader, whole = self.run, self.run.leader(), self.run.whole()
         found = []
         for name, log in run.released.items():
             if not run.alive(name):
                 state = "Stopped"
             elif name == leader:
                 state = "Leading" if run.prices.age_ms() < OLD_MS else "Not answering"
-            elif log.seq < self.behind.get(name, 0):
+            elif log.seq < self.behind.get(name, 0) or (leader and not whole):
                 state = "Catching up"
             else:
                 state = "Following" if leader else "Waiting"
