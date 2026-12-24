@@ -188,7 +188,7 @@ std::string words(std::string_view m) {
 }
 
 Scenario scenario(std::string name, u32 kinds, bool power, bool prompt, std::atomic<i64>& worst) {
-  Scenario s{std::move(name), kNodes, {}, {}};
+  Scenario s{std::move(name), kNodes, {}, {}, {}};
   s.plan.active = 3 * kSec;
   s.plan.calm = 3 * kSec;
   s.plan.longest = kSec;

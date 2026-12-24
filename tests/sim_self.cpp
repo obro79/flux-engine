@@ -106,7 +106,7 @@ int storage() {
 }
 
 int machines() {
-  World2 frozen({{Freeze, 0, 1, kS, 5 * kS, 0, 8}});
+  World2 frozen({{Freeze, 0, 1, kS, 5 * kS, 0, 16}});
   frozen.run(kSec);
   i64 gap = 0;
   for (size_t i = 1; i < frozen.a.wakes.size(); i++) gap = std::max(gap, frozen.a.wakes[i] - frozen.a.wakes[i - 1]);
@@ -121,7 +121,7 @@ int machines() {
   CHECK(fast > 1080 * kMs && fast < 1105 * kMs && right > 980 * kMs && right < 1001 * kMs);
   CHECK(std::abs(drift.a.wakes[0] - drift.b.wakes[0]) > kSec);  // Never the same time to begin with.
   for (size_t i = 1; i < drift.a.wakes.size(); i++) CHECK(drift.a.wakes[i] - drift.a.wakes[i - 1] >= kMs);  // Never early.
-  World2 dead({{Kill, 1, 0, kS, kNever, 0, 8}});
+  World2 dead({{Kill, 1, 0, kS, kNever, 0, 16}});
   dead.run(kSec);
   CHECK(dead.sim.node(1) == nullptr && dead.sim.lives(1) == 1 && dead.b.got.size() < 110);
   return 0;
@@ -129,7 +129,7 @@ int machines() {
 
 // Fails only when b was killed after some message from a was lost.
 Scenario needs_two() {
-  Scenario s{"needs two faults", 2, {}, {}};
+  Scenario s{"needs two faults", 2, {}, {}, {}};
   s.plan.active = kSec;
   s.body = [](Sim& sim) {
     auto w = std::make_shared<std::array<Seen, 2>>();

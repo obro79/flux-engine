@@ -149,6 +149,7 @@ class Sim : World {
     std::deque<u32> inbox;
     u32 armed = kNone;  // A fault waiting for its moment, `fuse` World calls from now.
     u64 fuse = 0;
+    bool at_flush = false;  // Count only calls to flush(): the moment just before one is where most storage bugs hide.
     // Its alarm: in its own time, and when that really is. Kept out of the event
     // queue because it is set far more often than it rings.
     i64 wake = kNever, wake_true = kNever;
@@ -264,14 +265,14 @@ class Sim : World {
     digest_ = mix(digest_, crc32(record.data(), record.size()));
   }
   void flush() override {
-    call();
+    call(true);
     cur_ += 50 * kUs;
     m_[self_].flushed = m_[self_].disk.size();
   }
   // Every call to the World is a chance to die or freeze just before it.
-  void call() {
+  void call(bool flushing = false) {
     Machine& m = m_[self_];
-    if (m.armed == kNone || m.fuse-- > 0) return;
+    if (m.armed == kNone || (m.at_flush && !flushing) || m.fuse-- > 0) return;
     const Fault& f = faults_[m.armed];
     if (f.what != Freeze) throw Dead{};
     hit_[m.armed] = true;
@@ -348,9 +349,10 @@ class Sim : World {
     } else if (e.what == Begin) {
       if (!m.node || m.armed != kNone) return;
       m.armed = e.index;
-      m.fuse = f.luck % 8;
+      m.at_flush = f.luck / 16 % 4 == 0;
+      m.fuse = m.at_flush ? 0 : f.luck % 8;
       if (f.until != kNever) push(f.until, End, e.who, e.index);
-      if (!m.fuse && from == t_) strike(e.who);
+      if (!m.fuse && !m.at_flush && from == t_) strike(e.who);
     } else if (m.armed == e.index) {
       if (from > t_) return push(from, End, e.who, e.index);
       if (f.what == Freeze) return void(m.armed = kNone);

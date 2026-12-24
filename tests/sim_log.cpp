@@ -136,7 +136,7 @@ void inspect(Sim& sim) {
 }
 
 Scenario scenario(Bug bug) {
-  Scenario s{bug ? "bug " + std::to_string(bug) + ", " + kBugName[bug] : kBugName[bug], 3, {}, {}};
+  Scenario s{bug ? "bug " + std::to_string(bug) + ", " + kBugName[bug] : kBugName[bug], 3, {}, {}, {}};
   s.plan.active = 4 * kSec;
   s.plan.calm = 2 * kSec;
   s.plan.longest = kSec;

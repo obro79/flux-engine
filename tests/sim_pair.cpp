@@ -90,7 +90,11 @@ struct Watch {
       auto* p = sim.node<Pair>(i);
       if (!p) continue;
       if (life[i] != sim.lives(i)) life[i] = sim.lives(i), seen[i] = 0;
-      if (p->role() == Pair::Leader) sim.check(leader.try_emplace(p->term(), i).first->second == i, "two leaders in one term");
+      if (p->role() == Pair::Leader) {
+        auto [won, fresh] = leader.try_emplace(p->term(), i);
+        sim.check(won->second == i, "two leaders in one term");
+        if (fresh && std::next(won) == leader.end()) sim.check(p->last() >= final.size(), "a new leader lacks released records");
+      }
       if (p->released() > p->last()) return sim.check(false, "released more than it has");
       for (; seen[i] < p->released(); seen[i]++) {
         const auto& e = p->entry(seen[i] + 1);
@@ -133,7 +137,7 @@ std::string words(std::string_view t) {
 }
 
 Scenario scenario(int stays_dead) {
-  Scenario s{stays_dead ? "pair, one machine may never return" : "pair", 5, {}, {}};
+  Scenario s{stays_dead ? "pair, one machine may never return" : "pair", 5, {}, {}, {}};
   s.plan.active = 4 * kSec;
   s.plan.calm = 4 * kSec;
   s.plan.longest = 2 * kSec;
@@ -151,10 +155,28 @@ Scenario scenario(int stays_dead) {
   };
   return s;
 }
+
+// A chain too rare to meet by chance. The witness is killed while storing "only
+// copy 0 may lead", comes back, confirms that note, then loses its machine. If
+// it never flushed what it found on restart, the note is gone, and copy 1 can
+// lead without records that copy 0 released alone.
+Scenario witness_forgets() {
+  Scenario s = scenario(0);
+  s.name = "pair, witness restarted then lost";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, u64 n) { return i64(mix(seed, k) % n) * kUs; };
+    i64 t = 500 * kMs + r(1, 1'000'000), k = t + 100 * kMs + r(2, 150'000), p = t + 950 * kMs + r(3, 250'000);
+    return std::vector<Fault>{{Kill, 1, 0, t, t + kSec, 0, mix(seed, 4)},
+                              {Kill, 2, 0, k, k + 150 * kMs, 0, mix(seed, 5)},
+                              {Kill, 0, 1, t + 950 * kMs, t + 3 * kSec, 0, 16},
+                              {Power, 2, 0, p, p + kMs, 0, mix(seed, 6) / 128 * 128 + 16}};
+  };
+  return s;
+}
 }  // namespace
 
 int main(int n, char** a) {
   name_seed_on_crash();
   Options o(n, a);
-  return explore(scenario(0), o) + explore(scenario(200), o);
+  return explore(scenario(0), o) + explore(scenario(200), o) + explore(witness_forgets(), o);
 }

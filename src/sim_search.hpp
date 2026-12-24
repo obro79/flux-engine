@@ -20,6 +20,7 @@ struct Scenario {
   NodeId nodes;
   Plan plan;
   std::function<void(Sim&)> body;
+  std::function<std::vector<Fault>(u64)> aim = {};  // Faults chosen by hand for a suspected weak spot, instead of the plan's.
 };
 struct Outcome {
   std::string failure;
@@ -48,7 +49,7 @@ inline Outcome run_once(const Scenario& s, u64 seed, const std::vector<Fault>& f
   s.body(sim);
   return {sim.failure(), sim.time(), sim.digest(), sim.counts()};
 }
-inline std::vector<Fault> faults_of(const Scenario& s, u64 seed) { return make_faults(seed, s.plan, s.nodes); }
+inline std::vector<Fault> faults_of(const Scenario& s, u64 seed) { return s.aim ? s.aim(seed) : make_faults(seed, s.plan, s.nodes); }
 
 struct Shrunk {
   std::vector<Fault> faults;
