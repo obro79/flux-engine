@@ -14,7 +14,7 @@ namespace flux {
 using Fees = std::array<u32, kVenues>;
 inline constexpr i64 kMillion = 1'000'000;
 
-// Reads "6000,2600,3000,2000". A slip here would make every cost wrong, so nothing else will do.
+// Reads "6000,2600,3000,2000". A slip here would make every cost wrong, so anything that does not fit is an error.
 inline Fees read_fees(const std::string& text) {
   Fees f{};
   int end = 0;
@@ -175,8 +175,9 @@ class State {
   // Why no other way is cheaper: the fee is a share of the money, so a coin offered at
   // p on venue v costs p * (1 + fee[v]), whatever else is bought. Take any plan that
   // leaves out one coin and buys a dearer one. Swapping the two makes it cheaper, so
-  // the cheapest plan is simply the cheapest coins. The fee does not change which of
-  // one venue's prices is best, so a venue can fill it: its best prices first.
+  // the cheapest plan is simply the cheapest coins, or all of them if there are too
+  // few. The fee does not change which of one venue's prices is best, so a venue can
+  // fill it: its best prices first.
   // Selling is the same with 1 - fee, and the most money.
   //
   // A fixed fee for each order breaks this. A coin then has no cost of its own: the

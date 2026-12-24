@@ -388,6 +388,8 @@ int the_right_copy_is_used() {
   i64 cost, filled;
   State::route(only, 1, 100, cost, filled);
   CHECK(filled == 10);
+  for (size_t v : {0, 2, 3}) s->side[0].book[v * 12].valid = s->side[1].book[v * 12].valid = false;
+  CHECK(s->quote(0).buy_filled == 10);
   return 0;
 }
 
@@ -403,13 +405,13 @@ int fees_decide() {
   CHECK(q.buy_cost == 1000 * kOne && q.sell_cost == 991 * kOne && q.fee == Fees{});
   q = s->quote(0, {6000, 2600, 0, 0});
   CHECK(q.buy_cost == 100'360'260'000 && q.sell_cost == 98'742'600'000);  // 1001 * 1.0026 and 990 * 0.9974: both at the second one.
-  CHECK(q.ask == 1000 * kOne && q.ask_venue == 0 && q.bid == 991 * kOne && q.bid_venue == 0);  // The best prices have no fees in them.
+  CHECK(q.ask == 1000 * kOne && q.ask_venue == 0 && q.bid == 991 * kOne && q.bid_venue == 0 && q.fee[1] == 2600);  // The best prices have no fees in them.
   // A price that no market has, and the fee takes its cost past 63 bits.
   s->side[0].book[0].side[1] = s->side[0].book[kAssets].side[1] = {{90'000'000'000 * kOne, kOne}};
   CHECK(s->quote(0, {600'000, 600'000, 0, 0}).buy_cost == LLONG_MAX);
 
   CHECK((read_fees("6000,2600,0,999999") == Fees{6000, 2600, 0, 999'999}));
-  for (auto wrong : {"", "1", "1,2,3", "1,2,3,", "1,2,3,4,", "1,2,3,4,5", "1,2,3,4x", "1,2,3,0.26", "-1,2,3,4", "1,2,3,1000000", "1,2,3,4294967296", "a,b,c,d"}) {
+  for (auto wrong : {"", "1", "1,2,3", "1,2,3,", "1,2,3,4,", "1,2,3,4,5", "1,2,3,4x", "1,2,3,0.26", "-1,2,3,4", "1,2,3,-1", "1,2,3,1000000", "1,2,3,4294967296", "a,b,c,d"}) {
     bool refused = false;
     try {
       read_fees(wrong);
@@ -448,7 +450,7 @@ int no_way_is_cheaper() {
   int moved = 0, equal = 0, part = 0;
   for (int round = 0; round < 40'000; round++) {
     // Close prices and few different fees, so that fees change the order and two venues often cost the same.
-    const i64 step = round % 3 ? kOne : 1 + below(kOne), base = round % 5 ? 1000 * kOne : 1 + below(1000);
+    const i64 step = round % 3 ? kOne : round % 2 ? 1 : 1 + below(kOne), base = round % 5 ? 100'000 * kOne : 1 + below(1000);
     const i64 tick = round % 5 ? kOne : 1;
     Fees fee{};
     for (u32& f : fee) f = round % 7 ? u32(below(5) * 1000) : u32(below(kMillion));
