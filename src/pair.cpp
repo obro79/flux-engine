@@ -285,9 +285,10 @@ class Outside : public World {
 void mend_released_log(const std::string& dir) {
   LogReader reader(dir, 'R');
   std::string why;
+  u64 end = 0;
   try {
     Rec r;
-    for (const char* payload; reader.next(r, payload);) {}
+    for (const char* payload; reader.next(r, payload);) end = reader.place().offset + record_size(r.len);
   } catch (const std::exception& e) {
     why = e.what();
   }
@@ -295,7 +296,7 @@ void mend_released_log(const std::string& dir) {
   std::vector<std::filesystem::path> later;
   for (auto& e : std::filesystem::directory_iterator(dir)) {
     auto f = e.path().filename().string();
-    if (f.starts_with("R-") && f.ends_with(".log") && std::stoull(f.substr(2)) > reader.index()) later.push_back(e.path());
+    if (f.starts_with("R-") && f.ends_with(".log") && std::stoull(f.substr(2)) > reader.place().file) later.push_back(e.path());
   }
   for (auto& path : later) {
     u64 word = 0;
@@ -304,8 +305,8 @@ void mend_released_log(const std::string& dir) {
   }
   if (why.empty()) return;
   fprintf(stderr, "pair: the released log R has %s. Writing the rest again from the journal\n", why.c_str());
-  int fd = ::open(log_path(dir, 'R', reader.index()).c_str(), O_RDWR | O_CLOEXEC);
-  if (u64 end = 0; fd >= 0 && pwrite(fd, &end, sizeof end, off_t(reader.offset())) != sizeof end) fail("mend log");
+  int fd = ::open(log_path(dir, 'R', reader.place().file).c_str(), O_RDWR | O_CLOEXEC);
+  if (u64 zero = 0; fd >= 0 && pwrite(fd, &zero, sizeof zero, off_t(end)) != sizeof zero) fail("mend log");
   if (fd >= 0) close(fd);
   for (auto& path : later) std::filesystem::remove(path);
 }
