@@ -587,29 +587,40 @@ int answers_from_lost_records(bool power_cut) {
 int answers_name_their_fees() {
   Dir d;
   LogWriter a(d.path, 'A', 65536), b(d.path, 'B', 65536);
-  int n = 0, code = 0;
-  auto run = [&](const std::string& fees, const char* cost) {
-    pid_t e = start({"engine", "--dir", d.path, "--audit-every", "1", "--fees-ppm", fees});
+  int code = 0;
+  auto run = [&](const std::string& fees, const char* cost, const char* every) {
+    pid_t e = start({"engine", "--dir", d.path, "--audit-every", every, "--fees-ppm", fees});
     bool shown = until([&] {
-      n++, live(a, 100, n), live(b, 100, n);  // Bitstamp only, which is third.
       auto v = view(d);
       return has(v, cost) && has(v, "\"fees_ppm\":[" + fees + "]");
     });
     end(e, SIGTERM);
     return shown;
   };
-  const std::string verify = "tool verify --dir " + d.path, first = "0,0,3000,0", second = "0,0,1000,0";
-  CHECK(run(first, "\"buy_cost\":101.30300000"));
+  auto refused = [&](const std::string& fees, const std::string& why) {
+    auto v = output("tool verify --dir " + d.path + " --fees-ppm '" + fees + "' 2>&1", &code);
+    return code == 1 && has(v, why) && !has(v, "answers_checked");
+  };
+  const std::string verify = "tool verify --dir " + d.path, first = "1,20000,3000,4", second = "1,20000,1000,4";
+  for (int i = 1; i <= 20; i++) live(a, 100, i), live(b, 100, i);  // Bitstamp only, which is third.
+  CHECK(refused(first, "nothing was checked"));                    // No answer yet.
+  CHECK(run(first, "\"buy_cost\":101.30300000", "1"));
   auto v = output(verify + " --fees-ppm " + first, &code);
   CHECK(!code && field(v, "answers_checked") > 0 && field(v, "answers_wrong") == 0);
+  CHECK(refused("4,20000,3000,1", "not 4,20000,3000,1") && refused("1,20000,3000,5", "not 1,") && refused("", "are not four whole numbers"));
+  // Nothing new arrives, and the next one gives far fewer than a thousand answers. Still its fees must show.
   const size_t before = slurp(d.path + "/audit").size();
-  CHECK(run(second, "\"buy_cost\":101.10100000"));
+  CHECK(run(second, "\"buy_cost\":101.10100000", "1000"));
   v = output(verify, &code);
   CHECK(!code && field(v, "answers_checked") > double(before / sizeof(Quote)) && field(v, "answers_wrong") == 0);
-  for (auto& fees : {first, second, std::string("0,0,0,0")}) {
-    v = output(verify + " --fees-ppm " + fees + " 2>&1", &code);
-    CHECK(code == 1 && has(v, "nothing was checked") && has(v, "not " + fees) && !has(v, "answers_checked"));
-  }
+  CHECK(refused(first, "not " + first) && refused(second, "not " + second));
+  // The live page's checker and the speed test count them too.
+  CHECK(has(output("look --dir " + d.path + " --coin 0 & sleep 0.5; kill $!"), "\"checked\":1,\"wrong\":0"));
+  auto speed = [&](const std::string& fees) {
+    auto s = output("tool bench --dir " + d.path + " --fees-ppm " + fees);
+    return s.substr(s.rfind("\"check\""));
+  };
+  CHECK(speed(first) != speed(second) && speed(first) == speed(first));
   // An answer that names other fees than it was made with is wrong.
   const auto audit = slurp(d.path + "/audit");
   auto changed = audit;

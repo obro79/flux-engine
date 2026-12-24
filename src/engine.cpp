@@ -148,7 +148,8 @@ Totals work(const Job& job, std::unique_ptr<State> state) {
       Quote q = state->quote(asset, job.fee);
       job.board.quote[asset].write(q);
       for (int v = 0; v < kVenues; v++) shown[size_t(v * kAssets + asset)] = q.from[v];
-      if (audit_every && ++status.published % audit_every == 0) audited.push_back(q);
+      // The first as well, so that an engine that gave only a few leaves its fees behind.
+      if (audit_every && status.published++ % audit_every == 0) audited.push_back(q);
     }
     dirty = 0;
     now = now_ns();
