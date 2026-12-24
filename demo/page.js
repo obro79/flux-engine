@@ -45,7 +45,8 @@ const TOGETHER = {
   returning: ["mend", "Both recorders are coming back."],
 };
 
-const UNREAD = ["bad", "The checker has not finished a check lately, so we cannot say if anything was lost."];
+// FRESH in stage.py is these 15 seconds. The checker may be stuck, or no messages may be coming. We do not know which.
+const UNREAD = ["bad", "No finished check covers the last 15 seconds, so we cannot say if anything was lost."];
 function problems(s) {
   const { A, B, engine } = s.parts;
   const out = [];
@@ -119,9 +120,9 @@ function showPart(part, state) {
 // The history.
 
 const WHY = {
-  exchange: "The pretend exchange stopped by itself, so a fresh run was started",
-  saver: "A helper program stopped by itself, so a fresh run was started",
-  reader: "This page could not read a recording, so a fresh run was started",
+  exchange: "The pretend exchange stopped by itself, so this run ended",
+  saver: "A helper program stopped by itself, so this run ended",
+  reader: "This page could not read a recording, so this run ended",
 };
 function title(f) {
   const feeds = f.to === "both" ? "both feeds" : `feed ${f.to}`;
