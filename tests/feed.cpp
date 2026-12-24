@@ -33,6 +33,8 @@ struct Watcher : FeedNode {
   std::vector<std::pair<u64, Md>> got;
   u64 expect = 0;  // 0 until the first snapshot.
   int books = 0;
+  u64 known = 0;  // The newest change any message has told us of, worked out by the test.
+  i64 heard = 0;
   void on_change(World&, u64 n, const Md& m) override {
     CHECK(expect && n == expect);  // No gap and no repeat.
     expect++;
@@ -158,6 +160,17 @@ struct Pretend {
         if (!m.text.empty()) n->second->receive(w, m.from, m.text);
         else if (w.alarm == m.order) n->second->wake(w);
       }, back);
+      if (auto i = watchers.find(m.to); i != watchers.end()) {
+        Watcher& x = *i->second;
+        if (!m.text.empty()) {
+          Packet h;
+          memcpy(&h, m.text.data(), sizeof h);
+          x.known = std::max(x.known, h.kind == Pack::Snapshot ? h.first : h.first + h.count - 1);
+          x.heard = clock;
+        }
+        // Never called good while a known change is missing or the exchange is silent.
+        CHECK(!x.good() || (x.next() > x.known && clock - x.heard <= 101'000'000));
+      }
       for (auto& [id, c] : clickers)
         if (rnd.below(20) == 0) c->act(*seat[id]);
     }
@@ -251,11 +264,27 @@ void world(bool print) {
     printf("ok   seed %llu: %llu commands, %llu changes used, %llu kills, %llu jumps by snapshot\n", (unsigned long long)seed, (unsigned long long)commands,
            (unsigned long long)used, (unsigned long long)p.crashes, (unsigned long long)jumps);
 }
+// Change any one bit of a packet and it is thrown away.
+void every_bit() {
+  Md md[2]{{MdKind::Level, 1, 0, 0, 77, 5, 1, 0, 9}, {MdKind::Trade, 0, 1, 0, 78, 6, 0, 0, 9}};
+  std::string text;
+  write_packet(text, Pack::Data, 5, 1, md, 2);
+  Packet h;
+  std::string_view body;
+  CHECK(read_packet(text, h, body));
+  for (size_t bit = 0; bit < text.size() * 8; bit++) {
+    text[bit / 8] ^= char(1 << bit % 8);
+    CHECK(!read_packet(text, h, body));
+    text[bit / 8] ^= char(1 << bit % 8);
+  }
+  for (size_t size = 0; size < text.size(); size++) CHECK(!read_packet({text.data(), size}, h, body));
+}
 }  // namespace
 
 int main(int argc, char** argv) {
   u64 worlds = argc > 1 ? strtoull(argv[1], nullptr, 10) : 40;
   seed = argc > 2 ? strtoull(argv[2], nullptr, 10) : 1;
+  every_bit();
   for (u64 i = 0; i < worlds; i++, seed++) world(i < 3);
   printf("ok   %llu worlds, %llu kills, %llu jumps by snapshot\n", (unsigned long long)worlds, (unsigned long long)all_kills, (unsigned long long)all_jumps);
   if (worlds >= 40 && (!all_kills || !all_jumps)) return fprintf(stderr, "some faults never happened\n"), 1;
