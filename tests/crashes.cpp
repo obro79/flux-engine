@@ -1236,9 +1236,7 @@ int pruned_logs() {
   CHECK(output("tool prune --dir " + d.path).empty());  // No checkpoint, so it must refuse.
   for (int round = 0; round < 3; round++) {
     CHECK(run({}));
-    pid_t c = start({"tool", "checkpoint", "--every-ms", "50", "--dir", d.path});
-    usleep(400'000);
-    end(c, SIGKILL);
+    CHECK(save_checkpoint(d));
     auto before = log_files(d.path, 'A').size();
     CHECK(field(output("tool prune --dir " + d.path), "deleted") > 0);
     CHECK(log_files(d.path, 'A').size() < before && log_files(d.path, 'A').front() > 1);
