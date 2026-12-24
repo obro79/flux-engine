@@ -19,6 +19,7 @@ constexpr size_t kMachines = 3, kNodes = 4;  // Two copies, the witness and one 
 struct Wrong : std::runtime_error {
   using runtime_error::runtime_error;
 };
+struct Killed {};  // Thrown out of flush() to stop a program between writing and syncing.
 
 // Sends numbered records, repeats what it has not seen come back, and checks
 // everything the pair tells the outside.
@@ -41,6 +42,7 @@ class Client : public Node {
   void receive(World& w, NodeId, std::string_view message) override {
     pair::Msg m;
     memcpy(&m, message.data(), sizeof m);
+    if (m.kind != pair::Say::Release) return;
     message.remove_prefix(sizeof m);
     u64 seq = m.seq - 1;
     pair::each_entry(message, [&](const pair::EntryHead& h, std::string_view data) {
@@ -84,7 +86,7 @@ class Town {
     size_t safe = 0;  // Bytes that would survive a power cut.
     std::vector<size_t> ends;
     u64 life = 0, timer = 0;
-    bool frozen = false;
+    bool frozen = false, kill_at_sync = false;
     std::vector<std::function<void()>> held;
     bool cut[kNodes] = {};  // One way: from here to there.
     i64 now() override { return town->now_; }
@@ -96,7 +98,10 @@ class Town {
       });
     }
     void append(std::string_view r) override { disk += r, ends.push_back(disk.size()); }
-    void flush() override { safe = disk.size(), ends.clear(); }
+    void flush() override {
+      if (kill_at_sync) throw Killed{};
+      safe = disk.size(), ends.clear();
+    }
   };
 
   Machine m[kNodes];
@@ -105,7 +110,7 @@ class Town {
   i64 slow = kMs;
   std::map<u64, std::pair<u64, u64>> truth;  // number -> what it was the first time anyone released it
   std::map<u64, NodeId> leader;              // term -> who led it
-  u64 stale_leads = 0, alone = 0, takeovers = 0;
+  u64 stale_leads = 0, alone = 0, takeovers = 0, blank_disks = 0;
 
   explicit Town(u64 seed) : rnd(seed) {
     for (NodeId i = 0; i < kNodes; i++) m[i].town = this, m[i].id = i, boot(i);
@@ -116,15 +121,15 @@ class Town {
   Pair* copy(NodeId i) { return static_cast<Pair*>(m[i].node.get()); }
   Client* client() { return static_cast<Client*>(m[3].node.get()); }
 
-  void boot(NodeId i, bool rejoin = false) {
+  void boot(NodeId i, bool blank = false) {
     Machine& x = m[i];
     if (x.node) return;
     x.life++;
-    x.frozen = false;
+    x.frozen = x.kill_at_sync = false;
     x.held.clear();
     if (i < kMachines) {
       pair::Config c;
-      c.rejoin = rejoin;
+      if (blank) c.blank = ++blank_disks;
       x.node = std::make_unique<Pair>(i, c);
     } else {
       auto c = std::make_unique<Client>();
@@ -147,6 +152,21 @@ class Town {
       else break;
     x.disk.resize(keep);
     x.ends.clear();
+  }
+  // The documented way: a new empty disk, and --rejoin yes.
+  void replace_disk(NodeId i) {
+    crash(i, false);
+    m[i].disk.clear(), m[i].ends.clear(), m[i].safe = 0;
+    boot(i, true);
+  }
+  // Could any copy win an election if all three were up? If not, the service has stopped for good.
+  bool can_go_on() {
+    for (NodeId i = 0; i < 2; i++)
+      for (NodeId v = 0; v < 3; v++)
+        if (v != i && !copy(i)->blank() && !copy(v)->blank() &&
+            (copy(v)->note().allows(i) || (copy(i)->note().newer_than(copy(v)->note()) && copy(i)->note().allows(i))))
+          return true;
+    return false;
   }
   void freeze(NodeId i) { m[i].frozen = true; }
   void thaw(NodeId i) {
@@ -181,7 +201,11 @@ class Town {
     bool operator<(const Event& o) const { return t != o.t ? t > o.t : order > o.order; }
   };
   void run(NodeId i, const std::function<void()>& f) {
-    f();
+    try {
+      f();
+    } catch (const Killed&) {
+      return crash(i, false);
+    }
     check(i);
     // The nastiest moments are between two steps, so crash there too.
     if (i < kMachines && fuse[i] && !--fuse[i] && m[i].node) crash(i, true);
@@ -227,13 +251,16 @@ class Town {
   u64 checked_[2] = {}, last_life_[2] = {};
 };
 
-// Heals everything and expects every record to come out exactly once.
-void settle(Town& t) {
+// Heals everything and expects every record to come out exactly once. Or, if a
+// disk was replaced, that the pair stopped rather than go on without records.
+// Returns whether it went on.
+bool settle(Town& t) {
   t.lose = t.repeat = 0;
   for (int& f : t.fuse) f = 0;
   t.slow = kMs;
   for (NodeId i = 0; i < kNodes; i++) {
     for (bool& c : t.m[i].cut) c = false;
+    t.m[i].kill_at_sync = false;
     if (t.m[i].frozen) t.thaw(i);
     t.boot(i);
   }
@@ -241,12 +268,14 @@ void settle(Town& t) {
   t.client()->more = false;
   t.go(20'000 * kMs);
   Client& c = *t.client();
+  if (t.blank_disks && !t.can_go_on()) return false;
   if (c.mine != c.made)
     throw Wrong("stuck: " + std::to_string(c.mine) + " of " + std::to_string(c.made) + " came out after everything healed");
+  return true;
 }
 
 struct Totals {
-  u64 records = 0, takeovers = 0, alone = 0, stale = 0, faults = 0;
+  u64 records = 0, takeovers = 0, alone = 0, stale = 0, faults = 0, blank_disks = 0, stopped = 0;
 };
 void random_run(u64 seed, Totals& sum) {
   Town t(seed);
@@ -260,7 +289,7 @@ void random_run(u64 seed, Totals& sum) {
   while (faults--) {
     t.go(t.between(0, i64(20 + pace * 1500)) * kMs);
     NodeId a = NodeId(t.rnd() % kMachines), b = (a + 1 + NodeId(t.rnd() % 2)) % kMachines;
-    switch (t.rnd() % 10) {
+    switch (t.rnd() % 12) {
       case 0: t.crash(a, false); break;
       case 1: t.crash(a, true); break;
       case 2: t.m[a].cut[b] = true; break;
@@ -269,11 +298,14 @@ void random_run(u64 seed, Totals& sum) {
       case 5: t.thaw(a); break;
       case 6: for (auto& x : t.m) for (bool& c : x.cut) c = false; break;
       case 7: case 8: t.fuse[a] = int(t.between(1, 200)); break;
+      case 9: t.m[a].kill_at_sync = true; break;
+      case 10: if (a != pair::kWitness && !t.blank_disks) t.replace_disk(a); break;
       default: t.boot(a);
     }
     if (t.rnd() % 3 == 0) t.boot(NodeId(t.rnd() % kMachines));
   }
-  settle(t);
+  sum.stopped += !settle(t);
+  sum.blank_disks += t.blank_disks;
   sum.records += t.client()->mine;
   sum.takeovers += t.takeovers;
   sum.alone += t.alone > 0;
@@ -336,9 +368,7 @@ void blank_disk_waits() {
   NodeId a = wait_leader(t), b = a ^ 1;
   t.go(500 * kMs);
   t.crash(a, true);
-  t.crash(b, true);
-  t.m[b].disk.clear(), t.m[b].safe = 0;
-  t.boot(b, true);
+  t.replace_disk(b);
   t.go(3000 * kMs);
   expect(t.copy(b)->role() != Pair::Leader, "a blank copy led");
   t.crash(b, false);  // It must not forget that it is blank.
@@ -349,6 +379,75 @@ void blank_disk_waits() {
   t.go(3000 * kMs);
   t.crash(a, false);
   expect(wait_leader(t) == b, "a refilled copy could not take over");
+  settle(t);
+}
+// The disk is replaced while the leader still counts that copy as present, so its
+// next message says "either copy may lead". Then the leader dies, its disk intact,
+// at every millisecond of the refilling. Any record lost would throw.
+void quick_blank_disk() {
+  bool early = false, late = false;
+  for (i64 wait = 0; wait < 30; wait++) {
+    Town t(1);
+    NodeId a = wait_leader(t), b = a ^ 1;
+    t.go(500 * kMs);
+    t.replace_disk(b);
+    t.go(wait * kMs);
+    t.crash(a, false);
+    t.go(2000 * kMs);
+    (t.copy(b)->role() == Pair::Leader ? late : early) = true;
+    expect(settle(t), "it stopped for good, though no disk with records was lost");
+  }
+  expect(early && late, "the story needs both: a copy still blank, and one refilled in time");
+}
+// The same, but the leader notices and starts again without it. The blank copy
+// cannot answer, so it is never filled.
+void unfilled_blank_disk() {
+  Town t(1);
+  NodeId a = wait_leader(t), b = a ^ 1, w = pair::kWitness;
+  t.go(3000 * kMs);
+  t.m[a].cut[w] = t.m[w].cut[a] = true;  // Two healthy copies do not need the witness.
+  t.go(300 * kMs);
+  t.replace_disk(b);
+  t.go(150 * kMs);
+  t.m[b].cut[a] = true;
+  t.go(1000 * kMs);
+  t.crash(a, false);
+  t.go(3000 * kMs);
+  expect(t.copy(b)->role() != Pair::Leader, "a blank copy led");
+  settle(t);
+}
+// The old leader froze. The other copy led, released records alone, and lost its
+// disk. Now the old leader wakes. It must not talk the blank disk into forgetting
+// that those records existed: only the witness knows, so it has to be asked.
+void old_leader_cannot_let_a_blank_disk_in() {
+  Town t(9);
+  NodeId a = wait_leader(t), b = a ^ 1, w = pair::kWitness;
+  t.go(500 * kMs);
+  t.freeze(a);
+  t.go(1000 * kMs);
+  expect(t.copy(b)->alone(), "the story needs the other copy to lead alone");
+  for (NodeId x : {a, b}) t.m[w].cut[x] = t.m[x].cut[w] = true;
+  t.replace_disk(b);
+  t.thaw(a);
+  t.go(3000 * kMs);
+  expect(t.copy(b)->blank(), "a blank disk was let in without the witness");
+  expect(!settle(t), "it went on without records that are gone");
+}
+// The witness is gone for good. Both copies are up and undamaged, but each once
+// wrote down "only me". The newer of the two notes must win.
+void two_good_copies_go_on() {
+  Town t(1);
+  NodeId a = wait_leader(t), b = a ^ 1, w = pair::kWitness;
+  t.go(500 * kMs);
+  for (NodeId x : {b, w}) t.m[a].cut[x] = t.m[x].cut[a] = true;
+  t.go(2000 * kMs);
+  expect(t.copy(b)->role() == Pair::Leader, "the story needs the other copy to lead");
+  t.crash(w, false);
+  t.crash(b, false);
+  for (NodeId x : {b, w}) t.m[a].cut[x] = t.m[x].cut[a] = false;
+  t.boot(b);
+  t.go(3000 * kMs);
+  expect(t.copy(b)->role() == Pair::Leader && !t.copy(b)->alone(), "two healthy copies did not go on without the witness");
   settle(t);
 }
 // A disk that said "stored" and lied. Nobody can prevent that. The pair must
@@ -366,35 +465,70 @@ void lying_disk_is_refilled() {
   expect(t.copy(b)->last() + 100 > t.copy(a)->last() && !t.copy(a)->alone(), "the copy was not refilled");
   settle(t);
 }
-// A vote must survive a power cut, or one node could elect two leaders.
+// The witness is killed after writing the note "only a", before the sync. It reads
+// the note back from the system's memory and confirms it. Then the power goes.
+void restart_syncs_first() {
+  Town t(1);
+  NodeId a = wait_leader(t), b = a ^ 1, w = pair::kWitness;
+  t.go(500 * kMs);
+  t.crash(b, false);
+  t.m[w].kill_at_sync = true;
+  while (t.m[w].node) t.go(kMs / 10);
+  t.boot(w);
+  t.go(1000 * kMs);
+  expect(t.copy(a)->alone() && t.copy(a)->agreed(), "the story needs a leader alone");
+  t.crash(w, true);
+  t.crash(a, true);
+  t.boot(w);
+  t.boot(b);
+  t.go(3000 * kMs);
+  expect(t.copy(b)->role() != Pair::Leader, "an old copy led");
+  settle(t);
+}
+// A vote must survive any crash, or one node could elect two leaders in a term.
 void vote_survives() {
-  for (int cut = 0; cut < 2; cut++) {
-    struct Desk : World {
-      std::string disk, waiting, reply;
-      i64 now() override { return 1; }
-      void send(NodeId, std::string_view m) override { reply = m; }
-      void wake_at(i64) override {}
-      void append(std::string_view r) override { waiting += r; }
-      void flush() override { disk += waiting, waiting.clear(); }
-    } desk;
-    auto ask = [&](Pair& p, NodeId from) {
-      pair::Msg m{};
-      m.kind = pair::Say::Ask;
-      m.term = m.seq = 1;
-      p.receive(desk, from, {reinterpret_cast<char*>(&m), sizeof m});
-      memcpy(&m, desk.reply.data(), sizeof m);
-      return m.yes == 1;
-    };
-    Pair before(pair::kWitness, {});
-    before.start(desk, "");
-    expect(ask(before, 0), "a free vote was refused");
-    expect(ask(before, 0) && !ask(before, 1), "it voted for two");
-    if (cut) desk.waiting.clear();
-    std::string stored = desk.disk;
-    Pair after(pair::kWitness, {});
-    after.start(desk, stored);
-    expect(!ask(after, 1), "it forgot its vote");
+  struct Desk : World {
+    std::string disk, unsynced, reply;
+    bool kill_at_sync = false;
+    i64 now() override { return 1; }
+    void send(NodeId, std::string_view m) override { reply = m; }
+    void wake_at(i64) override {}
+    void append(std::string_view r) override { unsynced += r; }
+    void flush() override {
+      if (kill_at_sync) throw Killed{};
+      disk += unsynced, unsynced.clear();
+    }
+  } desk;
+  auto start = [&] {
+    auto p = std::make_unique<Pair>(pair::kWitness, pair::Config{});
+    p->start(desk, desk.disk + desk.unsynced);
+    return p;
+  };
+  auto ask = [&](Pair& p, NodeId from, u64 term) {
+    pair::Msg m{};
+    m.kind = pair::Say::Ask;
+    m.term = m.seq = term;
+    p.receive(desk, from, pair::bytes_of(m));
+    memcpy(&m, desk.reply.data(), sizeof m);
+    return m.yes == 1;
+  };
+  auto p = start();
+  expect(ask(*p, 0, 1), "a free vote was refused");
+  expect(ask(*p, 0, 1) && !ask(*p, 1, 1), "it voted for two");
+  desk.unsynced.clear();  // The power goes.
+  p = start();
+  expect(!ask(*p, 1, 1), "it forgot its vote");
+  desk.kill_at_sync = true;
+  try {
+    ask(*p, 0, 2);
+  } catch (const Killed&) {
   }
+  desk.kill_at_sync = false;
+  p = start();  // It finds a vote that never reached the disk.
+  expect(ask(*p, 0, 2), "it refused the same copy the second time");
+  desk.unsynced.clear();
+  p = start();
+  expect(!ask(*p, 1, 2), "it gave away a vote it had not synced, and forgot it");
 }
 // Both copies wrote different records under the same numbers. Only one of them
 // was released, and the other must give way.
@@ -418,15 +552,53 @@ void two_pasts() {
   expect(wait_leader(t) == a, "the mended copy could not take over");
   settle(t);
 }
+// What may be cut off a journal without a word, and what may not.
 void torn_end() {
   Town t(5);
   t.go(1000 * kMs);
-  const std::string& disk = t.m[0].disk;
-  expect(Pair::whole(disk) == disk.size(), "whole storage was called torn");
-  for (size_t n = disk.size() - 200; n < disk.size(); n++) expect(Pair::whole({disk.data(), n}) <= n, "torn storage was called whole");
+  std::string disk = t.m[0].disk;
+  expect(pair::whole(disk) == disk.size() && !pair::damaged(disk), "whole storage was called torn");
+  for (size_t n = disk.size() - 200; n < disk.size(); n++) expect(pair::whole({disk.data(), n}) <= n && !pair::damaged({disk.data(), n}), "a torn end was called damage");
   std::string bad = disk;
   bad[disk.size() / 2] ^= 1;
-  expect(Pair::whole(bad) <= disk.size() / 2, "damage was not noticed");
+  expect(pair::whole(bad) <= disk.size() / 2 && pair::damaged(bad), "damage was not noticed");
+  // The disk kept a later part of the last write, but not an earlier one.
+  std::string hole = disk + pair::stored_form(pair::kState, pair::bytes_of(pair::State{})) + pair::stored_form(pair::kState, pair::bytes_of(pair::State{}));
+  hole[disk.size() + 20] ^= 1;
+  expect(pair::whole(hole) == disk.size() && !pair::damaged(hole), "bytes that were never synced were called damage");
+}
+// The client is told nothing, so the program must be able to say it.
+void refusals_are_reported() {
+  struct Nowhere : World {
+    i64 now() override { return time; }
+    void send(NodeId, std::string_view) override {}
+    void wake_at(i64) override {}
+    void append(std::string_view) override {}
+    void flush() override {}
+    i64 time = 0;
+  } w;
+  pair::Config c;
+  c.max_bytes = 100 << 20;
+  Pair p(0, c);
+  p.start(w, "");
+  w.time = c.quiet;
+  p.wake(w);
+  auto hear = [&](pair::Say kind) {
+    pair::Msg m{};
+    m.kind = kind, m.yes = 1, m.term = p.term(), m.seq = 1;
+    p.receive(w, pair::kWitness, pair::bytes_of(m));
+  };
+  hear(pair::Say::Would), hear(pair::Say::Vote);
+  expect(p.role() == Pair::Leader, "the story needs a leader");
+  auto submit = [&](u64 n, size_t size) {
+    std::string m(pair::bytes_of(pair::Msg{.kind = pair::Say::Submit, .yes = 0, .pad = {}, .term = 0, .note = {}, .blank = 0, .seq = 0, .seq_term = 0, .released = 0}));
+    pair::add_entry(m, {0, n, 0, u32(size)}, std::string(size, 'x'));
+    p.receive(w, 3, m);
+    return p.take_refusal();
+  };
+  expect(submit(1, pair::kMaxRecord).empty() && p.last() == 1, "the largest record was refused");
+  expect(submit(2, pair::kMaxRecord + 1).find("too big") != std::string::npos, "a record was refused without a word");
+  expect(submit(2, pair::kMaxRecord).find("memory") != std::string::npos && p.last() == 1, "a full memory was not reported");
 }
 // A leader that is frozen, replaced and thawed must give way without harm.
 void frozen_leader_gives_way() {
@@ -454,15 +626,22 @@ int main(int argc, char** argv) {
       printf("FAIL seed %llu: %s\n", (unsigned long long)seed, e.what());
       if (++bad == 5) break;
     }
-  printf("%s %llu random runs: %llu records, %llu faults, %llu elections, %llu runs with one copy alone, %llu records finished by a leader already replaced\n",
+  printf("%s %llu random runs: %llu records, %llu faults, %llu elections, %llu runs with one copy alone, %llu records finished by a leader already replaced, %llu disks replaced, %llu runs stopped for good by that\n",
          bad ? "FAIL" : "ok  ", (unsigned long long)(to - from + 1), (unsigned long long)sum.records, (unsigned long long)sum.faults,
-         (unsigned long long)sum.takeovers, (unsigned long long)sum.alone, (unsigned long long)sum.stale);
+         (unsigned long long)sum.takeovers, (unsigned long long)sum.alone, (unsigned long long)sum.stale,
+         (unsigned long long)sum.blank_disks, (unsigned long long)sum.stopped);
   for (auto [name, story] : std::initializer_list<std::pair<const char*, void (*)()>>{
            {"old copy cannot lead", old_copy_cannot_lead},
            {"one machine stops", one_machine_stops},
            {"witness may die", witness_may_die},
            {"blank disk waits", blank_disk_waits},
+           {"quick blank disk", quick_blank_disk},
+           {"unfilled blank disk", unfilled_blank_disk},
+           {"old leader cannot let a blank disk in", old_leader_cannot_let_a_blank_disk_in},
+           {"two good copies go on", two_good_copies_go_on},
            {"lying disk is refilled", lying_disk_is_refilled},
+           {"restart syncs first", restart_syncs_first},
+           {"refusals are reported", refusals_are_reported},
            {"vote survives", vote_survives},
            {"two pasts", two_pasts},
            {"torn end", torn_end},
