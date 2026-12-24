@@ -308,7 +308,7 @@ int power_cut_older_file() {
 // it are there. Readers say so. A recorder that restarts must not make a new one and
 // use the same numbers again without a word.
 int unreadable_file() {
-  for (int how = 0; how < 3; how++) {
+  for (int how = 0; how < 4; how++) {
     Dir d;
     u64 before = 0;
     {
@@ -321,11 +321,14 @@ int unreadable_file() {
     if (how == 0) std::filesystem::remove(path);
     if (how == 1) std::filesystem::resize_file(path, 0);
     if (how == 2) chmod(path.c_str(), 0);
+    if (how == 3)  // The spare ones are gone too, as if the disk had never heard of any of them.
+      for (u64 i = last_in_use(d.path, 'A'), end = log_files(d.path, 'A').back(); i <= end; i++) std::filesystem::remove(log_path(d.path, 'A', i));
     CHECK(has(read_all(d.path, 'A'), "missing or cannot be read"));
     int code = 0;
     CHECK(has(output("tool verify --dir " + d.path, &code), "\"damaged\":[1,0]") && code);
     LogWriter w(d.path, 'A', 4096);
     CHECK(w.seq() < before && !w.damage().empty() && read_all(d.path, 'A').empty());
+    if (how == 1 || how == 2) CHECK(std::filesystem::exists(path + ".damaged"));  // It was not empty for sure, so it is kept.
   }
   return 0;
 }
@@ -497,35 +500,33 @@ int answers_before_a_cut() { return answers_from_lost_records(false); }
 // opens the repaired file. Their books must not be put together.
 struct Uneven {  // A long log, nearly all ETH, so the thread that owns it is far behind the other one.
   static constexpr int n = 200'000;
+  Dir whole;
+  Place at;  // A record near its end.
   static int asset(int i) { return i % 20 ? 1 : i / 20 % 12; }
-  // Returns where a record near its end is.
-  static Place write(LogWriter& w, const std::string& dir, i64 boot = 0) {
-    Place at;
-    LogReader r(dir, 'A');
+  Uneven() {
+    const i64 boot = boot_number(whole.path);
+    LogWriter w(whole.path, 'A', 1 << 20), b(whole.path, 'B', 1 << 20);
+    LogReader r(whole.path, 'A');
     Rec x;
     const char* p;
-    w.add(mark(Open, now_ns(), boot), nullptr);
+    w.add(mark(Open, now_ns(), boot), nullptr), b.add(mark(Open, now_ns(), boot), nullptr);
     for (int i = 1; i <= n; i++) {
       live(w, 100, i, asset(i));
       if (r.next(x, p) && i == n - 200) at = r.place();
     }
-    return at;
   }
+  void copy_to(const Dir& d) const { std::filesystem::copy(whole.path, d.path); }
 };
 int rebuild_across_a_repair() {
+  Uneven log;
   int mixed = 0, noticed = 0, whole = 0;
-  for (int round = 0; round < 25; round++) {
+  for (int round = 0; round < 40; round++) {
     Dir d;
-    LogWriter b(d.path, 'B', 4096);
-    Place at;
-    {
-      LogWriter w(d.path, 'A', 8 << 20);
-      at = Uneven::write(w, d.path);
-    }
-    hurt(log_path(d.path, 'A', at.file), at.offset + sizeof(Rec) + 3);
+    log.copy_to(d);
+    hurt(log_path(d.path, 'A', log.at.file), log.at.offset + sizeof(Rec) + 3);
     auto running = std::async(std::launch::async, [&] { return rebuild(d.path, true, 2); });
-    usleep(useconds_t(round * 1000));
-    LogWriter w(d.path, 'A', 8 << 20);
+    usleep(useconds_t(round * 2000));
+    LogWriter w(d.path, 'A', 1 << 20);
     for (int i = int(w.seq()); i <= Uneven::n + 100; i++) live(w, 500, i, Uneven::asset(i));
     auto start = running.get();
     // A worker goes on from this place, and that would be the last chance to notice.
@@ -534,41 +535,37 @@ int rebuild_across_a_repair() {
       continue;
     }
     State truth;
-    LogReader r(d.path, 'A');
+    LogReader r(d.path, 'A'), b(d.path, 'B');
     Rec x;
     const char* p;
     while (truth.side[0].seq < start->state.side[0].seq && r.next(x, p)) truth.apply(0, x, p);
+    while (b.next(x, p)) truth.apply(1, x, p);
     bool same = true;
     for (int k = 0; k < kAssets; k++) same &= truth.quote(k) == start->state.quote(k);
     mixed += !same, whole += same;
   }
-  printf("     (25 rebuilds: %d right, %d noticed the repair, %d put two logs together)\n", whole, noticed, mixed);
-  CHECK(!mixed);
+  printf("     (40 rebuilds: %d right, %d noticed the damage, %d put two logs together)\n", whole, noticed, mixed);
+  CHECK(!mixed && whole);
   return 0;
 }
 
 // The same with the real programs, started together as a supervisor does. The
 // recorder has no feed yet, and writes that every book is gone.
 int start_together(bool power_cut) {
+  Uneven log;
   int shown = 0, wrong = 0;
-  const int rounds = 12;
+  const int rounds = 25;
   for (int round = 0; round < rounds; round++) {
     Dir d;
-    Place at;
-    const i64 boot = boot_number(d.path);
-    {
-      LogWriter w(d.path, 'A', 8 << 20), b(d.path, 'B', 1 << 20);
-      b.add(mark(Open, now_ns(), boot), nullptr);
-      at = Uneven::write(w, d.path, boot);
-    }
+    log.copy_to(d);
     if (power_cut) {  // A lost page, and the machine has started again since.
-      zero(log_path(d.path, 'A', at.file), at.offset, 4096);
-      spill(d.path + "/boot", "an-earlier-start-of-this-machine " + std::to_string(boot) + "\n");
+      zero(log_path(d.path, 'A', log.at.file), log.at.offset, 4096);
+      spill(d.path + "/boot", "an-earlier-start-of-this-machine " + std::to_string(boot_number(d.path)) + "\n");
     } else {
-      hurt(log_path(d.path, 'A', at.file), at.offset + sizeof(Rec) + 3);
+      hurt(log_path(d.path, 'A', log.at.file), log.at.offset + sizeof(Rec) + 3);
     }
     pid_t e = start({"engine", "--dir", d.path, "--audit-every", "1"});
-    usleep(useconds_t(round * 3000));
+    usleep(useconds_t(round * 2000));
     pid_t r = start({"recorder", "--dir", d.path, "--name", "A", "--port", d.path + "/feed", "--file-mb", "1"});
     until([&] { return field(view(d), "ready") == 1; });
     usleep(300'000);  // Long enough to have read all the recorder said.
