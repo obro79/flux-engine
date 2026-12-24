@@ -11,6 +11,7 @@
 namespace flux {
 struct Quote {
   u64 pos[2];               // How much of log A and log B this answer used. Zero for a log that was given up on.
+  u32 head[2];              // The header CRC of those two records. A log can lose its end, and then other records get their numbers.
   i64 bid, ask;             // Best single prices across venues. Zero if none.
   i64 buy_cost, sell_cost;  // Whole cost of the asset's standard order, in hundred-millionths of a dollar.
   i64 buy_filled, sell_filled;
@@ -18,11 +19,12 @@ struct Quote {
   u8 from[kVenues];  // 0 log A, 1 log B, 2 unavailable
   bool operator==(const Quote&) const = default;
 };
-static_assert(sizeof(Quote) == 72);
+static_assert(sizeof(Quote) == 80);
 
 struct Side {
   std::array<Book, kStreams> book;
   u64 seq = 0, bad = 0, updates = 0;
+  u32 head = 0;  // The header CRC of record `seq`.
   i64 last = 0;  // Arrival time of the newest record, ticks included.
   i64 boot = 0;  // Which start of the machine that time belongs to.
   bool ended = false;
@@ -70,7 +72,7 @@ class State {
   // every worker's answers name the same positions, and changes no book.
   int apply(int s, const Rec& r, const char* payload, bool* bad = nullptr) {
     Side& x = side[size_t(s)];
-    x.seq = r.seq;
+    x.seq = r.seq, x.head = r.head;
     x.last = r.t;
     if (!payload) return -1;
     if (r.kind == Open || r.kind == Close) {
@@ -104,7 +106,7 @@ class State {
     Side &x = side[s], &y = from.side[s];
     for (size_t i = 0; i < kStreams; i++)
       if (mine >> (i % kAssets) & 1) x.book[i] = std::move(y.book[i]);
-    x.seq = y.seq, x.last = y.last, x.boot = y.boot, x.ended = y.ended;
+    x.seq = y.seq, x.head = y.head, x.last = y.last, x.boot = y.boot, x.ended = y.ended;
     x.bad += std::exchange(y.bad, 0), x.updates += std::exchange(y.updates, 0);
   }
 
@@ -131,8 +133,7 @@ class State {
 
   Quote quote(int asset) const {
     Quote q{};
-    q.pos[0] = side[0].seq;
-    q.pos[1] = side[1].seq;
+    for (size_t s = 0; s < 2; s++) q.pos[s] = side[s].seq, q.head[s] = side[s].head;
     q.asset = u8(asset);
     q.bid_venue = q.ask_venue = 255;
     std::array<const Book*, kVenues> book{};

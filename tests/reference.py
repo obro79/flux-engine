@@ -14,7 +14,7 @@ from pathlib import Path
 
 HEADER = struct.Struct("<IIQqqQHBBI")
 SEED = 0x58554C46  # Payload CRCs start from this.
-QUOTE = struct.Struct("<2Q6q8B")
+QUOTE = struct.Struct("<2Q2I6q8B")
 FRAME, SNAPSHOT, OPEN, CLOSE, TICK, END = range(1, 7)
 ASSETS = "BTC ETH SOL XRP DOGE ADA LINK AVAX LTC SUI XLM DOT".split()
 ORDER = [1, 10, 100, 5000, 20000, 5000, 200, 200, 50, 2000, 20000, 1000]
@@ -51,7 +51,7 @@ def records(directory, name):
             assert zlib.crc32(payload, SEED) == crc, f"damaged record after {expected - 1}"
             assert seq == expected, "log numbers are not continuous"
             expected += 1
-            yield (seq, *head[3:9], payload)
+            yield (seq, *head[3:], payload)
             at += size
 
 
@@ -111,12 +111,13 @@ class Copy:
         self.asset = asset  # Only this one's books are kept. None keeps them all.
         self.books = [Book() for _ in range(48)]
         self.seq = self.last = self.boot = 0
+        self.head = 0  # The checksum of the last record's header, which says which one it was.
 
     def step(self):
         record = next(self.records, None)
         if record is None:
             return False
-        self.seq, self.last, sent, src, stream, kind, _, payload = record
+        self.seq, self.last, sent, src, stream, kind, _, self.head, payload = record
         if kind in (OPEN, CLOSE):
             self.boot = sent or self.boot  # Which start of the machine the times belong to.
             for i in range(48) if stream == 0xFFFF else [stream]:
@@ -164,7 +165,8 @@ def quote(copies, asset):
 
     (bid, bid_venue), (ask, ask_venue) = best(0), best(1)
     (buy, bought), (sell, sold) = route(1), route(0)
-    return (bid, ask, buy, sell, bought, sold, bid_venue, ask_venue, asset, len(books), *source)
+    heads = [c.head for c in copies]
+    return (*heads, bid, ask, buy, sell, bought, sold, bid_venue, ask_venue, asset, len(books), *source)
 
 
 def truth(directory, used):
@@ -177,7 +179,7 @@ def truth(directory, used):
     """
     frames, snapshots = [{} for _ in range(48)], [{} for _ in range(48)]
     for name in "AB":
-        for _, _, _, src, stream, kind, _, payload in records(directory, name):
+        for _, _, _, src, stream, kind, _, _, payload in records(directory, name):
             if kind in (FRAME, SNAPSHOT):
                 (frames if kind == FRAME else snapshots)[stream].setdefault(src, payload)
     false = 0
@@ -211,7 +213,7 @@ def check(directory):
     follow, wrong, checked, used = {}, 0, 0, {}
     for at in range(0, len(audit), QUOTE.size):
         a, b, *answer = QUOTE.unpack_from(audit, at)
-        asset = answer[8]
+        asset = answer[10]
         copies = follow.get(asset)
         if copies is None or copies[0].seq > a or copies[1].seq > b:
             copies = follow[asset] = [Copy(directory, "A", asset), Copy(directory, "B", asset)]
@@ -220,7 +222,7 @@ def check(directory):
                 pass
         checked += 1
         wrong += quote(copies, asset) != tuple(answer)
-        for v, source in enumerate(answer[10:]):
+        for v, source in enumerate(answer[12:]):
             if source != 2:
                 stream = v * 12 + asset
                 book = copies[source].books[stream]
@@ -231,7 +233,7 @@ def check(directory):
             pass
     # Once everything is quiet the board must match the end of the logs.
     late = [QUOTE.unpack(q)[2:] for q in shown]
-    late = sum(quote(copies, q[8]) != q for q in late)
+    late = sum(quote(copies, q[10])[2:] != q[2:] for q in late)
     books = {}
     for i in range(48):
         source = pick(copies, i)

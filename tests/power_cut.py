@@ -56,10 +56,17 @@ def restart(build, directory, live):
         p.kill()
         p.wait()
     said.close()
-    damaged = tool(build, "verify", directory)["damaged"]
+    proof = tool(build, "verify", directory)
+    damaged, wrong = proof["damaged"], proof["answers_wrong"]
     last = (directory / "said").read_text().strip().splitlines()
-    if dead or damaged != [0, 0] or lost > RATE * 1.3:
-        return {"would_not_start": dead, "damaged": damaged, "records_lost": lost, "said": last[0]}
+    if dead or wrong or damaged != [0, 0] or lost > RATE * 1.3:
+        return {
+            "would_not_start": dead,
+            "damaged": damaged,
+            "answers_wrong": wrong,
+            "records_lost": lost,
+            "said": last[0],
+        }
     return None
 
 

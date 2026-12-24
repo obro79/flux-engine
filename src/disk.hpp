@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <filesystem>
@@ -36,22 +37,6 @@ inline void reserve(int fd, u64 have, u64 bytes) {
   if (ftruncate(fd, off_t(bytes))) fail("size a new file");
 }
 
-// Only one program at a time may do some jobs. Holds a lock for life. The
-// system lets go of it however the program ends.
-class Lock {
-  int fd_;
-
- public:
-  Lock(const std::string& dir, const std::string& name, const char* busy) {
-    std::filesystem::create_directories(dir);
-    fd_ = ::open((dir + "/" + name + ".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (fd_ < 0 || flock(fd_, LOCK_EX | LOCK_NB)) fail(busy);
-  }
-  Lock(const Lock&) = delete;
-  ~Lock() { close(fd_); }
-  int fd() const { return fd_; }
-};
-
 // Puts a file on the disk itself. On macOS fsync stops at the drive's own cache,
 // which a power cut empties. The full version empties that cache too. It takes
 // about 5 ms, so never call it on the live path.
@@ -61,6 +46,39 @@ inline void sync_disk(int fd) {
 #endif
   if (fsync(fd)) fail("sync to disk");
 }
+// An open file, closed however we leave. Makes its folder too, if it may make the file.
+struct File {
+  int fd;
+  File(const std::string& path, int how) {
+    if (how & O_CREAT) std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+    if ((fd = ::open(path.c_str(), how | O_CLOEXEC, 0644)) < 0) fail("open " + path);
+  }
+  File(const File&) = delete;
+  ~File() { close(fd); }
+};
+// Gives a finished file its real name, over an old one if there is one. A name
+// belongs to the folder, so the folder has to reach the disk too.
+inline void put_in_place(const std::string& from, const std::string& to) {
+  if (rename(from.c_str(), to.c_str())) fail("rename " + from);
+  sync_disk(File(to.substr(0, to.rfind('/')), O_RDONLY).fd);
+}
+
+// Only one program at a time may do some jobs. Holds a lock for life. The system
+// lets go of it however the program ends. Without a name it locks the folder
+// itself, which needs no new file and so works on a full disk. Everyone who reads
+// old log files shares that one. Whoever deletes them must have it alone.
+class Lock {
+  File file_;
+
+ public:
+  Lock(const std::string& dir, const std::string& name, const std::string& busy, int how = LOCK_EX | LOCK_NB)
+      : file_(name.empty() ? dir : dir + "/" + name + ".lock", name.empty() ? O_RDONLY : O_RDWR | O_CREAT) {
+    if (!flock(file_.fd, how)) return;
+    if (errno != EWOULDBLOCK) fail("lock " + dir + " " + name);  // Only that one means that somebody has it.
+    errno = 0, fail(busy);
+  }
+  int fd() const { return file_.fd; }
+};
 
 // Makes this thread the owner of a core: it will spin instead of sleeping.
 // Waking a sleeping thread costs tens of microseconds, sometimes milliseconds.
@@ -128,12 +146,36 @@ class Map {
   size_t size() const { return size_; }
   int fd() const { return fd_; }
   // The commit word at a position. Seeing it means seeing everything before it.
-  u64 word(size_t at) const { return __atomic_load_n(reinterpret_cast<const u64*>(at_ + at), __ATOMIC_ACQUIRE); }
+  // Past the end there is nothing, the same as an empty place.
+  u64 word(size_t at) const { return at + 8 <= size_ ? __atomic_load_n(reinterpret_cast<const u64*>(at_ + at), __ATOMIC_ACQUIRE) : 0; }
   void commit(size_t at, u64 w) { __atomic_store_n(reinterpret_cast<u64*>(at_ + at), w, __ATOMIC_RELEASE); }
+  // Forces part of it onto the disk. `through` is a file nobody writes to: asking
+  // through this one would freeze whoever is writing to it.
+  void save(size_t from, size_t end, int through) const {
+    if (msync(at_ + from, end - from, MS_SYNC)) fail("sync file");
+    sync_disk(through);
+  }
 
  private:
   int fd_ = -1;
   size_t size_ = 0;
   char* at_ = nullptr;
 };
+
+// Makes a whole new file: `start`, then zeros. Its space is really reserved, so a
+// full disk is an error here and not a crash later. It gets its name last, when
+// all of it is on the disk. Takes about 50 ms for 64 MB.
+inline Map make_file(const std::string& path, u64 bytes, std::string_view start = {}) {
+  const std::string unnamed = path + ".new";
+  File file(unnamed, O_RDWR | O_CREAT | O_TRUNC);
+  reserve(file.fd, 0, bytes);
+  Map m(dup(file.fd), bytes, true);
+  memset(std::copy(start.begin(), start.end(), m.data()), 0, bytes - start.size());
+  m.save(0, bytes, file.fd);
+  put_in_place(unnamed, path);
+  // Saving a page takes away the right to write to it. The first write to it then
+  // costs 2 us, and 1 ms on a bad day. Pay for that here, not on the live path.
+  for (size_t at = 0; at < bytes; at += 4096) __atomic_fetch_or(reinterpret_cast<u64*>(m.data() + at), 0, __ATOMIC_RELAXED);
+  return m;
+}
 }  // namespace flux

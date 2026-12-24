@@ -1,8 +1,6 @@
 // Coming back after a crash: saving the state, finding a saved one that belongs
 // to these logs, and reading the rest of them on many cores.
 #pragma once
-#include <atomic>
-#include <barrier>
 #include <future>
 
 #include "engine.hpp"
@@ -11,7 +9,7 @@ namespace flux {
 // A checkpoint is a saved State and the place in each log it had reached, so a
 // restart reads only what came after. Written beside the old one, then renamed.
 namespace checkpoint {
-inline constexpr u64 kMagic = 0x34304b4358554c46;  // FLUXCK04
+inline constexpr u64 kMagic = 0x35304b4358554c46;  // FLUXCK05
 inline void save(const std::string& path, const State& s, const std::array<Place, 2>& at) {
   std::vector<char> out;
   auto put = [&](const auto& v) { out.insert(out.end(), reinterpret_cast<const char*>(&v), reinterpret_cast<const char*>(&v + 1)); };
@@ -19,7 +17,7 @@ inline void save(const std::string& path, const State& s, const std::array<Place
   for (size_t i = 0; i < 2; i++) {
     const Side& x = s.side[i];
     put(at[i]);
-    put(x.seq), put(x.bad), put(x.updates), put(x.last), put(x.boot), put(u64(x.ended));
+    put(x.seq), put(u64(x.head)), put(x.bad), put(x.updates), put(x.last), put(x.boot), put(u64(x.ended));
     for (const Book& b : x.book) {
       put(u64(b.valid)), put(b.next), put(b.stamp), put(b.heard), put(b.channel), put(b.src), put(b.pdec), put(b.qdec);
       for (auto& v : b.side) {
@@ -31,20 +29,14 @@ inline void save(const std::string& path, const State& s, const std::array<Place
   }
   put(u64(crc32(out.data(), out.size())));
   std::string tmp = path + ".tmp";
-  int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-  if (fd < 0) fail("write checkpoint");
-  try {
-    for (size_t done = 0; done < out.size();) {
-      ssize_t n = write(fd, out.data() + done, out.size() - done);
-      if (n <= 0) fail("write checkpoint");
-      done += size_t(n);
-    }
-    sync_disk(fd);
-  } catch (...) {
-    close(fd);
-    throw;
+  File file(tmp, O_WRONLY | O_CREAT | O_TRUNC);
+  for (size_t done = 0; done < out.size();) {
+    ssize_t n = write(file.fd, out.data() + done, out.size() - done);
+    if (n <= 0) fail("write " + tmp);
+    done += size_t(n);
   }
-  if (close(fd) || rename(tmp.c_str(), path.c_str())) fail("save checkpoint");
+  sync_disk(file.fd);
+  put_in_place(tmp, path);
 }
 // False if there is none or it is damaged. Then nothing was changed.
 inline bool load(const std::string& path, State& s, std::array<Place, 2>& at) {
@@ -66,7 +58,7 @@ inline bool load(const std::string& path, State& s, std::array<Place, 2>& at) {
   for (size_t i = 0; i < 2; i++) {
     Side& x = s.side[i];
     get(at[i]);
-    get(x.seq), get(x.bad), get(x.updates), get(x.last), get(x.boot), get(n), x.ended = n;
+    get(x.seq), get(n), x.head = u32(n), get(x.bad), get(x.updates), get(x.last), get(x.boot), get(n), x.ended = n;
     for (Book& b : x.book) {
       get(n), b.valid = n;
       get(b.next), get(b.stamp), get(b.heard), get(b.channel), get(b.src), get(b.pdec), get(b.qdec);
@@ -111,64 +103,87 @@ inline bool restore(const std::string& dir, State& s, std::array<Place, 2>& at, 
 }
 }  // namespace checkpoint
 
-// Brings a state from a checkpoint, or from nothing, up to the end of both logs
+// A log that may be damaged. There are two so that one can fail: whoever reads
+// them goes on with the other, exactly as if this one had never been read.
+struct Checked {
+  LogReader log;
+  std::string wrong;  // Nothing more is read once this says something.
+  Checked(const std::string& dir, size_t side, const Place& at) : log(dir, char('A' + side), at) {}
+  bool next(Rec& r, const char*& payload, u32 mine = ~0u) {
+    try {
+      return wrong.empty() && log.next(r, payload, mine);
+    } catch (const std::exception& e) {
+      return wrong = e.what(), false;
+    }
+  }
+  Place place() const { return wrong.empty() ? log.place() : Place{}; }
+};
+
+// Everything an engine has when it is about to go live.
+struct Start {
+  State state;
+  std::array<Place, 2> at{};
+  std::array<std::string, 2> wrong;  // Why a log cannot be read. Its side is then empty.
+  bool checkpoint = false;           // Whether one was used.
+  u64 records = 0;                   // How many were read after it.
+};
+
+// Brings the state from a checkpoint, or from nothing, up to the end of both logs
 // on many cores. A book depends on one market in one log and nothing else, so
 // here the two logs are split up as well as the assets. The result is what one
-// thread reading everything would have, and the live workers start from it. If a
-// log is damaged its side is left empty, and what was wrong with it is returned.
-inline std::array<std::string, 2> rebuild(const std::string& dir, State& state, std::array<Place, 2>& at, size_t per_log) {
+// thread reading everything would have, and the live workers start from it.
+inline std::unique_ptr<Start> rebuild(const std::string& dir, bool newest, size_t per_log) {
   struct Part {
     size_t s;
     u32 mine;
     State state;
-    Place at;
-    std::future<void> done;
-  };
-  // The logs may still be growing, so parts stop at different records. They
-  // wait for each other, then all go on to the furthest one anybody reached.
-  struct Meeting {
-    std::atomic<u64> end = 0;
-    std::barrier<> all;
-    explicit Meeting(size_t n) : all(ptrdiff_t(n)) {}
-  };
-  std::array<Meeting, 2> meeting{Meeting(per_log), Meeting(per_log)};
-  std::vector<std::unique_ptr<Part>> parts;
-  for (size_t s = 0; s < 2; s++)
-    for (u32 mine : split(per_log)) {
-      parts.push_back(std::make_unique<Part>());
-      parts.back()->s = s, parts.back()->mine = mine, parts.back()->at = at[s];
-      parts.back()->state.take(state, s, mine);
-    }
-  for (auto& part : parts)
-    part->done = std::async(std::launch::async, [&dir, &p = *part, &m = meeting[part->s]] {
-      LogReader log(dir, char('A' + p.s), p.at);
+    Checked log;
+    void read(u64 end) {
       Rec r;
       const char* payload;
-      bool met = false;
-      try {
-        while (log.next(r, payload, p.mine)) p.state.apply(int(p.s), r, payload);
-        for (u64 end = m.end; end < log.seq() && !m.end.compare_exchange_weak(end, log.seq());) {
-        }
-        met = true;
-        m.all.arrive_and_wait();
-        while (log.seq() < m.end && log.next(r, payload, p.mine)) p.state.apply(int(p.s), r, payload);
-      } catch (...) {
-        if (!met) m.all.arrive_and_drop();  // Damage. Do not leave the others waiting.
-        throw;
-      }
-      p.at = log.place();
-    });
-  std::array<std::string, 2> wrong;
-  for (auto& p : parts) {
-    try {
-      p->done.get();
-      state.take(p->state, p->s, p->mine), at[p->s] = p->at;
-    } catch (const std::exception& e) {
-      wrong[p->s] = e.what();
+      while (state.side[s].seq < end && log.next(r, payload, mine)) state.apply(int(s), r, payload);
     }
+  };
+  for (int tries = 0;; tries++) {
+    auto out = std::make_unique<Start>();
+    out->checkpoint = checkpoint::restore(dir, out->state, out->at, newest);
+    std::vector<std::unique_ptr<Part>> parts;
+    for (size_t s = 0; s < 2; s++)
+      for (u32 mine : split(per_log)) {
+        parts.push_back(std::unique_ptr<Part>(new Part{s, mine, {}, {dir, s, out->at[s]}}));
+        parts.back()->state.take(out->state, s, mine);
+      }
+    auto all_read = [&](std::array<u64, 2> end) {
+      std::vector<std::future<void>> running;
+      for (auto& p : parts) running.push_back(std::async(std::launch::async, [&p = *p, end = end[p->s]] { p.read(end); }));
+      for (auto& f : running) f.get();
+    };
+    // The logs may still be growing, so the parts stop at different records. Then
+    // all of them go on to the furthest one that any of them reached.
+    all_read({~u64(0), ~u64(0)});
+    std::array<u64, 2> end{};
+    for (auto& p : parts) end[p->s] = std::max(end[p->s], p->state.side[p->s].seq);
+    all_read(end);
+    // Every part must now have stopped at the very same record. If not, a recorder
+    // repaired the log meanwhile and they have read two different ones. Start again.
+    bool mixed = false;
+    for (size_t s = 0; s < 2; s++) {
+      std::string& wrong = out->wrong[s];
+      const Place from = out->at[s], stop = parts[s * per_log]->log.place();
+      bool differ = false;
+      for (size_t i = s * per_log; i < (s + 1) * per_log; i++) {
+        Part& p = *parts[i];
+        if (!p.log.wrong.empty()) wrong = p.log.wrong;
+        differ |= p.log.place() != stop;
+        out->state.take(p.state, s, p.mine);
+      }
+      out->at[s] = stop;
+      out->records += stop.seq - std::min(from.seq, stop.seq);
+      if (!wrong.empty()) out->state.side[s] = Side{}, out->at[s] = {};
+      mixed |= wrong.empty() && differ;
+    }
+    if (!mixed) return out;
+    if (tries == 9) throw std::runtime_error("a log was replaced every time it was read");
   }
-  for (size_t s = 0; s < 2; s++)
-    if (!wrong[s].empty()) state.side[s] = Side{}, at[s] = {};
-  return wrong;
 }
 }  // namespace flux

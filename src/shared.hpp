@@ -16,7 +16,9 @@ namespace flux {
 // Numbers the starts of the machine, because the clock begins again at each one.
 // The first program to ask after a start writes down the next number, and all
 // the others read it. Usually it is the time of day, so it still goes up if the
-// file is lost, and it also goes up if the time of day is wrong.
+// file is lost, and it also goes up if the time of day is wrong. If the file is
+// lost without a restart, programs already running have a lower number and look
+// dead to the others. Only starting them again helps, so that is said out loud.
 inline i64 boot_number(const std::string& dir) {
   char machine[64]{}, text[128]{}, id[64]{};
 #if defined(__APPLE__)
@@ -27,16 +29,19 @@ inline i64 boot_number(const std::string& dir) {
   if (!f || fscanf(f, "%63s", machine) != 1) fail("ask which start of the machine this is");
   fclose(f);
 #endif
-  int fd = ::open((dir + "/boot").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-  if (fd < 0 || flock(fd, LOCK_EX) || pread(fd, text, sizeof text - 1, 0) < 0) fail("read the boot number");
+  const File file(dir + "/boot", O_RDWR | O_CREAT);
+  const int fd = file.fd;
+  if (flock(fd, LOCK_EX) || pread(fd, text, sizeof text - 1, 0) < 0) fail("read the boot number");
   long long number = 0;
-  if (sscanf(text, "%63s %lld", id, &number) != 2 || strcmp(id, machine)) {
+  const bool old = sscanf(text, "%63s %lld", id, &number) == 2;
+  if (!old && (!log_files(dir, 'A').empty() || !log_files(dir, 'B').empty()))
+    fprintf(stderr, "%s/boot was lost. If a recorder is running, restart it, or its prices are not used\n", dir.c_str());
+  if (!old || strcmp(id, machine)) {
     number = std::max<long long>(number + 1, time(nullptr));
     int size = snprintf(text, sizeof text, "%s %lld\n", machine, number);
     if (pwrite(fd, text, size_t(size), 0) != size) fail("write the boot number");
     sync_disk(fd);
   }
-  close(fd);
   return number;
 }
 
@@ -44,14 +49,12 @@ template <class T>
 class Shared {
  public:
   Shared(const std::string& path, bool write) {
-    int fd = ::open(path.c_str(), write ? O_RDWR | O_CREAT | O_CLOEXEC : O_RDONLY | O_CLOEXEC, 0644);
-    if (fd < 0) fail("open " + path);
+    const File file(path, write ? O_RDWR | O_CREAT : O_RDONLY);
     struct stat s;
-    if (fstat(fd, &s)) fail("stat " + path);
-    if (write) reserve(fd, u64(s.st_size), sizeof(T));
+    if (fstat(file.fd, &s)) fail("stat " + path);
+    if (write) reserve(file.fd, u64(s.st_size), sizeof(T));
     if (!write && size_t(s.st_size) < sizeof(T)) errno = 0, fail(path + " is too small");
-    void* p = mmap(nullptr, sizeof(T), write ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, fd, 0);
-    close(fd);
+    void* p = mmap(nullptr, sizeof(T), write ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, file.fd, 0);
     if (p == MAP_FAILED) fail("map " + path);
     at_ = static_cast<T*>(p);
   }
@@ -87,6 +90,7 @@ class alignas(128) Slot {
     for (size_t i = 0; i < kWords; i++) word_[i].store(w[i], std::memory_order_relaxed);
     version_.store(v + 2, std::memory_order_release);
   }
+  // False if the writer was killed half way, or never pauses.
   bool read(T& out) const {
     for (int tries = 0; tries < 1000; tries++) {
       u64 v = version_.load(std::memory_order_acquire);
@@ -96,7 +100,7 @@ class alignas(128) Slot {
       std::atomic_thread_fence(std::memory_order_acquire);
       if (version_.load(std::memory_order_relaxed) == v) {
         memcpy(&out, w.data(), sizeof out);
-        return v != 0;  // Zero means nothing was ever written.
+        return true;  // All zeros if nothing was ever written.
       }
     }
     return false;
@@ -110,9 +114,10 @@ struct Status {
   i64 last[2];
   u64 published, merged;  // `merged` counts changes folded into a later answer.
   i64 at;                 // This worker's own heartbeat.
-  u64 ready;              // Caught up, and records are still arriving.
+  u64 ready;              // Caught up, and records are still arriving. A dead engine cannot take this back, so look at `at` too.
   u64 gone[2];            // This log is damaged. Answers use only the other.
   u64 unsaved;            // Answers the audit file has no room for, all workers together.
+  u64 file[2];            // The oldest file of each log this worker still reads. Zero while it is starting: it may need them all.
 };
 struct Worker {
   Slot<Status> status;
