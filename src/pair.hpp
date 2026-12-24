@@ -280,10 +280,11 @@ class Pair : public Node {
   }
   void lose_place() { match_ = 0, probe_ = last(), sent_ = 0; }
   bool here(World& w) const { return w.now() - heard_[other_] < config_.quiet; }
-  // One batch at a time. What arrives meanwhile makes the next batch bigger. It is
-  // sent again if no answer comes. Not sooner than this, or a slow line would only
-  // carry the same batch again and again.
-  bool in_flight(World& w) const { return here(w) && sent_ > probe_ && w.now() - sent_at_ < config_.quiet; }
+  // One batch at a time. What arrives meanwhile makes the next batch bigger. If the
+  // partner still speaks but never answers this one, it was lost, and is sent again.
+  // If it is only slow, the partner falls silent first. So wait longer than that, or
+  // a slow line would carry the same batch again and again.
+  bool in_flight(World& w) const { return here(w) && sent_ > probe_ && w.now() - sent_at_ < 2 * config_.quiet; }
   bool can_stream(World& w) const { return here(w) && match_ == probe_ && probe_ < last() && !in_flight(w); }
   void append_to(World& w, NodeId to, bool records) {
     Msg m{};
