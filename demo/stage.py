@@ -1,33 +1,25 @@
-"""Keeps a run going, breaks things on request, times each recovery and collects proof.
+"""Keeps a run going, accepts presses, tells the page what is true now, and collects proof.
 
-Where each claim on the page comes from:
-  a recorder is back       a new connection, then a real message, in its own log
-  a recorder is saving     a real message in its own log within the last second
-  a drop was noticed       a fresh list for a market whose numbers had a hole
-  the engine is back       "tool view": ready, beating, and using new messages
-  sent, lost and wrong     "tool verify", which reads both logs from the start
+a recorder is saving     a real message in its own log within the last second
+sent, lost and wrong     "tool verify", which reads both logs from the start
 """
 
 import collections
 import contextlib
 import shutil
-import signal
 import tempfile
 import threading
 import time
 
+from faults import FEED_FAULTS, behind, cut, drop, freeze, kill, quiet, wait
 from programs import NORMAL, Ended, Run, now_ns
 
 RATES = {"10000": 10_000, "50000": 50_000}
 BURST = 10  # Seconds a faster rate lasts.
-DROP = 100  # Messages lost by one press.
-HOLD = 2.0  # Seconds a killed or frozen program stays that way, so it can be seen.
 FEEDS = {"A": "A", "B": "B", "both": "AB"}
-FEED_FAULTS = {"cut": "cut {}", "drop": f"drop {{}} {DROP}", "damage": "damage {}"}
 
 GAP, PER_MINUTE = 0.25, 40  # Limits on presses, for everybody together.
 IDLE = 30  # Seconds without a viewer before everything stops.
-GIVE_UP = 15  # Seconds before a recovery is reported as failed.
 SILENT_MS = 1000  # A recorder this long without a real message is not saving. One comes every 0.5 ms.
 OLD_MS = 500  # A price this old is not called current.
 
@@ -91,11 +83,11 @@ class Stage:
             if len(self.presses) == PER_MINUTE and now - self.presses[0] < 60:
                 raise Refused("That is a lot of breaking. Wait a minute, then carry on.")
             if what in FEED_FAULTS and to in FEEDS:
-                parts, job = tuple(FEEDS[to]), self.drop if what == "drop" else self.cut
+                parts, job = tuple(FEEDS[to]), drop if what == "drop" else cut
             elif what == "kill" and to in ("A", "B", "engine"):
-                parts, job = (to,), self.kill
+                parts, job = (to,), kill
             elif what == "freeze" and to == "engine":
-                parts, job = ("engine",), self.freeze
+                parts, job = ("engine",), freeze
             elif what == "rate" and to in RATES:
                 parts, job = ("speed",), self.burst
             else:
@@ -110,7 +102,7 @@ class Stage:
         with self.lock:
             self.made += 1
             others = [f for f in self.faults if f["step"] != "done"]
-            fault = {"id": self.made, "what": what, "to": to, "at": time.time(), "parts": parts, "run": self.runs}
+            fault = {"id": self.made, "what": what, "to": to, "at": time.time(), "parts": parts}
             fault |= {"step": "broken" if job else "checking", "with": [f["id"] for f in others]}
             for f in others:  # A loss can then name everything it could be due to.
                 f["with"].append(self.made)
@@ -142,9 +134,9 @@ class Stage:
         # A lost message only shows as a hole once its market speaks again.
         ended = now_ns()
         try:
-            self.wait(run, lambda: min(map(max, *(log.heard for log in run.read().values()))) > ended)
+            wait(run, lambda: min(map(max, *(log.heard for log in run.read().values()))) > ended)
             asked = time.monotonic()
-            self.wait(run, lambda: self.unread or (self.check and self.check["began"] > asked), 90, 0.05)
+            wait(run, lambda: self.unread or (self.check and self.check["began"] > asked), 90, 0.05)
         except TimeoutError:
             return False
         return not self.unread
@@ -167,89 +159,6 @@ class Stage:
             if self.busy.get(p) is fault:
                 del self.busy[p]
 
-    # The faults. Each one returns when a direct fact says the system has recovered.
-
-    @staticmethod
-    def wait(run, test, seconds=GIVE_UP, every=0.002):
-        end = time.monotonic() + seconds
-        while not (found := test()):
-            if time.monotonic() > end:
-                raise TimeoutError
-            if run.over.wait(every):
-                raise Ended
-        return found
-
-    def cut(self, run, fault):
-        since = now_ns()
-        self.shout(run, fault)
-        self.wait_feeds(run, fault, since)
-
-    def shout(self, run, fault):
-        run.say("\n".join(FEED_FAULTS[fault["what"]].format(name) for name in fault["parts"]))
-
-    def wait_feeds(self, run, fault, since):
-        """A recorder is back when its own log has a new connection and then a real message."""
-
-        def back():
-            logs = [log for name, log in run.read().items() if name in fault["parts"]]
-            return all(log.opened > since and log.spoke for log in logs) and max(log.spoke for log in logs)
-
-        fault["recovered_ms"] = (self.wait(run, back) - since) / 1e6
-
-    def drop(self, run, fault):
-        logs = [log for name, log in run.read().items() if name in fault["parts"]]
-        before, since = [log.skipped for log in logs], now_ns()
-        self.shout(run, fault)
-
-        def noticed():
-            """Nobody sends a fresh list for a market with a hole unless the engine asked for it."""
-            fresh = [t for log in logs for gap, t in tuple(log.mended) if gap > since]
-            return fresh and min(fresh)
-
-        def all_missed():
-            run.read()
-            return all(log.skipped >= n + DROP for log, n in zip(logs, before, strict=True))
-
-        self.wait(run, all_missed)
-        with contextlib.suppress(TimeoutError):  # Not noticed is worth saying, but it is not a failed recovery.
-            fault["noticed_ms"] = (self.wait(run, lambda: run.read() and noticed(), 3) - since) / 1e6
-
-    def kill(self, run, fault):
-        name, t = fault["to"], now_ns()
-        run.signal(name, signal.SIGKILL)
-        run.up[name].wait()
-        since = self.hold(run, fault, t)
-        run.start(name)
-        if name == "engine":
-            self.wait_engine(run, fault, since)
-        else:
-            self.wait_feeds(run, fault, since)
-
-    def freeze(self, run, fault):
-        t = now_ns()
-        run.signal("engine", signal.SIGSTOP)
-        since = self.hold(run, fault, t)
-        run.signal("engine", signal.SIGCONT)
-        self.wait_engine(run, fault, since)
-
-    def hold(self, run, fault, t):
-        if run.over.wait(HOLD):
-            raise Ended
-        since = now_ns()
-        fault["down_ms"] = (since - t) / 1e6
-        fault["step"] = "recovering"
-        return since
-
-    def wait_engine(self, run, fault, since):
-        """Back means answering again, and answering from what is arriving now."""
-
-        def back():
-            seen = run.tool("view", 5)
-            return seen and seen["ready"] and seen["engine_age_ms"] < 50 and self.behind(run, seen) < 60
-
-        self.wait(run, back)
-        fault["recovered_ms"] = (now_ns() - since) / 1e6
-
     def burst(self, run, fault):
         self.set_rate(run, RATES[fault["to"]])
         fault["fastest"], fault["worst_ms"] = 0, 0.0
@@ -268,16 +177,6 @@ class Stage:
 
     # What the page shows as true right now.
 
-    @staticmethod
-    def quiet(*logs):
-        """Milliseconds since any of these logs got a real message."""
-        return (now_ns() - max(log.last for log in logs)) / 1e6
-
-    def behind(self, run, seen):
-        """Age of the newest message the engine has used. Its own figure also counts the
-        recorders' ticks, which go on without any messages, so ask the logs as well."""
-        return max(seen["feed_age_ms"], self.quiet(*run.logs.values()))
-
     def recorder(self, run, name):
         fault = self.busy.get(name)
         if not run.alive(name):
@@ -286,7 +185,7 @@ class Stage:
             return fault["what"]
         if fault and fault["step"] == "recovering":
             return "returning"
-        return "silent" if self.quiet(run.logs[name]) > SILENT_MS else "ok"
+        return "silent" if quiet(run.logs[name]) > SILENT_MS else "ok"
 
     def engine(self, run, seen):
         fault = self.busy.get("engine")
@@ -322,7 +221,7 @@ class Stage:
         for name in ("A", "B", "engine"):
             with self.lock:
                 if not run.alive(name) and name not in self.busy:  # Nobody broke this. It must not pass unseen.
-                    self.begin("crash", name, (name,), self.kill)
+                    self.begin("crash", name, (name,), kill)
         idle = not self.viewers and now - self.last_viewer > IDLE
         messages = [log.messages for log in logs.values()]
         if idle or max(messages) > RUN_MESSAGES or now - run.began > RUN_SECONDS:
@@ -335,14 +234,14 @@ class Stage:
         if not seen:
             return None  # The page says for itself when it stops hearing from us.
         self.samples.append((now, messages))
-        behind, coin = self.behind(run, seen), seen["quotes"][0]
+        late, coin = behind(run, seen), seen["quotes"][0]
         parts = {n: self.recorder(run, n) for n in "AB"} | {"engine": self.engine(run, seen)}
         ready = self.check and self.check["messages"] and (seen["ready"] or self.state["phase"] == "running")
         return self.tell({
             "phase": "running" if ready else "starting", "run": self.runs, "rate": self.rate, "parts": parts,
-            "closing": bool(self.closing), "behind_ms": behind, "saving": self.saving(),
+            "closing": bool(self.closing), "behind_ms": late, "saving": self.saving(),
             "cost": coin["buy_cost"] if coin["venues"] else None, "sources": coin["venues"],
-            "price_old": parts["engine"] != "ok" or behind > OLD_MS,
+            "price_old": parts["engine"] != "ok" or late > OLD_MS,
         })  # fmt: skip
 
     def saving(self):

@@ -164,7 +164,7 @@ function proof(f) {
   const others = near(f);
   const names = others.map((g) => `“${title(g)}”`).join(" and ");
   if (p.lost_here > 0) {
-    const during = others.length ? ` It overlapped with ${names}, so the loss may come from either. It is counted only here.` : "";
+    const during = others.length ? ` It overlapped with ${names}, so the loss may come from any of these. It is counted only here.` : "";
     return ["bad", `${whole(p.lost_here)} messages lost. Neither recorder got them, so no copy exists.${during} ${answers}`];
   }
   const elsewhere = others.filter((g) => lostHere(g) > 0);
@@ -334,7 +334,8 @@ function lostTouch(why) {
   document.body.dataset.phase = "old";
   latest = null; // No button works until we hear from the server again.
   showBlocked();
-  setNow("bad", `${why} The numbers below are old. Trying again.`);
+  const old = $("sent").textContent === "–" ? "" : " The numbers below are old.";
+  setNow("bad", `${why}${old} Trying again.`);
 }
 function connect() {
   live?.close();

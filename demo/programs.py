@@ -112,7 +112,7 @@ class Run:
 
     # If this server dies without cleaning up, even by kill -9, the pipe to this
     # helper closes. It then stops the whole group with one signal and deletes the folder.
-    HELPER = 'cat; kill -9 -- "-$1"; sleep 0.3; rm -rf -- "$2"'
+    HELPER = 'cat; kill -s KILL -- "-$1"; sleep 0.3; rm -rf -- "$2"'
 
     def __init__(self, build, seed):
         self.build, self.began = build, time.monotonic()

@@ -19,6 +19,8 @@ from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ENGINE / "demo"))
+import faults  # noqa: E402
+import programs  # noqa: E402
 import server  # noqa: E402
 import stage  # noqa: E402
 
@@ -53,7 +55,7 @@ class Visitor:
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         c.request(method, path, body, {"Content-Type": "application/json", **headers})
         r = c.getresponse()
-        return r.status, r.read()
+        return r.status, r.read() if r.length is not None else b""  # /live has no end to read to.
 
     def press(self, what, to):
         time.sleep(stage.GAP + 0.02)
@@ -135,10 +137,10 @@ def one_part(v):
 def real_loss(v):
     """Drop the same messages on both feeds. Exactly that many are reported lost, once."""
     f = v.break_it("drop", "both")
-    assert f["proof"]["lost_here"] == stage.DROP, f
+    assert f["proof"]["lost_here"] == faults.DROP, f
     f = v.break_it("cut", "A")
     assert f["proof"]["lost_here"] == 0, f
-    assert v.state["total"]["lost"] == stage.DROP, v.state["total"]
+    assert v.state["total"]["lost"] == faults.DROP, v.state["total"]
     return {}
 
 
@@ -176,7 +178,7 @@ def blame(v):
     v.press("kill", "B")
     s = v.until("both proofs", lambda s: len(s["faults"]) == 4 and all_done(s))
     lines = [(f["what"], f["to"], f["proof"]["lost_here"]) for f in s["faults"]]
-    assert sum(n for *_, n in lines) == s["total"]["lost"] > stage.DROP, (s["total"], lines)
+    assert sum(n for *_, n in lines) == s["total"]["lost"] > faults.DROP, (s["total"], lines)
     assert [f["with"] for f in s["faults"]] == [[3], [4], [1], [2]], s["faults"]
     f = v.break_it("cut", "A")
     assert f["proof"]["lost_here"] == 0 and f["with"] == [], f
@@ -245,7 +247,9 @@ def hung_recorder(v):
     for name, broken in (("B", ["B"]), ("exchange", ["A", "B"])):
         v.stage.run.signal(name, signal.SIGSTOP)
         try:
-            v.until(f"{name} to show", lambda s, b=broken: [n for n in "AB" if s["parts"][n] == "silent"] == b, 5)
+            s = v.until(f"{name} to show", lambda s, b=broken: [n for n in "AB" if s["parts"][n] == "silent"] == b, 5)
+            # The recorders' ticks go on without the exchange. They must not make the price look fresh.
+            assert (s["behind_ms"] > stage.SILENT_MS) == s["price_old"] == (name == "exchange"), s
         finally:
             v.stage.run.signal(name, signal.SIGCONT)
         v.until("all well", lambda s: s["parts"]["A"] == s["parts"]["B"] == "ok", 10)
@@ -299,7 +303,7 @@ def next_run(v):
     old, sent = v.stage.run.dir, v.state["total"]["sent"]
     v.stage.run.began = 0
     s = v.until("a second run", lambda s: s.get("run") == 2 and s["phase"] == "running")
-    assert s["total"]["lost"] == stage.DROP and s["total"]["sent"] >= sent, s["total"]
+    assert s["total"]["lost"] == faults.DROP and s["total"]["sent"] >= sent, s["total"]
     assert not old.exists()
     return {}
 
@@ -339,6 +343,21 @@ def limits(v):
     return {}
 
 
+def programs_of(pid, folder):
+    """The programs this server started, and any started later in its folder. The exchange is not told the folder."""
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+    rows = [line.split(None, 2) for line in out.splitlines()]
+    return {int(p) for p, parent, command in rows if int(parent) == pid or folder in command} - {pid}
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
 def stop_while(build, press, wait, signals):
     """Runs the real server, presses something, stops it, and returns what is left."""
     temp = tempfile.mkdtemp(prefix="demo-test-")
@@ -349,10 +368,11 @@ def stop_while(build, press, wait, signals):
     v = Visitor.__new__(Visitor)
     v.port, v.state = int(p.stdout.readline().rsplit(":", 1)[1]), {"phase": "starting"}
     threading.Thread(target=v.follow, daemon=True).start()
+    ours = set()
     try:
         v.until("a first check", lambda s: s["phase"] == "running")
-        # Every program was given this folder, so its name finds them all.
-        assert running(temp) >= 5
+        ours = programs_of(p.pid, temp)
+        assert len(ours) >= 6, ours  # Five programs and the helper.
         if press:
             assert v.press(*press)[0] == 200
         time.sleep(wait)
@@ -361,17 +381,17 @@ def stop_while(build, press, wait, signals):
             p.send_signal(s)
             time.sleep(0.005)
         p.wait(30)
-        end = time.monotonic() + 3
-        while (left := (running(temp), len(list(Path(temp).rglob("*"))))) != (0, 0) and time.monotonic() < end:
+        # A normal stop is clean by the time it is over. Only after kill -9 is there a helper to wait for.
+        end = time.monotonic() + (3 if signal.SIGKILL in signals else 0)
+        while True:
+            left = {n for n in ours | programs_of(p.pid, temp) if alive(n)}, list(Path(temp).rglob("*"))
+            if left == (set(), []) or time.monotonic() > end:
+                break
             time.sleep(0.1)
-        subprocess.run(["pkill", "-9", "-f", temp])
+        for n in left[0]:
+            os.kill(n, signal.SIGKILL)
         shutil.rmtree(temp, ignore_errors=True)
-    return left
-
-
-def running(folder):
-    out = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
-    return sum(folder in line for line in out.splitlines())
+    return len(left[0]), len(left[1])
 
 
 def leaves_nothing(v):
@@ -383,6 +403,14 @@ def leaves_nothing(v):
     for name, signals in ways.items():
         left = stop_while(v.stage.build, None, 0, signals)
         assert left == (0, 0), f"{name}: {left[0]} programs and {left[1]} files left"
+    run = v.stage.run
+    v.stage.close()
+    for start in (lambda: run.start("A"), lambda: run.tool("view", 5)):
+        try:
+            start()
+            raise AssertionError("a program was started after the end")
+        except programs.Ended:
+            pass
     # A killed recorder is started again 2 seconds after the press. Stop right around then.
     for i in range(10):
         left = stop_while(v.stage.build, ("kill", "A"), 1.98 + i * 0.004, (signal.SIGTERM,))
