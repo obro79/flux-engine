@@ -125,6 +125,21 @@ struct Worker {
   alignas(128) std::atomic<i64> busy;
   std::atomic<u64> busy_seq;
   std::atomic<u64> busy_side;
+
+  // All release, all acquire. Whoever sees the next record's number then also sees the
+  // zero that end() stored before it, and so cannot find the old time a second time.
+  void begin(i64 now, u64 seq, u64 side) {
+    busy_seq.store(seq, std::memory_order_release);
+    busy_side.store(side, std::memory_order_release);
+    busy.store(now, std::memory_order_release);
+  }
+  void end() { busy.store(0, std::memory_order_release); }
+  // Since when, and what. Zero if nothing, or if it moved on during this look.
+  i64 look(u64& seq, u64& side) const {
+    const i64 since = busy.load(std::memory_order_acquire);
+    seq = busy_seq.load(std::memory_order_acquire), side = busy_side.load(std::memory_order_acquire);
+    return busy.load(std::memory_order_acquire) == since ? since : 0;
+  }
 };
 // Every quote has one writer, the worker that owns its asset.
 struct Board {
