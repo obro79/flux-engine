@@ -3,9 +3,6 @@
 // Everything here is a pure function of how far each log has been read. That is
 // what makes a replay able to check any answer the live engine ever gave.
 #pragma once
-#include <atomic>
-#include <barrier>
-#include <future>
 #include <memory>
 #include <numeric>
 
@@ -13,7 +10,7 @@
 
 namespace flux {
 struct Quote {
-  u64 pos[2];               // How much of log A and log B this answer used.
+  u64 pos[2];               // How much of log A and log B this answer used. Zero for a log that was given up on.
   i64 bid, ask;             // Best single prices across venues. Zero if none.
   i64 buy_cost, sell_cost;  // Whole cost of the asset's standard order, in hundred-millionths of a dollar.
   i64 buy_filled, sell_filled;
@@ -27,6 +24,7 @@ struct Side {
   std::array<Book, kStreams> book;
   u64 seq = 0, bad = 0, updates = 0;
   i64 last = 0;  // Arrival time of the newest record, ticks included.
+  i64 boot = 0;  // Which start of the machine that time belongs to.
   bool ended = false;
 };
 
@@ -37,6 +35,9 @@ inline constexpr i64 kStale = 1'000'000'000;
 // One market can hang while the rest tick. Over 14 recorded minutes no healthy
 // one was silent for more than 15 s, which is Bitfinex's own heartbeat.
 inline constexpr i64 kSilent = 30'000'000'000;
+// Both recorders hear the same message within a few milliseconds. This far apart
+// means one of them missed it.
+inline constexpr i64 kApart = 250'000'000;
 
 // Work is shared out by whole assets, because one answer needs all four of an
 // asset's venues. These are percentages of the engine's time, measured on 14
@@ -74,6 +75,7 @@ class State {
     if (!payload) return -1;
     if (r.kind == Open || r.kind == Close) {
       if (r.stream == kAll) {
+        if (r.sent) x.boot = r.sent;
         for (auto& b : x.book) reset(b);
         return kAssets;  // All of them.
       }
@@ -102,19 +104,28 @@ class State {
     Side &x = side[s], &y = from.side[s];
     for (size_t i = 0; i < kStreams; i++)
       if (mine >> (i % kAssets) & 1) x.book[i] = std::move(y.book[i]);
-    x.seq = y.seq, x.last = y.last, x.ended = y.ended;
+    x.seq = y.seq, x.last = y.last, x.boot = y.boot, x.ended = y.ended;
     x.bad += std::exchange(y.bad, 0), x.updates += std::exchange(y.updates, 0);
   }
 
+  bool usable(size_t s, size_t stream) const {
+    const Side &x = side[s], &y = side[1 - s];
+    const Book& b = x.book[stream];
+    // The clock starts again with the machine, so times only compare within one
+    // start of it. A copy the other has outlived by a restart is dead.
+    if (!b.valid || x.boot < y.boot) return false;
+    const i64 now = x.boot > y.boot ? x.last : std::max(x.last, y.last);
+    return now - x.last <= kStale && now - b.heard <= kSilent;
+  }
   // Both recorders carry the same feed. Use whichever copy is further along by
   // the exchange's own clock, so a slow copy can never pull prices backwards.
+  // Bitfinex sends no time, so its stamps tie. Then leave a copy that missed
+  // something. One that is late but still moving cannot be told apart.
   int pick(int stream) const {
-    const Book &a = side[0].book[size_t(stream)], &b = side[1].book[size_t(stream)];
-    const i64 now = std::max(side[0].last, side[1].last);
-    bool ga = a.valid && now - side[0].last <= kStale && now - a.heard <= kSilent;
-    bool gb = b.valid && now - side[1].last <= kStale && now - b.heard <= kSilent;
-    // Bitfinex sends no time, so its stamps tie. Leave a copy that went quiet.
-    if (ga && gb) return a.stamp != b.stamp ? b.stamp > a.stamp : b.heard - a.heard > kStale;
+    const size_t i = size_t(stream);
+    const Book &a = side[0].book[i], &b = side[1].book[i];
+    const bool ga = usable(0, i), gb = usable(1, i);
+    if (ga && gb) return a.stamp != b.stamp ? b.stamp > a.stamp : b.heard - a.heard > kApart;
     return ga ? 0 : gb ? 1 : 2;
   }
 
@@ -176,125 +187,4 @@ class State {
     b.side[1].clear();
   }
 };
-
-// A checkpoint is a saved State plus both read positions, so a restart reads
-// only what came after. Written beside the old one, then renamed over it.
-namespace checkpoint {
-inline constexpr u64 kMagic = 0x33304b4358554c46;  // FLUXCK03
-struct Where {
-  u64 index = 1, offset = 0;
-};
-inline void save(const std::string& path, const State& s, const std::array<Where, 2>& where) {
-  std::vector<char> out;
-  auto put = [&](const auto& v) { out.insert(out.end(), reinterpret_cast<const char*>(&v), reinterpret_cast<const char*>(&v + 1)); };
-  put(kMagic);
-  for (size_t i = 0; i < 2; i++) {
-    const Side& x = s.side[i];
-    put(where[i]);
-    put(x.seq), put(x.bad), put(x.updates), put(x.last), put(u64(x.ended));
-    for (const Book& b : x.book) {
-      put(u64(b.valid)), put(b.next), put(b.stamp), put(b.heard), put(b.channel), put(b.src), put(b.pdec), put(b.qdec);
-      for (auto& v : b.side) {
-        put(u64(v.size()));
-        auto p = reinterpret_cast<const char*>(v.data());
-        out.insert(out.end(), p, p + v.size() * sizeof(Level));
-      }
-    }
-  }
-  put(u64(crc32(out.data(), out.size())));
-  std::string tmp = path + ".tmp";
-  int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-  if (fd < 0) fail("write checkpoint");
-  for (size_t at = 0; at < out.size();) {
-    ssize_t n = write(fd, out.data() + at, out.size() - at);
-    if (n <= 0) fail("write checkpoint");
-    at += size_t(n);
-  }
-  if (fsync(fd) || close(fd) || rename(tmp.c_str(), path.c_str())) fail("save checkpoint");
-}
-// False if there is none or it is damaged. The caller then reads everything.
-inline bool load(const std::string& path, State& s, std::array<Where, 2>& where) {
-  FILE* f = fopen(path.c_str(), "rb");
-  if (!f) return false;
-  std::vector<char> in;
-  char chunk[1 << 16];
-  for (size_t n; (n = fread(chunk, 1, sizeof chunk, f)) > 0;) in.insert(in.end(), chunk, chunk + n);
-  fclose(f);
-  u64 sum;
-  if (in.size() < 16) return false;
-  memcpy(&sum, in.data() + in.size() - 8, 8);
-  if (crc32(in.data(), in.size() - 8) != sum) return false;
-  const char* p = in.data();
-  auto get = [&](auto& v) { memcpy(&v, p, sizeof v), p += sizeof v; };
-  u64 n;
-  get(n);
-  if (n != kMagic) return false;
-  for (size_t i = 0; i < 2; i++) {
-    Side& x = s.side[i];
-    get(where[i]);
-    get(x.seq), get(x.bad), get(x.updates), get(x.last), get(n), x.ended = n;
-    for (Book& b : x.book) {
-      get(n), b.valid = n;
-      get(b.next), get(b.stamp), get(b.heard), get(b.channel), get(b.src), get(b.pdec), get(b.qdec);
-      for (auto& v : b.side) {
-        get(n);
-        v.resize(n);
-        memcpy(static_cast<void*>(v.data()), p, n * sizeof(Level));
-        p += n * sizeof(Level);
-      }
-    }
-  }
-  return true;
-}
-}  // namespace checkpoint
-
-// Brings a state from a checkpoint, or from nothing, up to the end of both logs
-// on many cores. A book depends on one market in one log and nothing else, so
-// here the two logs are split up as well as the assets. The result is what one
-// thread reading everything would have, and the live workers start from it.
-inline void rebuild(const std::string& dir, State& state, std::array<checkpoint::Where, 2>& where, size_t per_log) {
-  struct Part {
-    size_t s;
-    u32 mine;
-    State state;
-    checkpoint::Where where;
-    std::future<void> done;
-  };
-  // The logs may still be growing, so parts stop at different records. They
-  // wait for each other, then all go on to the furthest one anybody reached.
-  struct Meeting {
-    std::atomic<u64> end = 0;
-    std::barrier<> all;
-    explicit Meeting(size_t n) : all(ptrdiff_t(n)) {}
-  };
-  std::array<Meeting, 2> meeting{Meeting(per_log), Meeting(per_log)};
-  std::vector<std::unique_ptr<Part>> parts;
-  for (size_t s = 0; s < 2; s++)
-    for (u32 mine : split(per_log)) {
-      parts.push_back(std::make_unique<Part>());
-      parts.back()->s = s, parts.back()->mine = mine, parts.back()->where = where[s];
-      parts.back()->state.take(state, s, mine);
-    }
-  for (auto& part : parts)
-    part->done = std::async(std::launch::async, [&dir, &p = *part, &m = meeting[part->s]] {
-      LogReader log(dir, char('A' + p.s), p.where.index, p.where.offset, p.state.side[p.s].seq);
-      Rec r;
-      const char* payload;
-      bool met = false;
-      try {
-        while (log.next(r, payload, p.mine)) p.state.apply(int(p.s), r, payload);
-        for (u64 end = m.end; end < log.seq() && !m.end.compare_exchange_weak(end, log.seq());) {
-        }
-        met = true;
-        m.all.arrive_and_wait();
-        while (log.seq() < m.end && log.next(r, payload, p.mine)) p.state.apply(int(p.s), r, payload);
-      } catch (...) {
-        if (!met) m.all.arrive_and_drop();  // Damage. Do not leave the others waiting.
-        throw;
-      }
-      p.where = {log.index(), log.offset()};
-    });
-  for (auto& p : parts) p->done.get();
-  for (auto& p : parts) state.take(p->state, p->s, p->mine), where[p->s] = p->where;
-}
 }  // namespace flux

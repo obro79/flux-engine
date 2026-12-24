@@ -36,7 +36,7 @@ struct Book {
   i64 stamp = 0;      // The exchange's own time for this state, in ns. Zero if it sends none.
   i64 heard = 0;      // When the recorder last got anything for this market, heartbeats included.
   i64 channel = -1;   // Bitfinex names a channel by number.
-  u64 src = 0;        // Fake exchange only: the last message applied.
+  u64 src = 0;        // Fake exchange only: the last message heard.
   int pdec = 0, qdec = 0;
 
   // Work saved from earlier messages. None of it is state: each entry holds the
@@ -562,6 +562,7 @@ inline constexpr auto kAsset = [] {  // The names with their lengths, so no mess
 inline Result apply(Book& b, const Rec& r, const char* payload) {
   Cursor c(payload, r.len);
   std::string_view asset = kAsset[r.stream % kAssets];
+  b.src = r.src;
   try {
     Result out = Result::Ignored;
     switch (r.fmt) {
@@ -571,7 +572,6 @@ inline Result apply(Book& b, const Rec& r, const char* payload) {
       case Bitfinex: out = detail::bitfinex(b, c, asset); break;
       default: throw Malformed{};
     }
-    if (out == Result::Updated) b.src = r.src;
     return out;
   } catch (const Malformed&) {
     b.valid = false;

@@ -10,11 +10,10 @@ import heapq
 import json
 import struct
 import sys
-import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from reference import ASSETS, HEADER
+from reference import ASSETS, record
 
 VENUES = ["coinbase", "kraken", "bitstamp", "bitfinex"]
 FRAME = struct.Struct("<qqHI")
@@ -40,10 +39,7 @@ def main(source, out):
     with open(out / f"A-{1:08}.log", "wb", buffering=1 << 20) as f:
         merged = heapq.merge(*(read(source, v) for v in range(4)), key=lambda m: m[0])
         for total, (mono, stream, v, payload) in enumerate(merged, 1):
-            head = bytearray(HEADER.pack(len(payload), 0, total, mono, 0, 0, stream, 1, v, 0))
-            crc = zlib.crc32(payload, zlib.crc32(head[8:], zlib.crc32(head[:4])))
-            head[4:8] = crc.to_bytes(4, "little")
-            f.write(head + payload + b"\0" * (-len(payload) % 8))
+            f.write(record(payload, total, mono, 0, 0, stream, 1, v))
     print(f"{total} messages")
 
 

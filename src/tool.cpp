@@ -8,14 +8,14 @@ using namespace flux;
 
 namespace {
 // A second reader builds the same state and saves it. The engine never pauses
-// to save anything.
+// to save anything. If a log is damaged it stops, and the last good one stays.
 int run_checkpoints(const Args& args) {
-  const std::string dir = args.str("dir"), path = dir + "/checkpoint";
+  const std::string dir = args.str("dir");
+  Lock only(dir, "checkpoint", "another checkpoint program owns this directory");
   auto state = std::make_unique<State>();
-  std::array<checkpoint::Where, 2> where{};
-  if (!checkpoint::load(path, *state, where)) *state = State{}, where = {};
-  LogReader a(dir, 'A', where[0].index, where[0].offset, state->side[0].seq);
-  LogReader b(dir, 'B', where[1].index, where[1].offset, state->side[1].seq);
+  std::array<Place, 2> at{};
+  checkpoint::restore(dir, *state, at);
+  LogReader a(dir, 'A', at[0]), b(dir, 'B', at[1]);
   std::array<LogReader*, 2> log{&a, &b};
   i64 saved = now_ns();
   while (!stopping) {
@@ -27,10 +27,38 @@ int run_checkpoints(const Args& args) {
     }
     if (now_ns() - saved > args.num("every-ms") * 1'000'000) {
       saved = now_ns();
-      checkpoint::save(path, *state, {{{a.index(), a.offset()}, {b.index(), b.offset()}}});
+      checkpoint::save(dir + "/checkpoint", *state, {a.place(), b.place()});
     }
     if (!did) usleep(1000);
   }
+  return 0;
+}
+
+// Deletes the log files that the checkpoint makes unnecessary. A copy of that
+// checkpoint is kept as the new beginning of the logs, which is where a replay,
+// or an engine whose checkpoint does not fit, then starts.
+int run_prune(const Args& args) {
+  const std::string dir = args.str("dir");
+  Lock only(dir, "prune", "another prune is running");
+  auto state = std::make_unique<State>();
+  std::array<Place, 2> at{};
+  if (!checkpoint::load(dir + "/checkpoint", *state, at)) errno = 0, fail("no checkpoint to start from, so nothing was deleted");
+  for (size_t s = 0; s < 2; s++) {
+    if (!checkpoint::fits(dir, s, at[s])) errno = 0, fail(std::string("the checkpoint does not fit log ") + char('A' + s) + ", so nothing was deleted");
+    // The record that proves the new beginning must outlive a power cut.
+    sync_disk(map_log(log_path(dir, char('A' + s), at[s].file)).fd());
+  }
+  checkpoint::save(dir + "/base", *state, at);
+  u64 deleted = 0, bytes = 0;
+  for (size_t s = 0; s < 2; s++)
+    for (u64 file : log_files(dir, char('A' + s))) {
+      if (file >= at[s].file) break;
+      const auto path = log_path(dir, char('A' + s), file);
+      bytes += std::filesystem::file_size(path);
+      std::filesystem::remove(path);
+      deleted++;
+    }
+  printf("{\"deleted\":%" PRIu64 ",\"bytes\":%" PRIu64 ",\"starts_after\":[%" PRIu64 ",%" PRIu64 "]}\n", deleted, bytes, at[0].seq, at[1].seq);
   return 0;
 }
 
@@ -68,20 +96,22 @@ int run_watch(const Args& args) {
   return 0;
 }
 
-// Reads every record of both logs, a few at a time from each in arrival order.
-template <class F>
-void merge(const std::string& dir, F&& f) {
-  LogReader a(dir, 'A'), b(dir, 'B');
-  std::array<LogReader*, 2> log{&a, &b};
-  Rec r[2];
-  const char* p[2];
-  bool have[2] = {a.next(r[0], p[0]), b.next(r[1], p[1])};
-  while (have[0] || have[1]) {
-    size_t s = !have[0] || (have[1] && r[1].t < r[0].t);
-    f(int(s), r[s], p[s]);
-    have[s] = log[s]->next(r[s], p[s]);
+// Reads a log up to its end, or to the first thing wrong with it.
+struct Checked {
+  std::unique_ptr<LogReader> log;
+  std::string wrong;
+  Checked(const std::string& dir, size_t side, const Place& at) : log(std::make_unique<LogReader>(dir, char('A' + side), at)) {}
+  bool next(Rec& r, const char*& payload, u32 mine = ~0u) {
+    try {
+      if (!wrong.empty()) return false;
+      if (log->next(r, payload, mine)) return true;
+      if (log->hole()) wrong = "finished records follow an empty place";
+    } catch (const std::exception& e) {
+      wrong = e.what();
+    }
+    return false;
   }
-}
+};
 
 void print_books(const State& state) {
   printf("\"books\":[");
@@ -105,8 +135,9 @@ void print_books(const State& state) {
   printf("]");
 }
 
-// Reads the whole run again from the start. Checks that every audited answer
-// comes out identical, and that no message is missing from both logs.
+// Reads the whole run again from the start, or from the base left by a prune.
+// Checks that every audited answer comes out identical, and that no message is
+// missing from both logs.
 int run_verify(const Args& args) {
   const std::string dir = args.str("dir");
   std::vector<Quote> audit;
@@ -114,64 +145,90 @@ int run_verify(const Args& args) {
     for (Quote q; fread(&q, sizeof q, 1, f) == 1;) audit.push_back(q);
     fclose(f);
   }
-  u64 answers = 0, wrong = 0;
+  State base;
+  std::array<Place, 2> at{};
+  checkpoint::restore(dir, base, at, false);
+  u64 answers = 0, wrong = 0, too_old = 0;
   {
     // Workers run at their own pace, so only one asset's answers are in order.
     // Follow each asset by itself.
     struct Replay {
-      std::unique_ptr<State> state;
-      std::array<std::unique_ptr<LogReader>, 2> log;
+      State state;
+      std::array<Checked, 2> log;
     };
-    std::array<Replay, kAssets> replay;
+    std::array<std::unique_ptr<Replay>, kAssets> replay;
     for (const Quote& q : audit) {
-      auto& [state, log] = replay.at(q.asset);
+      auto& now = replay.at(q.asset);
+      auto fits = [&](size_t s) {  // Position zero is always possible: it means without this log.
+        const u64 seq = now->state.side[s].seq;
+        return seq <= q.pos[s] && (!q.pos[s] || seq == now->log[s].log->seq());
+      };
       // A restarted engine answers again from an earlier point. Start over for it.
-      if (!state || state->side[0].seq > q.pos[0] || state->side[1].seq > q.pos[1]) {
-        state = std::make_unique<State>();
-        log = {std::make_unique<LogReader>(dir, 'A'), std::make_unique<LogReader>(dir, 'B')};
+      if (!now || !fits(0) || !fits(1)) {
+        now.reset(new Replay{base, {Checked(dir, 0, at[0]), Checked(dir, 1, at[1])}});
+        for (size_t s = 0; s < 2; s++)
+          if (!q.pos[s]) now->state.side[s] = Side{};
+      }
+      if (!fits(0) || !fits(1)) {
+        too_old++;
+        continue;
       }
       for (size_t s = 0; s < 2; s++) {
         Rec r;
         const char* payload;
-        while (state->side[s].seq < q.pos[s] && log[s]->next(r, payload, 1u << q.asset)) state->apply(int(s), r, payload);
+        while (now->state.side[s].seq < q.pos[s] && now->log[s].next(r, payload, 1u << q.asset)) now->state.apply(int(s), r, payload);
       }
       answers++;
-      Quote again = state->quote(q.asset);
-      wrong += again != q;
+      wrong += now->state.quote(q.asset) != q;
     }
   }
-  auto state = std::make_unique<State>();
-  std::array<std::vector<bool>, kStreams> got;
-  std::array<std::array<u64, 2>, kStreams> top{};
-  std::array<u64, 2> only{}, frames{};
-  u64 made = 0;
+  auto state = std::make_unique<State>(base);
+  std::array<Checked, 2> log{Checked(dir, 0, at[0]), Checked(dir, 1, at[1])};
   std::array<std::array<std::vector<bool>, kStreams>, 2> by;
-  merge(dir, [&](int s, const Rec& r, const char* payload) {
-    state->apply(s, r, payload);
-    if (r.kind == End) made = r.src;  // The only proof that the last messages arrived.
-    if (r.kind != Frame || !r.src || r.stream >= kStreams) return;
-    auto& v = by[size_t(s)][r.stream];
-    if (v.size() <= r.src) v.resize(r.src * 2);
-    frames[size_t(s)]++;
-    v[r.src] = true;
-    top[r.stream][0] = std::max(top[r.stream][0], r.src);
-  });
+  std::array<u64, kStreams> top{};
+  u64 made = 0;
+  // A little from each in turn. If they are still being written, reading one much
+  // later than the other would make late messages look lost.
+  for (size_t s = 0, idle = 0; idle < 2; s = 1 - s) {
+    Rec r;
+    const char* payload;
+    int n = 0;
+    for (; n < 1000 && log[s].next(r, payload); n++) {
+      state->apply(int(s), r, payload);
+      if (r.kind == End) made = r.src;  // The only proof that the last messages arrived.
+      if (r.kind != Frame || !r.src || r.stream >= kStreams) continue;
+      auto& v = by[s][r.stream];
+      if (v.size() <= r.src) v.resize(r.src * 2);
+      v[r.src] = true;
+      top[r.stream] = std::max(top[r.stream], r.src);
+    }
+    idle = n ? 0 : idle + 1;
+  }
+  std::array<u64, 2> only{};
   u64 sent = 0, missing = 0;
-  for (size_t i = 0; i < kStreams; i++)
-    for (u64 n = 1; n <= top[i][0]; n++) {
+  for (size_t i = 0; i < kStreams; i++) {
+    // Pruned logs can only vouch for what came after the base.
+    const u64 before = std::max(base.side[0].book[i].src, base.side[1].book[i].src);
+    sent += before;
+    for (u64 n = before + 1; n <= top[i]; n++) {
       bool a = n < by[0][i].size() && by[0][i][n], b = n < by[1][i].size() && by[1][i][n];
       sent++;
       missing += !a && !b;
       only[0] += a && !b;
       only[1] += b && !a;
     }
+  }
   if (made > sent) missing += made - sent;
-  printf("{\"answers_checked\":%" PRIu64 ",\"answers_wrong\":%" PRIu64 ",\"messages\":%" PRIu64 ",\"missing\":%" PRIu64
-         ",\"only_a\":%" PRIu64 ",\"only_b\":%" PRIu64 ",\"broken_a\":%" PRIu64 ",\"broken_b\":%" PRIu64 ",",
-         answers, wrong, sent, missing, only[0], only[1], state->side[0].bad, state->side[1].bad);
+  const bool bad[2] = {!log[0].wrong.empty(), !log[1].wrong.empty()};
+  for (size_t s = 0; s < 2; s++)
+    if (bad[s]) fprintf(stderr, "log %c could only be read to record %" PRIu64 ": %s\n", char('A' + s), log[s].log->seq(), log[s].wrong.c_str());
+  printf("{\"answers_checked\":%" PRIu64 ",\"answers_wrong\":%" PRIu64 ",\"answers_too_old\":%" PRIu64 ",\"messages\":%" PRIu64
+         ",\"missing\":%" PRIu64 ",\"only_a\":%" PRIu64 ",\"only_b\":%" PRIu64 ",\"broken_a\":%" PRIu64 ",\"broken_b\":%" PRIu64
+         ",\"damaged\":[%d,%d],",
+         answers, wrong, too_old, sent, missing, only[0], only[1], state->side[0].bad, state->side[1].bad, bad[0], bad[1]);
   print_books(*state);
   printf("}\n");
-  return wrong || missing;
+  return wrong || missing || bad[0] || bad[1];
 }
 
 // Raw engine speed on a finished log: read, check, apply, and answer. Any number
@@ -191,7 +248,10 @@ int run_bench(const Args& args) {
         Part p;
         while (log.next(r, payload, assets)) {
           int asset = state->apply(0, r, payload);
-          if (answer && asset >= 0 && asset < kAssets) p.check ^= u64(state->quote(asset).buy_cost);
+          if (answer && asset >= 0 && asset < kAssets) {
+            Quote q = state->quote(asset);
+            p.check += crc32(&q, sizeof q);  // Every byte of an answer. Adding does not depend on whose turn it was.
+          }
           p.records++;
           p.bytes += record_size(r.len);
         }
@@ -204,7 +264,7 @@ int run_bench(const Args& args) {
       Part all;
       for (auto& f : parts) {
         Part p = f.get();
-        all = {p.records, all.updates + p.updates, all.bad + p.bad, p.bytes, all.check ^ p.check};
+        all = {p.records, all.updates + p.updates, all.bad + p.bad, p.bytes, all.check + p.check};
       }
       double s = double(now_ns() - t) / 1e9;
       printf("{\"threads\":%zu,\"answer_every_message\":%s,\"records\":%" PRIu64 ",\"updates\":%" PRIu64 ",\"broken\":%" PRIu64
@@ -221,6 +281,9 @@ int run_view(const Args& args) {
   Shared<Board> board(args.str("dir") + "/board", false);
   // Every worker's status as one: the counts added up, and the slowest worker's
   // position and heartbeat. Ready means all of them are.
+  // From an earlier start of the machine nothing in it means anything now, and
+  // its times are from another clock.
+  const bool now = board->boot == boot_number(args.str("dir"));
   Status s{};
   const size_t workers = std::min<size_t>(board->workers, kAssets);
   for (size_t i = 0; i < workers; i++) {
@@ -232,11 +295,13 @@ int run_view(const Args& args) {
       s.last[k] = std::min(s.last[k], w.last[k]);
       s.bad[k] += w.bad[k];
     }
+    for (size_t k = 0; k < 2; k++) s.gone[k] |= w.gone[k];
     if (i) s.published += w.published, s.at = std::min(s.at, w.at), s.ready &= w.ready;
   }
-  printf("{\"workers\":%zu,\"seq\":[%" PRIu64 ",%" PRIu64 "],\"broken\":[%" PRIu64 ",%" PRIu64 "],\"published\":%" PRIu64
-         ",\"ready\":%" PRIu64 ",\"engine_age_ms\":%.3f,\"feed_age_ms\":%.3f,\"quotes\":[",
-         workers, s.seq[0], s.seq[1], s.bad[0], s.bad[1], s.published, s.ready, double(now_ns() - s.at) / 1e6,
+  if (!now) s.ready = 0, s.at = s.last[0] = s.last[1] = 0;
+  printf("{\"workers\":%zu,\"seq\":[%" PRIu64 ",%" PRIu64 "],\"broken\":[%" PRIu64 ",%" PRIu64 "],\"damaged\":[%" PRIu64 ",%" PRIu64
+         "],\"published\":%" PRIu64 ",\"unsaved\":%" PRIu64 ",\"ready\":%" PRIu64 ",\"engine_age_ms\":%.3f,\"feed_age_ms\":%.3f,\"quotes\":[",
+         workers, s.seq[0], s.seq[1], s.bad[0], s.bad[1], s.gone[0], s.gone[1], s.published, s.unsaved, s.ready, double(now_ns() - s.at) / 1e6,
          double(now_ns() - std::max(s.last[0], s.last[1])) / 1e6);
   for (int i = 0; i < kAssets; i++) {
     Quote q{};
@@ -255,11 +320,12 @@ int main(int argc, char** argv) try {
   Args args(argc - 1, argv + 1, {{"dir", ""}, {"every-ms", "1000"}, {"over-us", "100"}, {"threads", "1"}});
   stop_on_signals();
   if (what == "checkpoint") return run_checkpoints(args);
+  if (what == "prune") return run_prune(args);
   if (what == "watch") return run_watch(args);
   if (what == "verify") return run_verify(args);
   if (what == "bench") return run_bench(args);
   if (what == "view") return run_view(args);
-  fprintf(stderr, "usage: flux-tool checkpoint|watch|verify|bench|view --dir DIR\n");
+  fprintf(stderr, "usage: flux-tool checkpoint|prune|watch|verify|bench|view --dir DIR\n");
   return 2;
 } catch (const std::exception& e) {
   fprintf(stderr, "flux-tool: %s\n", e.what());

@@ -30,6 +30,7 @@ class Rig:
     def __init__(self, count, rate, seed, build=BUILD, engine=(), checkpoints=True, spin=False, tcp=False, file_mb=8):
         self.dir = Path(tempfile.mkdtemp(prefix="flux-"))
         self.depth = 25  # How many levels of each final book must be right.
+        self.history = self.dir  # Where all the logs are, from the first record on.
         self.build, self.engine, self.count, self.file_mb = build, list(engine), count, file_mb
         self.spin = ["--spin", "yes"] if spin else []
         self.port = str(self.dir / "feed")  # A Unix socket, unless asked for TCP.
@@ -133,7 +134,10 @@ class Rig:
         shorten(truth, self.depth)
         assert mine == truth, "the engine's final books differ from the exchange's"
         assert result["answers_wrong"] == 0, "a replay gave a different answer"
-        slow = reference.check(self.dir)
+        if self.history != self.dir:
+            for name in ("audit", "board"):
+                (self.history / name).hardlink_to(self.dir / name)
+        slow = reference.check(self.history)
         shorten(slow["books"], self.depth)
         assert slow["books"] == truth, "the Python version's final books differ"
         assert slow["answers_wrong"] == 0, "the Python version disagrees with a published answer"
@@ -272,6 +276,65 @@ def last(rig, rnd):
     return {"missing": missing}
 
 
+def prune(rig, rnd):
+    """Delete old log files all the time, and kill things meanwhile. Nothing still needed may go."""
+    rig.history = rig.dir / "all"  # Other names for the same files, so that Python can still read everything.
+    rig.history.mkdir()
+
+    def keep():
+        for file in rig.dir.glob("[AB]-*.log"):
+            if not (rig.history / file.name).exists():
+                (rig.history / file.name).hardlink_to(file)
+
+    deleted, kills = 0, 0
+    while min(rig.view().get("seq", [0])) < rig.count * 0.7:  # Then leave some answers for the replay to check.
+        time.sleep(rnd.uniform(0.05, 0.2))
+        keep()
+        out = subprocess.run([rig.build / "tool", "prune", "--dir", rig.dir], capture_output=True, text=True)
+        deleted += json.loads(out.stdout)["deleted"] if out.returncode == 0 else 0
+        if rnd.random() < 0.3:
+            name = rnd.choice(["engine", "checkpoint", "B"])
+            rig.kill(name)
+            kills += 1
+            if name == "engine" and rnd.random() < 0.5:
+                (rig.dir / "checkpoint").unlink(missing_ok=True)  # Then it must start from the base.
+            rig.start(name)
+    keep()
+    result = rig.stop()
+    assert result["missing"] == 0, f"{result['missing']} messages lost"
+    assert deleted > 10 and result["answers_too_old"] > 0, "too little was deleted to prove anything"
+    assert result["answers_checked"] > 10, "no answer was replayed from the pruned logs"
+    return {"deleted": deleted, "kills": kills, **result}
+
+
+def saved(rig, rnd):
+    """A finished file must reach the disk at once, also when the feed never leaves a quiet moment."""
+    if sys.platform != "darwin":
+        rig.wait("the exchange to finish", rig.done)
+        return {"skipped": "only macOS can watch the sync"}
+    here = Path(__file__).parent
+    recorder = rig.dir / "recorder"  # The real one, but each sync leaves a note beside the file.
+    command = ["c++", "-std=c++20", "-O1", "-march=native", "-pthread", "-include", here / "slow_sync.h"]
+    subprocess.run([*command, here.parent / "src/recorder.cpp", "-o", recorder], check=True)
+    rig.kill("A")
+    command = [recorder, "--name", "A", "--port", rig.port, "--file-mb", "1", "--dir", rig.dir]
+    rig.up["A"] = subprocess.Popen(command, stderr=rig.errors)
+
+    def used(n):
+        file = rig.dir / f"A-{n:08}.log"
+        return file.exists() and open(file, "rb").read(8) not in (b"", bytes(8))
+
+    first = max(int(file.name[2:10]) for file in rig.dir.glob("A-*.log") if used(int(file.name[2:10])))
+    late = []
+    for n in range(first, first + 4):
+        rig.wait(f"file {n + 1}", lambda n=n: used(n + 1))
+        start = time.monotonic()
+        rig.wait(f"file {n} to be saved", lambda n=n: (rig.dir / f"A-{n:08}.log.synced").exists())
+        late.append(round((time.monotonic() - start) * 1000))
+    assert max(late) < 400, f"a finished file waited {max(late)} ms to be saved"
+    return {"saved_after_ms": late}
+
+
 def flood(rig, rnd):
     """Send far more than it can answer one by one. Keep everything, answer with the newest."""
     rig.wait("the exchange to finish", rig.done)
@@ -307,6 +370,8 @@ TESTS = {
     "orphan": (orphan, dict(count=20_000, rate=30_000)),
     "header": (header, dict(count=250_000, rate=20_000)),
     "last": (last, dict(count=20_000, rate=30_000)),
+    "prune": (prune, dict(count=150_000, rate=25_000, file_mb=1)),
+    "saved": (saved, dict(count=300_000, rate=5_000, file_mb=1)),
     "flood": (flood, dict(count=300_000, rate=5_000_000)),
 }
 

@@ -10,34 +10,40 @@ int main(int argc, char** argv) try {
             {{"dir", ""}, {"name", ""}, {"port", ""}, {"file-mb", "64"}, {"sync-ms", "1000"}, {"spin", "no"}, {"cpu", "-1"}});
   stop_on_signals();
   const char name = args.str("name").at(0);
-  const bool spin = args.str("spin") == "yes";  // Costs a whole core, and removes the wait to be woken.
+  const bool spin = args.yes("spin");  // Costs a whole core, and removes the wait to be woken.
+  if (!spin && args.num("cpu") >= 0) fprintf(stderr, "--cpu is only used with --spin yes\n");
   const i64 sync_ns = args.num("sync-ms") * 1'000'000;
   LogWriter log(args.str("dir"), name, u64(args.num("file-mb")) << 20);
   Shared<Requests> requests(args.str("dir") + "/" + name + ".requests", true);
   std::array<u32, kStreams> asked{};
   for (size_t i = 0; i < kStreams; i++) asked[i] = requests->want[i].load();
   fprintf(stderr, "recorder %c: starting after record %llu%s%s\n", name, (unsigned long long)log.seq(),
-          log.damage().empty() ? "" : ". DAMAGED file cut, copy kept at ", log.damage().c_str());
-
-  if (spin) own_core(int(args.num("cpu")));
+          log.damage().empty() ? "" : ". DAMAGED, so it was cut there. The whole file is kept at ", log.damage().c_str());
 
   int fd = -1;
   size_t have = 0;
   std::vector<char> buf(4 << 20);
   i64 heard = 0, ticked = 0, synced = now_ns(), retry = 0, wait = 20'000'000, looked = 0;
-  auto mark = [&](Kind kind, u16 stream) {
+  const i64 boot = boot_number(args.str("dir"));
+  auto mark = [&](Kind kind) {
     Rec r{};
     r.kind = kind;
-    r.stream = stream;
+    r.stream = kAll;
     r.t = now_ns();
+    r.sent = boot;
     log.add(r, nullptr);
   };
+  // Every book in this log came over a link that is gone. Say so before anything
+  // else, because from here on our ticks tell readers that this copy is alive.
+  mark(Close);
+  if (spin) own_core(int(args.num("cpu")));
+
   auto hang_up = [&](const char* why) {
     fprintf(stderr, "recorder %c: %s\n", name, why);
     close(fd);
     fd = -1;
     have = 0;
-    mark(Close, kAll);  // Every book from this copy is now unusable, and says so.
+    mark(Close);  // Every book from this copy is now unusable, and says so.
     retry = now_ns() + wait;
     wait = std::min<i64>(wait * 2, 2'000'000'000);
   };
@@ -54,7 +60,7 @@ int main(int argc, char** argv) try {
       } else {
         tune(fd);
         heard = now;
-        mark(Open, kAll);
+        mark(Open);
       }
     }
     if (fd >= 0) {
@@ -109,24 +115,25 @@ int main(int argc, char** argv) try {
         hang_up("feed closed");
       } else if (now - heard > 2'000'000'000) {
         hang_up("feed silent for two seconds");
-      } else {
-        log.tidy();
-      }
-      // Requests are rare and can wait a millisecond. Messages cannot.
-      const bool look = now - looked > 1'000'000;
-      if (look) looked = now;
-      for (u16 i = 0; i < kStreams && look && fd >= 0; i++) {
-        u32 want = requests->want[i].load(std::memory_order_relaxed);
-        if (want != asked[i] && send(fd, &i, sizeof i, 0) == sizeof i) asked[i] = want;
       }
     } else {
       usleep(5000);
     }
+    // Requests and files are rare and can wait a millisecond. Messages cannot. Do
+    // not wait for a quiet moment instead: a busy feed may never have one.
+    if (now - looked > 1'000'000) {
+      looked = now;
+      log.tidy();
+      for (u16 i = 0; i < kStreams && fd >= 0; i++) {
+        u32 want = requests->want[i].load(std::memory_order_relaxed);
+        if (want != asked[i] && send(fd, &i, sizeof i, 0) == sizeof i) asked[i] = want;
+      }
+    }
     // Ticks let readers tell a quiet market from a dead recorder.
-    if (now - ticked > 50'000'000) ticked = now, mark(Tick, kAll);
+    if (now - ticked > 50'000'000) ticked = now, mark(Tick);
     if (sync_ns && now - synced > sync_ns) synced = now, log.sync();
   }
-  mark(Close, kAll);
+  mark(Close);
   log.sync(true);
   return 0;
 } catch (const std::exception& e) {

@@ -1,9 +1,8 @@
-// Crashes the unit tests did not cover: power cuts, reboots, full disks, dead
-// recorders and random kills. Each test states what must be true and fails if it
-// is not, so a failing line here is a known problem and not a broken test.
+// What must survive a power cut, a reboot, a full disk, a dead or frozen
+// program and a kill at any moment. Each test is named after what it guarantees.
 //
 //     make all build/crashes && build/crashes            every test
-//     build/crashes "power cut hole"                     the one you name
+//     build/crashes "one damaged log leaves the other serving"
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -60,8 +59,9 @@ Rec rec(size_t len, u16 stream = 0, u8 fmt = Bitstamp, i64 t = 0) {
   r.t = t;
   return r;
 }
-Rec mark(Kind kind, i64 t = 0) {
+Rec mark(Kind kind, i64 t = 0, i64 boot = 0) {
   Rec r{};
+  r.sent = boot;
   r.stream = kAll;
   r.kind = kind;
   r.t = t;
@@ -91,10 +91,11 @@ void tick(State& s, int side, u64 seq, i64 t) {
   s.apply(side, r, nullptr);
 }
 
+std::vector<pid_t> started;  // Whatever a test leaves running is stopped after it.
 pid_t start(std::vector<std::string> args, rlim_t file_limit = 0) {
   args[0] = programs + "/" + args[0];
   pid_t pid = fork();
-  if (pid) return pid;
+  if (pid) return started.push_back(pid), pid;
   if (file_limit) {
     rlimit l{file_limit, file_limit};
     setrlimit(RLIMIT_FSIZE, &l);
@@ -129,9 +130,9 @@ double field(const std::string& json, const std::string& name) {
 // ---- Power cuts. Pages reach the disk in any order, so an early page can be
 // missing while a later one survived.
 
-// A lost page in the newest file reads as zero, which recovery takes for "the
-// writer stopped here". It wipes every finished record after it. Losing them
-// may be unavoidable. Not saying so is not.
+// A lost page in the newest file reads as zero, which looks just like the end of
+// the log. The finished records after it cannot be used, but they must not
+// vanish without a word: the whole file is kept.
 int power_cut_hole() {
   Dir d;
   auto text = book(100, 1);
@@ -145,12 +146,82 @@ int power_cut_hole() {
   zero(log_path(d.path, 'A', 1), lost * size, page * 2 - lost * size);
   LogWriter w(d.path, 'A', 65536);
   CHECK(w.seq() == lost);
-  CHECK(!w.damage().empty());  // 100 finished records became `lost`, and nobody was told.
+  CHECK(!w.damage().empty());
+  LogReader kept(d.path, 'A');
+  Rec r;
+  const char* p;
+  u64 n = 0;
+  while (kept.next(r, p)) n++;
+  CHECK(n == lost && !kept.hole());
+  CHECK(more_after(map_log(w.damage()), page * 2, lost));  // The other records are still in the copy.
   return 0;
 }
 
-// The same hole one file back. Recovery only looks at the newest file, so the
-// recorder carries on happily, and every reader waits at the hole for ever.
+// The hole is in the file before the newest, whose last page was still on its
+// way to the disk. The recorder must cut there too, or no reader could ever get
+// past it. The newest file is kept under another name.
+int power_cut_previous_file() {
+  Dir d;
+  auto text = book(100, 1);
+  const size_t size = record_size(u32(text.size())), each = 65536 / size;
+  {
+    LogWriter w(d.path, 'A', 65536);
+    for (size_t i = 0; i < each * 2 + 5; i++) add(w, text);
+  }
+  const size_t last = each - 1;
+  zero(log_path(d.path, 'A', 2), last * size, 65536 - last * size);
+  LogWriter w(d.path, 'A', 65536);
+  CHECK(w.seq() == each + last && !w.damage().empty());
+  CHECK(std::filesystem::exists(log_path(d.path, 'A', 3) + ".damaged"));
+  for (int i = 0; i < 1000; i++) add(w, text);
+  LogReader r(d.path, 'A');
+  Rec x;
+  const char* p;
+  while (r.next(x, p)) {
+  }
+  CHECK(r.seq() == w.seq());
+  return 0;
+}
+
+// A reader had read past the place where a repair later cut the log. New records
+// then take the same numbers. It must not join them to what it already knows.
+int reader_past_the_cut() {
+  Dir d;
+  LogReader r(d.path, 'A'), behind(d.path, 'A');
+  Rec x;
+  const char* p;
+  const size_t size = record_size(u32(book(100, 1).size()));
+  {
+    LogWriter w(d.path, 'A', 65536);
+    for (int i = 1; i <= 10; i++) add(w, book(100, i));
+    while (r.next(x, p)) {
+    }
+    for (int i = 0; i < 3; i++) behind.next(x, p);
+  }
+  {
+    int fd = open(log_path(d.path, 'A', 1).c_str(), O_RDWR);
+    CHECK(pwrite(fd, "?", 1, off_t(5 * size + sizeof(Rec))) == 1);
+    close(fd);
+  }
+  LogWriter w(d.path, 'A', 65536);
+  CHECK(w.seq() == 5);
+  for (int i = 6; i <= 20; i++) add(w, book(200, i));
+  bool told = false;
+  try {
+    for (int i = 0; i < 300 && !told; i++, usleep(1000)) CHECK(!r.next(x, p));
+  } catch (const std::runtime_error&) {
+    told = true;
+  }
+  CHECK(told);
+  for (int i = 0; i < 300; i++, usleep(1000))  // One that had not got that far simply goes on.
+    while (behind.next(x, p)) {
+    }
+  CHECK(behind.seq() == 20);
+  return 0;
+}
+
+// A hole further back than recovery looks. The recorder carries on, because new
+// messages matter more, and every reader that comes to the hole says so.
 int power_cut_older_file() {
   Dir d;
   auto text = book(100, 1);
@@ -177,8 +248,8 @@ int power_cut_older_file() {
 
 // A checkpoint is synced to disk but the log it describes may not be. After a
 // power cut the log can end before the checkpoint's position. The recorder then
-// writes new records there, with the same numbers. If their sizes match, a
-// reader joins the new log to the old state and never notices.
+// writes new records there, with the same numbers. The checkpoint knows the CRC
+// of the last record it used, so it can tell that this is another log now.
 int checkpoint_ahead_of_log() {
   Dir d;
   const std::string path = d.path + "/checkpoint";
@@ -190,7 +261,7 @@ int checkpoint_ahead_of_log() {
     Rec x;
     const char* p;
     while (ra.next(x, p)) s->apply(0, x, p);
-    checkpoint::save(path, *s, {{{ra.index(), ra.offset()}, {1, 0}}});
+    checkpoint::save(path, *s, {ra.place(), {}});
   }
   // The last five records never reached the disk. That alone is allowed.
   size_t size = record_size(u32(book(100, 1).size()));
@@ -208,35 +279,20 @@ int checkpoint_ahead_of_log() {
     close.kind = Tick;
     for (int i = 0; i < 6; i++) w.add(close, blank.data());
   }
-  auto fresh = std::make_unique<State>(), restored = std::make_unique<State>();
-  auto follow = [&](State& s, LogReader r) {
-    Rec x;
-    const char* p;
-    while (r.next(x, p)) s.apply(0, x, p);
-  };
-  follow(*fresh, LogReader(d.path, 'A'));
-  std::array<checkpoint::Where, 2> where{};
-  if (!checkpoint::load(path, *restored, where)) return 0;  // Thrown away: correct.
-  try {
-    follow(*restored, LogReader(d.path, 'A', where[0].index, where[0].offset, restored->side[0].seq));
-  } catch (const std::exception&) {
-    return 0;  // Loud: also acceptable.
-  }
-  Quote a = fresh->quote(0), b = restored->quote(0);
-  if (a != b)
-    fprintf(stderr, "  both used record %llu. From the log: bid %lld. From the checkpoint: bid %lld\n", (unsigned long long)a.pos[0],
-            (long long)(a.bid / kOne), (long long)(b.bid / kOne));
-  CHECK(a == b);
+  auto state = std::make_unique<State>();
+  std::array<Place, 2> at{};
+  CHECK(!checkpoint::restore(d.path, *state, at));
+  CHECK(at[0].seq == 0 && state->side[0].seq == 0);  // Read it all again instead.
   return 0;
 }
 
 // The same accident with sizes that do not match. The old position now lands
-// inside a tick, on a field that is always zero for real feeds. Zero means
-// "nothing yet", so the reader waits there for ever and calls itself caught up.
+// inside a tick, on a field that is always zero for real feeds, and zero means
+// "nothing yet". A reader must not wait there for ever.
 int checkpoint_inside_a_record() {
   Dir d;
   size_t size = record_size(u32(book(100, 1).size()));
-  u64 index = 1, offset, seq;
+  Place before;
   {
     LogWriter w(d.path, 'A', 65536);
     for (int i = 1; i <= 10; i++) add(w, book(100 + i, i));
@@ -245,33 +301,35 @@ int checkpoint_inside_a_record() {
     const char* p;
     while (r.next(x, p)) {
     }
-    index = r.index(), offset = r.offset(), seq = r.seq();  // What a checkpoint remembers.
+    before = r.place();  // What a checkpoint remembers.
   }
   zero(log_path(d.path, 'A', 1), 5 * size, 5 * size);
   LogWriter w(d.path, 'A', 65536);
   for (int i = 0; i < 200; i++) w.add(mark(Tick, 12345), nullptr);
-  LogReader r(d.path, 'A', index, offset, seq);
+  LogReader r(d.path, 'A', before);
   Rec x;
   const char* p;
   try {
-    CHECK(r.next(x, p));  // 190 more records are there. "Nothing yet" is the wrong answer.
+    r.next(x, p);
   } catch (const std::runtime_error&) {
+    return 0;
   }
-  return 0;
+  fprintf(stderr, "  it did not notice\n");
+  return 1;
 }
 
 // ---- Reboots. The clock starts again near zero and the logs do not.
 
-// The first recorder back has times far below the other log's last record, so
-// the live copy looks ancient and yesterday's book looks fresh.
+// The first recorder back has times far below the other log's last record. Its
+// live copy must win all the same, because the other is from an earlier start.
 int reboot_prefers_dead_copy() {
   State s;
   const i64 before = 900'000 * kOne * 10, after = 60 * kOne * 10;  // Ten days up, then one minute.
   for (int side = 0; side < 2; side++) feed(s, side, 1, book(100, 1), kBitstampBtc, before);
   // Recorder A is back and has a new book. Recorder B is not back yet.
-  Rec open = mark(Open, after);
+  Rec open = mark(Open, after, 1);
   open.seq = 2;
-  s.apply(0, open, nullptr);
+  s.apply(0, open, "");
   feed(s, 0, 3, book(500, 2), kBitstampBtc, after);
   Quote q = s.quote(0);
   if (q.bid != 500 * kOne) fprintf(stderr, "  bid %lld from log %c, the live price is 500\n", (long long)(q.bid / kOne), char('A' + q.from[Bitstamp]));
@@ -279,8 +337,35 @@ int reboot_prefers_dead_copy() {
   return 0;
 }
 
+// The same with the real programs. Every file says "yesterday" but the first
+// recorder back, which has no feed yet. No price is right, and none is shown.
+int reboot_with_real_programs() {
+  Dir d;
+  const i64 boot = boot_number(d.path);
+  CHECK(boot_number(d.path) == boot);  // The same for everyone until the machine starts again.
+  for (char name : {'A', 'B'}) {
+    LogWriter w(d.path, name, 1 << 20);
+    w.add(mark(Open, now_ns() + 1'000'000'000'000, boot), nullptr);
+    add(w, book(100, 1), kBitstampBtc, now_ns() + 1'000'000'000'000);
+  }
+  spill(d.path + "/boot", "another-start-of-this-machine " + std::to_string(boot + 1'000'000) + "\n");
+  pid_t e = start({"engine", "--dir", d.path, "--audit-every", "0"});
+  usleep(400'000);
+  auto v = output("tool view --dir " + d.path);
+  CHECK(field(v, "ready") == 0);  // Nothing was heard since the machine started.
+  pid_t r = start({"recorder", "--dir", d.path, "--name", "A", "--port", d.path + "/feed", "--file-mb", "1"});
+  usleep(600'000);
+  v = output("tool view --dir " + d.path);
+  end(e, SIGTERM);
+  end(r, SIGKILL);
+  CHECK(boot_number(d.path) == boot + 1'000'001);  // Up by one, though the time of day is behind it.
+  if (field(v, "venues") > 0) fprintf(stderr, "  ready %g, bid %g from before the reboot\n", field(v, "ready"), field(v, "bid"));
+  CHECK(field(v, "ready") == 1 && field(v, "venues") == 0);
+  return 0;
+}
+
 // The board file outlives the engine. After a reboot its heartbeat is in the
-// future, so a dead engine's age is negative and passes any "age < limit" test.
+// future, so a dead engine's age would pass any "age < limit" test.
 int reboot_board_looks_alive() {
   Dir d;
   {
@@ -294,15 +379,14 @@ int reboot_board_looks_alive() {
   auto v = output("tool view --dir " + d.path);
   double age = field(v, "engine_age_ms");
   if (age < 0) fprintf(stderr, "  ready %g, engine age %.0f ms\n", field(v, "ready"), age);
-  CHECK(field(v, "ready") == 0 || age > 1000);
+  CHECK(field(v, "ready") == 0 && age > 1000);
   return 0;
 }
 
 // ---- Dead recorders.
 
-// A recorder killed and restarted while the feed is down writes ticks but never
-// says its books are gone. Ticks make the side look alive, so the price from
-// before the crash is served as current for as long as the feed stays down.
+// A recorder killed and restarted while the feed is down writes ticks, and ticks
+// make its side look alive. So it must first say that its old books are gone.
 int restart_while_feed_is_down() {
   Dir d;
   {
@@ -328,8 +412,8 @@ int restart_while_feed_is_down() {
   return 0;
 }
 
-// Only log A has this market. A dies. B's ticks prove A is stale, but a tick
-// changes no asset, so nobody answers again and the old answer stays up.
+// Only log A has this market. A dies. B's ticks prove A is stale, and although a
+// tick changes no asset, the old answer must come down.
 int dead_copy_stays_on_the_board() {
   Dir d;
   LogWriter a(d.path, 'A', 1 << 20), b(d.path, 'B', 1 << 20);
@@ -368,14 +452,12 @@ int both_recorders_dead() {
   usleep(2'500'000);
   auto v = output("tool view --dir " + d.path);
   end(e, SIGTERM);
-  bool good = field(v, "ready") == 1 && field(v, "venues") > 0;
-  if (good) fprintf(stderr, "  ready 1, bid %g, last heard %.0f ms ago\n", field(v, "bid"), field(v, "feed_age_ms"));
-  CHECK(!good);
+  CHECK(field(v, "ready") == 0);
   return 0;
 }
 
-// Bitfinex sends no time, so both copies tie and A always wins, even when A's
-// copy of that market stopped and B's did not.
+// Bitfinex sends no time, so both copies tie. A's copy of that market stopped
+// and B's did not, and B must win.
 int copies_disagree_without_a_stamp() {
   State s;
   const std::string hello = R"({"event":"subscribed","channel":"book","chanId":7,"symbol":"tBTCUSD"})";
@@ -399,9 +481,10 @@ int copies_disagree_without_a_stamp() {
   return 0;
 }
 
-// Two logs exist so that one can fail. One damaged record in A stops the engine,
-// and it stops again at every restart, while B is perfect.
-int one_damaged_log_stops_everything() {
+// Two logs exist so that one can fail. A record in A goes bad under a running
+// engine, or while none is running. B is perfect, so prices go on, and a replay
+// gives the same answers, with and without A.
+int one_damaged_log(bool live) {
   Dir d;
   LogWriter b(d.path, 'B', 1 << 20);
   {
@@ -409,31 +492,62 @@ int one_damaged_log_stops_everything() {
     add(a, book(100, 1), kBitstampBtc, now_ns());
     add(a, book(100, 2), kBitstampBtc, now_ns());
   }
+  auto engine = [&] {
+    pid_t pid = start({"engine", "--dir", d.path, "--audit-every", "1"});
+    usleep(300'000);
+    return pid;
+  };
+  pid_t e = live ? engine() : 0;
   auto path = log_path(d.path, 'A', 1);
   auto s = slurp(path);
-  s[record_size(u32(book(100, 1).size())) + sizeof(Rec) + 3] ^= 1;
-  spill(path, s);
-  add(b, book(100, 1), kBitstampBtc, now_ns());
-  pid_t e = start({"engine", "--dir", d.path});
-  usleep(500'000);
+  size_t size = record_size(u32(book(100, 1).size()));
+  int fd = open(path.c_str(), O_RDWR);
+  if (live) {  // One more record, whose payload was damaged on its way in.
+    Rec r;
+    memcpy(&r, s.data() + size, sizeof r);
+    r.seq = 3, r.head = head_crc(r);
+    std::string whole(reinterpret_cast<const char*>(&r), sizeof r);
+    CHECK(pwrite(fd, whole.data() + 8, whole.size() - 8, off_t(size * 2 + 8)) > 0 && pwrite(fd, whole.data(), 8, off_t(size * 2)) == 8);
+  } else {
+    CHECK(pwrite(fd, "?", 1, off_t(size + sizeof(Rec) + 3)) == 1);
+    e = engine();
+  }
+  close(fd);
+  for (int i = 0; i < 30; i++) add(b, book(200 + i, 3 + i), kBitstampBtc, now_ns()), usleep(10'000);
   bool up = alive(e);
+  auto v = output("tool view --dir " + d.path);
   if (up) end(e, SIGTERM);
-  CHECK(up);
+  CHECK(up && field(v, "bid") == 229 && v.find("\"damaged\":[1,0]") != std::string::npos);
+  v = output("tool verify --dir " + d.path);
+  CHECK(field(v, "answers_checked") > 20 && field(v, "answers_wrong") == 0);
+  CHECK(v.find("\"damaged\":[1,0]") != std::string::npos);
   return 0;
 }
+int one_damaged_log_at_start() { return one_damaged_log(false); }
+int one_damaged_log_live() { return one_damaged_log(true); }
 
 // ---- Disks.
 
 // The disk was full for a moment when the next file was being made. By the time
-// that file is needed there is plenty of room, but the old error is still kept
-// and kills the recorder.
+// that file is needed there is plenty of room, and the old error means nothing.
+void room_for_files(bool yes) {  // Without it, no file can be made or grown.
+  static rlimit was = [] {
+    rlimit l;
+    getrlimit(RLIMIT_FSIZE, &l);
+    signal(SIGXFSZ, SIG_IGN);
+    return l;
+  }();
+  rlimit l{yes ? was.rlim_cur : 512, was.rlim_max};
+  setrlimit(RLIMIT_FSIZE, &l);
+}
 int full_disk_that_recovered() {
   Dir d;
-  auto next = log_path(d.path, 'A', 2);
-  std::filesystem::create_directory(next);  // Any error will do. This one is easy to undo.
+  { LogWriter w(d.path, 'A', 4096); }
+  std::filesystem::remove(log_path(d.path, 'A', 2));
+  room_for_files(false);
   LogWriter w(d.path, 'A', 4096);
   usleep(200'000);
-  std::filesystem::remove(next);  // Room again.
+  room_for_files(true);
   std::string why;
   try {
     for (int i = 0; i < 100; i++) add(w, book(100, 1));
@@ -442,6 +556,29 @@ int full_disk_that_recovered() {
   }
   if (!why.empty()) fprintf(stderr, "  stopped at record %llu: %s\n", (unsigned long long)w.seq(), why.c_str());
   CHECK(why.empty());
+  return 0;
+}
+
+// A full disk is reported while there are still files to spare, long before one
+// is needed, and the recorder keeps trying by itself.
+int full_disk_is_reported_early() {
+  Dir d;
+  auto out = d.path + "/said";
+  fflush(stderr);
+  int real = dup(2), fake = open(out.c_str(), O_WRONLY | O_CREAT, 0644);
+  dup2(fake, 2);
+  {
+    LogWriter w(d.path, 'A', 4096);
+    room_for_files(false);
+    for (int i = 0; i < 100; i++) w.tidy(), usleep(1000);
+    room_for_files(true);
+    for (int i = 0; i < 1500; i++) w.tidy(), usleep(1000);
+  }
+  dup2(real, 2);
+  close(real), close(fake);
+  auto said = slurp(out);
+  CHECK(said.find("Will keep trying") != std::string::npos && said.find("at last") != std::string::npos);
+  CHECK(std::filesystem::exists(log_path(d.path, 'A', 4)));
   return 0;
 }
 
@@ -465,9 +602,10 @@ int torn_audit(bool check_engine) {
   auto bytes = slurp(d.path + "/audit").size();
   CHECK(bytes > 0);
   if (check_engine) {
-    CHECK(up);
+    CHECK(up && bytes % sizeof(Quote) == 0);
     return 0;
   }
+  spill(d.path + "/audit", "half an answer", "ab");  // As an engine killed while writing leaves it.
   CHECK(run(0, 1000));  // Restarted with room.
   auto v = output("tool verify --dir " + d.path);
   if (field(v, "answers_wrong") != 0)
@@ -479,27 +617,85 @@ int torn_audit(bool check_engine) {
 int full_disk_stops_engine() { return torn_audit(true); }
 int full_disk_tears_audit() { return torn_audit(false); }
 
-// Months of logs do not fit (42 GB a day each at the recorded rate), so someone
-// will delete old files. A reader that starts at file 1 must say it is gone.
+// A file that somebody deleted must not look like a log with nothing in it yet.
 int old_files_deleted() {
   Dir d;
   LogWriter w(d.path, 'A', 4096);
   for (int i = 0; i < 100; i++) add(w, book(100, 1));
-  std::filesystem::remove(log_path(d.path, 'A', 1));
-  LogReader r(d.path, 'A');
-  Rec x;
-  const char* p;
-  try {
-    CHECK(r.next(x, p));  // "Nothing yet", for ever, with files 2 onwards sitting there.
-  } catch (const std::runtime_error&) {
+  for (u64 gone : {4, 1}) {
+    std::filesystem::remove(log_path(d.path, 'A', gone));
+    LogReader r(d.path, 'A');
+    Rec x;
+    const char* p;
+    std::string why;
+    try {
+      while (r.next(x, p)) {
+      }
+    } catch (const std::runtime_error& e) {
+      why = e.what();
+    }
+    CHECK(why.find("missing") != std::string::npos);
   }
+  return 0;
+}
+
+// Months of logs do not fit (42 GB a day each at the recorded rate). Pruning
+// deletes only what the checkpoint covers. Everything still works after it:
+// recorders, a restart with or without the checkpoint, and the proof.
+int pruned_logs() {
+  Dir d;
+  auto a = std::make_unique<LogWriter>(d.path, 'A', 4096), b = std::make_unique<LogWriter>(d.path, 'B', 4096);
+  int n = 0;
+  auto write_some = [&] {
+    for (int i = 0; i < 200; i++, n++) {
+      for (auto* w : {&*a, &*b}) {
+        auto text = book(100 + n % 50, n + 1);
+        Rec r = rec(text.size(), kBitstampBtc, Bitstamp, now_ns());
+        r.src = u64(n) + 1;
+        if (n != 150 || w == &*a) w->add(r, text.data());  // B misses one.
+      }
+      if (n % 10 == 0) usleep(1000);
+    }
+  };
+  auto run = [&](std::vector<std::string> more) {
+    pid_t e = start({"engine", "--dir", d.path, "--audit-every", "1"});
+    usleep(200'000);
+    write_some();
+    usleep(200'000);
+    bool up = alive(e);
+    end(e, SIGTERM);
+    for (auto& m : more) std::filesystem::remove(d.path + "/" + m);
+    return up;
+  };
+  CHECK(output("tool prune --dir " + d.path).empty());  // No checkpoint, so it must refuse.
+  for (int round = 0; round < 3; round++) {
+    CHECK(run({}));
+    pid_t c = start({"tool", "checkpoint", "--every-ms", "50", "--dir", d.path});
+    usleep(400'000);
+    end(c, SIGKILL);
+    auto before = log_files(d.path, 'A').size();
+    CHECK(field(output("tool prune --dir " + d.path), "deleted") > 0);
+    CHECK(log_files(d.path, 'A').size() < before && log_files(d.path, 'A').front() > 1);
+    a.reset(), b.reset();  // The recorders restart too.
+    a = std::make_unique<LogWriter>(d.path, 'A', 4096), b = std::make_unique<LogWriter>(d.path, 'B', 4096);
+    CHECK(a->seq() == u64(n) && b->seq() == u64(n) - 1);
+    CHECK(run({"checkpoint"}));  // And the engine without its checkpoint, from the base.
+    auto v = output("tool verify --dir " + d.path);
+    if (field(v, "answers_wrong") != 0 || field(v, "missing") != 0) fprintf(stderr, "  %s\n", v.substr(0, 250).c_str());
+    CHECK(field(v, "answers_wrong") == 0 && field(v, "answers_checked") > 10 && field(v, "answers_too_old") > 0);
+    CHECK(field(v, "missing") == 0 && field(v, "messages") == n);
+  }
+  // A log lost from under its base is reported, and the other one still works.
+  std::filesystem::remove(log_path(d.path, 'A', log_files(d.path, 'A').front()));
+  CHECK(run({}));
+  CHECK(output("tool verify --dir " + d.path).find("\"damaged\":[1,0]") != std::string::npos);
   return 0;
 }
 
 // ---- A feed program that is frozen, not dead.
 
-// connect() waits when the other end accepts nobody. The recorder then writes no
-// ticks and ignores a polite stop, for as long as the system cares to wait.
+// connect() would wait as long as the system cares to when the other end accepts
+// nobody. The recorder must go on ticking.
 int frozen_feed_program() {
   Dir d;
   int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -530,20 +726,56 @@ int frozen_feed_program() {
   return 0;
 }
 
+// A slip in an option must not run something else than was asked for, or destroy
+// a file.
+int wrong_options() {
+  Dir d;
+  auto refused = [&](std::vector<std::string> args) {
+    pid_t pid = start(args);
+    usleep(300'000);
+    bool gone = !alive(pid);
+    end(pid, SIGKILL);
+    return gone;
+  };
+  CHECK(refused({"recorder", "--dir", d.path, "--name", "A", "--port", "1", "--spin", "on"}));
+  CHECK(refused({"engine", "--dir", d.path, "--checkpoint", "true"}));
+  CHECK(refused({"exchange", "--spin", "1", "--port", d.path + "/feed"}));
+  spill(d.path + "/notes.txt", "keep me");
+  CHECK(refused({"exchange", "--port", d.path + "/notes.txt"}) && slurp(d.path + "/notes.txt") == "keep me");
+  pid_t one = start({"exchange", "--port", d.path + "/feed"});
+  usleep(200'000);
+  CHECK(refused({"exchange", "--port", d.path + "/feed"}) && alive(one));  // In use, as TCP would say.
+  end(one, SIGKILL);
+  one = start({"exchange", "--port", d.path + "/feed"});  // Left behind by a killed run, so it can be taken.
+  usleep(200'000);
+  bool up = alive(one);
+  end(one, SIGKILL);
+  CHECK(up);
+  return 0;
+}
+
 // ---- Two of one program, and kills at any moment.
 
-int two_engines() {
+int only_one_of_each() {
   Dir d;
   LogWriter a(d.path, 'A', 1 << 20), b(d.path, 'B', 1 << 20);
   a.add(mark(Open, now_ns()), nullptr);
-  pid_t one = start({"engine", "--dir", d.path});
-  usleep(300'000);
-  pid_t two = start({"engine", "--dir", d.path});
-  usleep(300'000);
-  bool both = alive(one) && alive(two);
-  end(one, SIGTERM);
-  end(two, SIGTERM);
-  CHECK(!both);
+  for (std::vector<std::string> what : {std::vector<std::string>{"engine"}, {"tool", "checkpoint"}}) {
+    what.insert(what.end(), {"--dir", d.path});
+    pid_t one = start(what);
+    usleep(300'000);
+    pid_t two = start(what);
+    usleep(300'000);
+    bool first = alive(one), second = alive(two);
+    end(one, SIGKILL);
+    end(two, SIGKILL);
+    CHECK(first && !second);
+    one = start(what);  // A killed one leaves nothing in the way.
+    usleep(300'000);
+    first = alive(one);
+    end(one, SIGTERM);
+    CHECK(first);
+  }
   return 0;
 }
 // Why that matters: a slot is only safe with one writer.
@@ -573,8 +805,8 @@ int two_writers_tear_a_slot() {
   return 0;
 }
 
-// Killed just after leaving an untouched file for a huge record. The next start
-// sees a file that holds only "carry on in the next file" and forgets the count.
+// Killed just after closing a file, and again while the first record of the next
+// one, a huge one, was being written. The count must not start again.
 int huge_record_first() {
   Dir d;
   {
@@ -592,7 +824,7 @@ int huge_record_first() {
     std::string huge(5000, 'z');
     w.add(rec(huge.size()), huge.data());
   }
-  zero(log_path(d.path, 'A', 3), 0, 8);  // Killed again before that record was finished.
+  zero(log_path(d.path, 'A', 2), 0, 8);  // Killed again before that record was finished.
   LogWriter w(d.path, 'A', 1024);
   if (w.seq() != 4) fprintf(stderr, "  the next record would be number %llu, not 5\n", (unsigned long long)w.seq() + 1);
   CHECK(w.seq() == 4);
@@ -616,7 +848,6 @@ int random_kills() {
       LogWriter w(d.path, 'A', 1024);
       std::mt19937 mine{u32(round)};
       std::string t(8000, char('a' + round % 26));
-      w.add(mark(Open), nullptr);  // As the recorder does. A huge first record is a separate test.
       for (;;) w.add(rec(mine() % 50 ? mine() % 300 : mine() % t.size()), t.data());
     }
     i64 until = now_ns() + 2'000'000 + rnd() % 3'000'000;
@@ -628,7 +859,7 @@ int random_kills() {
   LogWriter w(d.path, 'A', 1024);
   CHECK(w.seq() == seen && w.damage().empty());
   CHECK(seen > 500);  // Slow checked builds get through less.
-  printf("     (400 kills, %llu records, %llu files)\n", (unsigned long long)seen, (unsigned long long)r.index());
+  printf("     (400 kills, %llu records, %llu files)\n", (unsigned long long)seen, (unsigned long long)r.place().file);
   return 0;
 }
 }  // namespace
@@ -638,26 +869,33 @@ int main(int argc, char** argv) {
   programs = me.find('/') == std::string::npos ? "." : me.substr(0, me.rfind('/'));
   int bad = 0;
   for (auto [name, test] : std::initializer_list<std::pair<const char*, int (*)()>>{
-           {"power cut hole", power_cut_hole},
-           {"power cut older file", power_cut_older_file},
-           {"checkpoint ahead of log", checkpoint_ahead_of_log},
-           {"checkpoint inside a record", checkpoint_inside_a_record},
-           {"reboot prefers dead copy", reboot_prefers_dead_copy},
-           {"reboot board looks alive", reboot_board_looks_alive},
-           {"restart while feed is down", restart_while_feed_is_down},
-           {"dead copy stays on the board", dead_copy_stays_on_the_board},
-           {"both recorders dead", both_recorders_dead},
-           {"copies disagree without a stamp", copies_disagree_without_a_stamp},
-           {"one damaged log stops everything", one_damaged_log_stops_everything},
-           {"full disk that recovered", full_disk_that_recovered},
-           {"full disk stops engine", full_disk_stops_engine},
-           {"full disk tears audit", full_disk_tears_audit},
-           {"old files deleted", old_files_deleted},
-           {"frozen feed program", frozen_feed_program},
-           {"two engines", two_engines},
-           {"two writers tear a slot", two_writers_tear_a_slot},
-           {"huge record first", huge_record_first},
-           {"random kills", random_kills}}) {
+           {"a lost page is reported and kept", power_cut_hole},
+           {"a hole in the last file but one is cut there", power_cut_previous_file},
+           {"a hole in an older file stops readers", power_cut_older_file},
+           {"a reader past a cut is told", reader_past_the_cut},
+           {"a checkpoint must fit its log", checkpoint_ahead_of_log},
+           {"a reader never resumes inside a record", checkpoint_inside_a_record},
+           {"a live copy beats one from before a reboot", reboot_prefers_dead_copy},
+           {"no price from before a reboot is shown", reboot_with_real_programs},
+           {"a board from before a reboot is not believed", reboot_board_looks_alive},
+           {"a restarted recorder drops its old books", restart_while_feed_is_down},
+           {"a dead recorder's prices leave the board", dead_copy_stays_on_the_board},
+           {"with no recorder the engine is not ready", both_recorders_dead},
+           {"a copy that missed a message loses", copies_disagree_without_a_stamp},
+           {"one damaged log leaves the other serving", one_damaged_log_at_start},
+           {"a log damaged while running does too", one_damaged_log_live},
+           {"a past disk error stops nothing", full_disk_that_recovered},
+           {"a full disk is reported early and retried", full_disk_is_reported_early},
+           {"a full disk does not stop prices", full_disk_stops_engine},
+           {"half an answer never shifts the rest", full_disk_tears_audit},
+           {"a missing file is noticed", old_files_deleted},
+           {"pruned logs still restart and verify", pruned_logs},
+           {"a frozen feed does not freeze the recorder", frozen_feed_program},
+           {"a wrong option is refused", wrong_options},
+           {"only one engine and one checkpoint program", only_one_of_each},
+           {"two writers would tear an answer", two_writers_tear_a_slot},
+           {"a huge first record keeps the count", huge_record_first},
+           {"400 random kills lose nothing", random_kills}}) {
     if (argc > 1 && argv[1] != std::string(name)) continue;
     int r = 1;
     try {
@@ -665,6 +903,7 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {
       fprintf(stderr, "  %s\n", e.what());
     }
+    for (pid_t pid : std::exchange(started, {})) end(pid, SIGKILL);
     printf("%s %s\n", r ? "FAIL" : "ok  ", name);
     fflush(stdout);
     bad += r;

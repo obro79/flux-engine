@@ -13,15 +13,23 @@ import zlib
 from pathlib import Path
 
 HEADER = struct.Struct("<IIQqqQHBBI")
+SEED = 0x58554C46  # Payload CRCs start from this.
 QUOTE = struct.Struct("<2Q6q8B")
 FRAME, SNAPSHOT, OPEN, CLOSE, TICK, END = range(1, 7)
 ASSETS = "BTC ETH SOL XRP DOGE ADA LINK AVAX LTC SUI XLM DOT".split()
 ORDER = [1, 10, 100, 5000, 20000, 5000, 200, 200, 50, 2000, 20000, 1000]
 PROVEN = [25, 10, 25, 25]
 ONE = 10**8
-STALE, SILENT = 10**9, 30 * 10**9
+STALE, SILENT, APART = 10**9, 30 * 10**9, 250 * 10**6
 SLOT = 128  # One shared-memory answer: an 8-byte version, the quote, padding.
 QUOTED = re.compile(r'("(?:price|qty)":)([\d.]+)')
+
+
+def record(payload, seq, t, sent, src, stream, kind, fmt):
+    """One whole record, as the C++ writes it."""
+    head = HEADER.pack(len(payload), zlib.crc32(payload, SEED), seq, t, sent, src, stream, kind, fmt, 0)
+    head = head[:44] + zlib.crc32(head[:44]).to_bytes(4, "little")
+    return head + payload + bytes(-len(payload) % 8)
 
 
 def records(directory, name):
@@ -39,9 +47,8 @@ def records(directory, name):
             length, crc, seq = head[:3]
             size = HEADER.size + (length + 7 & ~7)
             payload = data[at + HEADER.size : at + HEADER.size + length]
-            check = zlib.crc32(data[at : at + 4])
-            check = zlib.crc32(data[at + 8 : at + HEADER.size], check)
-            assert zlib.crc32(payload, check) == crc, f"damaged record after {expected - 1}"
+            assert zlib.crc32(data[at : at + 44]) == head[-1], f"damaged header after {expected - 1}"
+            assert zlib.crc32(payload, SEED) == crc, f"damaged record after {expected - 1}"
             assert seq == expected, "log numbers are not continuous"
             expected += 1
             yield (seq, *head[3:9], payload)
@@ -103,14 +110,15 @@ class Copy:
         self.records = records(directory, name)
         self.asset = asset  # Only this one's books are kept. None keeps them all.
         self.books = [Book() for _ in range(48)]
-        self.seq = self.last = 0
+        self.seq = self.last = self.boot = 0
 
     def step(self):
         record = next(self.records, None)
         if record is None:
             return False
-        self.seq, self.last, _, src, stream, kind, _, payload = record
+        self.seq, self.last, sent, src, stream, kind, _, payload = record
         if kind in (OPEN, CLOSE):
+            self.boot = sent or self.boot  # Which start of the machine the times belong to.
             for i in range(48) if stream == 0xFFFF else [stream]:
                 self.books[i] = Book()
         elif kind in (FRAME, SNAPSHOT) and self.asset in (None, stream % 12):
@@ -121,10 +129,15 @@ class Copy:
 
 def pick(copies, stream):
     a, b = (c.books[stream] for c in copies)
-    now = max(c.last for c in copies)
-    good = [x.valid and now - c.last <= STALE and now - x.heard <= SILENT for c, x in zip(copies, (a, b), strict=True)]
+    # Times only compare within one start of the machine, so look at the newest alone.
+    boot = max(c.boot for c in copies)
+    now = max(c.last for c in copies if c.boot == boot)
+    good = [
+        x.valid and c.boot == boot and now - c.last <= STALE and now - x.heard <= SILENT
+        for c, x in zip(copies, (a, b), strict=True)
+    ]
     if all(good):
-        return int(b.stamp > a.stamp if a.stamp != b.stamp else b.heard - a.heard > STALE)
+        return int(b.stamp > a.stamp if a.stamp != b.stamp else b.heard - a.heard > APART)
     return good.index(True) if any(good) else 2
 
 

@@ -2,14 +2,44 @@
 // reader has no way to hold up the engine.
 #pragma once
 #include <sys/mman.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 
 #include <atomic>
 #include <bit>
 #include <type_traits>
 
-#include "engine.hpp"
+#include "restart.hpp"
 
 namespace flux {
+// Numbers the starts of the machine, because the clock begins again at each one.
+// The first program to ask after a start writes down the next number, and all
+// the others read it. Usually it is the time of day, so it still goes up if the
+// file is lost, and it also goes up if the time of day is wrong.
+inline i64 boot_number(const std::string& dir) {
+  char machine[64]{}, text[128]{}, id[64]{};
+#if defined(__APPLE__)
+  size_t n = sizeof machine;
+  if (sysctlbyname("kern.bootsessionuuid", machine, &n, nullptr, 0)) fail("ask which start of the machine this is");
+#else
+  FILE* f = fopen("/proc/sys/kernel/random/boot_id", "r");
+  if (!f || fscanf(f, "%63s", machine) != 1) fail("ask which start of the machine this is");
+  fclose(f);
+#endif
+  int fd = ::open((dir + "/boot").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+  if (fd < 0 || flock(fd, LOCK_EX) || pread(fd, text, sizeof text - 1, 0) < 0) fail("read the boot number");
+  long long number = 0;
+  if (sscanf(text, "%63s %lld", id, &number) != 2 || strcmp(id, machine)) {
+    number = std::max<long long>(number + 1, time(nullptr));
+    int size = snprintf(text, sizeof text, "%s %lld\n", machine, number);
+    if (pwrite(fd, text, size_t(size), 0) != size) fail("write the boot number");
+    sync_disk(fd);
+  }
+  close(fd);
+  return number;
+}
+
 template <class T>
 class Shared {
  public:
@@ -18,7 +48,8 @@ class Shared {
     if (fd < 0) fail("open " + path);
     struct stat s;
     if (fstat(fd, &s)) fail("stat " + path);
-    if (size_t(s.st_size) < sizeof(T) && (!write || ftruncate(fd, sizeof(T)))) fail("size " + path);
+    if (write) reserve(fd, u64(s.st_size), sizeof(T));
+    if (!write && size_t(s.st_size) < sizeof(T)) errno = 0, fail(path + " is too small");
     void* p = mmap(nullptr, sizeof(T), write ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, fd, 0);
     close(fd);
     if (p == MAP_FAILED) fail("map " + path);
@@ -79,7 +110,9 @@ struct Status {
   i64 last[2];
   u64 published, merged;  // `merged` counts changes folded into a later answer.
   i64 at;                 // This worker's own heartbeat.
-  u64 ready;
+  u64 ready;              // Caught up, and records are still arriving.
+  u64 gone[2];            // This log is damaged. Answers use only the other.
+  u64 unsaved;            // Answers the audit file has no room for, all workers together.
 };
 struct Worker {
   Slot<Status> status;
@@ -93,6 +126,7 @@ struct Board {
   Slot<Quote> quote[kAssets];
   Worker worker[kAssets];  // Only the first `workers` are in use.
   std::atomic<u64> workers;
+  std::atomic<i64> boot;  // Which start of the machine this is from. The file outlives one, and means nothing after it.
 };
 // The engine asks a recorder for a fresh snapshot by raising a counter.
 struct Requests {

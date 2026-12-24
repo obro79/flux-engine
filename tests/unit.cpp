@@ -1,6 +1,7 @@
 // Small tests with no processes: torn files, damaged messages, saved state.
 #include <map>
 #include <random>
+#include <thread>
 
 #include "shared.hpp"
 using namespace flux;
@@ -176,9 +177,9 @@ int reader_survives_a_repair() {
   LogWriter w(d.path, 'A', 4096);
   CHECK(w.seq() == 4 && !w.damage().empty() && std::filesystem::exists(log_path(d.path, 'A', 2) + ".damaged"));
   for (int i = 5; i <= 100; i++) w.add(rec(text), text.data());
-  while (r.next(x, p)) {
-  }
-  CHECK(x.seq == 100 && r.index() > 5);
+  // It looks for a repair ten times a second, once it has nothing to read.
+  for (i64 until = now_ns() + 5'000'000'000; r.seq() < 100 && now_ns() < until;) r.next(x, p);
+  CHECK(x.seq == 100 && r.place().file > 5);
   return 0;
 }
 
@@ -225,7 +226,7 @@ int files_roll_over() {
     CHECK(r.next(x, p) && x.seq == i && std::string(p, x.len) == text);
     CHECK(!r.next(x, p));
   }
-  CHECK(r.index() > 30);
+  CHECK(r.place().file > 30);
   return 0;
 }
 
@@ -589,16 +590,16 @@ int saved_state() {
   Book& all_set = s->side[0].book[40];  // Broken, but still holding levels: it must not come back usable.
   all_set.next = 2, all_set.stamp = 3, all_set.heard = 4, all_set.channel = 5, all_set.src = 6, all_set.pdec = 7, all_set.qdec = 8;
   all_set.side[0] = {{1, 2}}, all_set.side[1] = {{3, 4}};
-  s->side[0].bad = 9, s->side[0].updates = 10, s->side[0].last = 11, s->side[0].ended = true;
-  std::array<checkpoint::Where, 2> w{{{1, 2}, {3, 4}}}, v{};
+  s->side[0].bad = 9, s->side[0].updates = 10, s->side[0].last = 11, s->side[0].boot = 12, s->side[0].ended = true;
+  std::array<Place, 2> w{{{1, 2, 3, 4}, {5, 6, 77, 8}}}, v{};
   auto path = d.path + "/c";
   checkpoint::save(path, *s, w);
-  CHECK(checkpoint::load(path, *t, v) && t->side[1].seq == 77 && v[1].offset == 4);
+  CHECK(checkpoint::load(path, *t, v) && t->side[1].seq == 77 && v[1].offset == 6 && v[1].seq == 77 && v[1].head == 8);
   CHECK(t->side[1].book[5].side[0] == s->side[1].book[5].side[0] && t->quote(5) == s->quote(5));
   const Book& back = t->side[0].book[40];
   CHECK(!back.valid && back.next == 2 && back.stamp == 3 && back.heard == 4 && back.channel == 5 && back.src == 6 && back.pdec == 7 && back.qdec == 8);
   const Side& other = t->side[0];
-  CHECK(other.bad == 9 && other.updates == 10 && other.last == 11 && other.ended && v[0].index == 1 && v[0].offset == 2 && v[1].index == 3);
+  CHECK(other.bad == 9 && other.updates == 10 && other.last == 11 && other.boot == 12 && other.ended && v[0].file == 1 && v[0].offset == 2 && v[1].file == 5);
   auto all = slurp(path);
   for (size_t at = 0; at < all.size(); at += 13) {  // Any damage means start from the log instead.
     auto broken = all;
@@ -643,30 +644,30 @@ int split_is_the_same() {
   Dir d;
   write_logs(d.path, 5000);
   auto whole = std::make_unique<State>(), half = std::make_unique<State>();
-  std::array<checkpoint::Where, 2> middle{};
+  std::array<Place, 2> middle{};
   Rec r;
   const char* p;
   for (size_t s = 0; s < 2; s++) {
     LogReader log(d.path, char('A' + s));
     while (log.next(r, p)) {
       whole->apply(int(s), r, p);
-      if (r.seq <= 2000) half->apply(int(s), r, p), middle[s] = {log.index(), log.offset()};
+      if (r.seq <= 2000) half->apply(int(s), r, p), middle[s] = log.place();
     }
   }
   checkpoint::save(d.path + "/checkpoint", *half, middle);
   for (size_t per_log : {1, 2, 5})
     for (bool restored : {false, true}) {
       auto state = std::make_unique<State>();
-      std::array<checkpoint::Where, 2> where{};
-      if (restored) CHECK(checkpoint::load(d.path + "/checkpoint", *state, where));
-      rebuild(d.path, *state, where, per_log);
+      std::array<Place, 2> where{};
+      CHECK(checkpoint::restore(d.path, *state, where, restored) == restored);
+      CHECK(rebuild(d.path, *state, where, per_log)[0].empty());
       for (size_t s = 0; s < 2; s++) {
         CHECK(state->side[s].seq == whole->side[s].seq && state->side[s].last == whole->side[s].last);
         CHECK(state->side[s].bad == whole->side[s].bad && state->side[s].bad > 0);
         CHECK(state->side[s].updates == whole->side[s].updates);
       }
       for (int asset = 0; asset < kAssets; asset++) CHECK(state->quote(asset) == whole->quote(asset));
-      LogReader next(d.path, 'A', where[0].index, where[0].offset, state->side[0].seq);
+      LogReader next(d.path, 'A', where[0]);
       CHECK(!next.next(r, p));
     }
   return 0;
@@ -704,9 +705,104 @@ int damage_stops_its_owner() {
   CHECK(damaged([&] { read(owner); }) && !damaged([&] { read(kEveryAsset & ~owner); }));
   for (size_t per_log : {1, 4}) {
     State state;
-    std::array<checkpoint::Where, 2> where{};
-    CHECK(damaged([&] { rebuild(d.path, state, where, per_log); }));
+    std::array<Place, 2> where{};
+    auto wrong = rebuild(d.path, state, where, per_log);
+    CHECK(!wrong[0].empty() && wrong[1].empty());  // Half of a damaged log is not used. The other is.
+    CHECK(state.side[0].seq == 0 && where[0].seq == 0 && state.side[1].seq > 200 && where[1].seq == state.side[1].seq);
   }
+  return 0;
+}
+
+// Every worker uses the length, number and time in a header, also of records it
+// does not own. So any flipped bit must stop them all, not only the owner.
+int damaged_headers() {
+  Dir d;
+  {
+    LogWriter w(d.path, 'A', 4096);
+    for (int i = 0; i < 5; i++) w.add(rec("payload"), "payload");
+  }
+  auto path = log_path(d.path, 'A', 1), good = slurp(path);
+  for (size_t bit = 0; bit < sizeof(Rec) * 8; bit++) {
+    auto s = good;
+    s[2 * record_size(7) + bit / 8] ^= char(1 << bit % 8);
+    write_file(path, s);
+    LogReader r(d.path, 'A');
+    Rec x;
+    const char* p;
+    int n = 0;
+    try {
+      while (r.next(x, p, 0)) n++;
+      n = -1;
+    } catch (const std::runtime_error&) {
+    }
+    CHECK(n == 2);
+  }
+  Rec empty{};  // The first word of a finished record is never zero, even with nothing in it.
+  LogWriter w(d.path, 'B', 4096);
+  w.add(empty, nullptr);
+  LogReader r(d.path, 'B');
+  const char* p;
+  CHECK(r.next(empty, p) && empty.crc == kSeed);
+  return 0;
+}
+
+// An engine restarts while both logs are being written. Its threads stop at
+// different records and must agree on one before they put their books together.
+// Each result is compared with one plain reader stopped at the same place.
+int rebuild_while_growing() {
+  Dir d;
+  std::atomic<bool> stop = false;
+  auto write = [&](size_t s) {
+    std::mt19937_64 rnd(5 + s);
+    LogWriter w(d.path, char('A' + s), 1 << 16);
+    for (u64 i = 1; !stop; i++) {
+      std::string text = R"({"data":{"timestamp":"1","microtimestamp":")" + std::to_string(i) + R"(","bids":[["10.5",")" +
+                         std::to_string(rnd() % 90 + 1) + R"("]],"asks":[["11","3"]]},"channel":"x"})";
+      Rec r = rec(text, u16(24 + rnd() % kAssets), Bitstamp);
+      r.t = i64(i);
+      w.add(r, text.data());
+      if (i % 64 == 0) usleep(100), w.tidy();
+    }
+  };
+  std::thread a(write, 0), b(write, 1);
+  usleep(50'000);
+  std::array<LogReader, 2> plain{LogReader(d.path, 'A'), LogReader(d.path, 'B')};
+  auto truth = std::make_unique<State>();
+  int bad = 0;
+  for (size_t n = 0; n < 24; n++) {
+    auto state = std::make_unique<State>();
+    std::array<Place, 2> at{};
+    auto wrong = rebuild(d.path, *state, at, 1 + n % 6);
+    bad += !wrong[0].empty() || !wrong[1].empty();
+    Rec r;
+    const char* p;
+    for (size_t s = 0; s < 2; s++) {
+      while (truth->side[s].seq < state->side[s].seq && plain[s].next(r, p)) truth->apply(int(s), r, p);
+      bad += truth->side[s].updates != state->side[s].updates || at[s].seq != state->side[s].seq;
+    }
+    for (int k = 0; k < kAssets; k++) bad += state->quote(k) != truth->quote(k);
+  }
+  stop = true;
+  a.join(), b.join();
+  CHECK(bad == 0 && truth->side[0].seq > 1000);
+  return 0;
+}
+
+// Closing a 64 MB file takes up to a millisecond. Work put aside must also let
+// go of what it held on the other thread, not when somebody collects the result.
+int work_is_really_put_aside() {
+  struct Held {
+    std::thread::id* freed_by;
+    explicit Held(std::thread::id* p) : freed_by(p) {}
+    Held(Held&& o) noexcept : freed_by(std::exchange(o.freed_by, nullptr)) {}
+    ~Held() {
+      if (freed_by) *freed_by = std::this_thread::get_id();
+    }
+  };
+  std::thread::id by{};
+  auto done = aside([held = Held(&by)] {});
+  done.wait();
+  CHECK(by != std::thread::id{} && by != std::this_thread::get_id());
   return 0;
 }
 
@@ -729,8 +825,14 @@ int main() {
            {"lost messages are noticed", lost_messages_are_noticed}, {"the right copy is used", the_right_copy_is_used},
            {"no half written answers", no_half_written_answers},
            {"saved state", saved_state}, {"split is the same", split_is_the_same},
-           {"damage stops its owner", damage_stops_its_owner}, {"delays", delays}}) {
-    int r = test();
+           {"damage stops its owner", damage_stops_its_owner}, {"damaged headers stop everyone", damaged_headers},
+           {"rebuild while growing", rebuild_while_growing}, {"work is really put aside", work_is_really_put_aside}, {"delays", delays}}) {
+    int r = 1;
+    try {
+      r = test();
+    } catch (const std::exception& e) {
+      fprintf(stderr, "%s\n", e.what());
+    }
     printf("%s %s\n", r ? "FAIL" : "ok  ", name);
     bad += r;
   }

@@ -5,8 +5,11 @@ how long a killed engine takes to come back.
 
 Delay runs from when the fake exchange meant to send a message to when the
 answer was readable. Counting from the plan, not from the actual send, keeps a
-stall from hiding the messages that were stuck behind it. Each speed runs twice:
-sleeping when idle, then spinning, which costs a whole core per program.
+stall from hiding the messages that were stuck behind it. Each speed runs three
+times: sleeping when idle over TCP, the same over a Unix socket, which is what
+cuts the sleeping median, then spinning, which costs a whole core per program.
+The slowest of a thousand is only given when at least 100 messages decide it. On
+a laptop one pause of the system sets it, so expect it to swing from 0.03 to 8 ms.
 
 Recovery runs from starting the new process to every worker saying it is ready.
 The logs are in the machine's memory, as they are after a crash of the engine
@@ -27,17 +30,19 @@ import zlib
 import break_it
 
 
-def delay(rate, spin, seconds=6):
+def delay(rate, spin, tcp=False, seconds=6):
     engine = ["--audit-every", "0"]
-    rig = break_it.Rig(rate * seconds, rate, seed=3, engine=engine, checkpoints=False, spin=spin)
+    rig = break_it.Rig(rate * seconds, rate, seed=3, engine=engine, checkpoints=False, spin=spin, tcp=tcp)
     try:
-        rig.wait("the exchange to finish", rig.done, 60)
+        rig.wait("the exchange to finish", rig.done, 60 + seconds)
         time.sleep(0.5)
         rig.up["engine"].terminate()
         rig.up["engine"].wait(10)
         stats = json.loads((rig.dir / "stats").read_text())
         us = {k: round(v / 1000, 1) for k, v in stats["sent_ns"].items() if k != "count"}
-        return {"rate": rate, "spin": spin, "sent_to_answer_us": us, "exchange_late_ms": rig.summary["late_ms"]}
+        if rate * seconds < 100_000:
+            del us["p999"]
+        return {"rate": rate, "spin": spin, "tcp": tcp, "sent_to_answer_us": us, "exchange_late_ms": rig.summary["late_ms"]}
     finally:
         rig.close(False)
 
@@ -115,7 +120,8 @@ def restart(rig, *options):
     rig.up["engine"] = engine
     line = engine.stderr.readline()
     ms = (time.monotonic() - started) * 1000
-    assert "ready in" in line and rig.view()["ready"], line
+    assert "caught up in" in line, line
+    rig.wait("the engine to say it is ready", lambda: rig.view()["ready"], 1)
     return ms, int(line.split(" records")[0].split()[-1]), "checkpoint" in line
 
 
@@ -161,8 +167,8 @@ def recovery(messages=5_000_000):
 if __name__ == "__main__":
     if sys.argv[1] == "delay":
         for rate in (2_000, 10_000, 50_000, 100_000, 200_000):
-            for spin in (False, True):
-                print(json.dumps(delay(rate, spin)), flush=True)
+            for spin, tcp in ((False, True), (False, False), (True, False)):
+                print(json.dumps(delay(rate, spin, tcp)), flush=True)
     elif sys.argv[1] == "recorder":
         print(json.dumps(recorder()), flush=True)
     elif sys.argv[1] == "recovery":
