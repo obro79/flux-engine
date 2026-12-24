@@ -8,9 +8,9 @@
 // read a recorder's log can follow the pair on either machine.
 #include "pair.hpp"
 
-#include <sys/uio.h>
-
+#include <fstream>
 #include <memory>
+#include <random>
 
 #include "log.hpp"
 #include "wire.hpp"
@@ -18,7 +18,9 @@ using namespace flux;
 using pair::Pair;
 
 namespace {
-constexpr size_t kMaxFrame = 4 << 20, kMaxQueue = 64 << 20;
+static_assert(pair::kMaxRecord >= sizeof(Rec) + kMaxPayload, "anything a recorder can log must fit");
+constexpr size_t kMaxQueue = 64 << 20;  // Bytes waiting for a slow connection. After this, messages to it are dropped.
+constexpr size_t kMaxRead = 16 << 20;   // Bytes taken from one connection before the others get a turn.
 struct Frame32 {
   u32 len, crc;
 };
@@ -42,19 +44,16 @@ class Journal {
       stored.append(chunk, size_t(n));
     }
     errno = 0;
+    if (pair::damaged(stored)) fail(path + " is damaged at byte " + std::to_string(pair::whole(stored)) + ", in a part that was safely stored before");
+    if (size_t good = pair::whole(stored); good < stored.size()) {
+      fprintf(stderr, "pair: cut a torn end of %zu bytes. The disk had not confirmed them\n", stored.size() - good);
+      stored.resize(good);
+      if (ftruncate(fd_, off_t(good)) || lseek(fd_, 0, SEEK_END) < 0) fail("cut " + path);
+    }
     // Losing this file means forgetting votes and records. Starting blank by
     // accident could hand the lead to a machine that knows nothing.
     if (stored.empty() && !blank_ok) fail(path + " is missing or empty. Use --new yes for a new pair, --rejoin yes for a replaced disk");
     if (!stored.empty() && blank_ok) fail(path + " already holds a log. Leave out --new and --rejoin");
-    size_t good = Pair::whole(stored);
-    if (good < stored.size()) {
-      // A torn end is normal after a crash. Good records behind the bad place are not.
-      for (size_t at = good + 1; at < stored.size(); at++)
-        if (Pair::whole(std::string_view(stored).substr(at))) fail(path + " is damaged at byte " + std::to_string(good) + ", not just torn at the end");
-      fprintf(stderr, "pair: cut a torn end of %zu bytes\n", stored.size() - good);
-      stored.resize(good);
-      if (ftruncate(fd_, off_t(good)) || lseek(fd_, 0, SEEK_END) < 0) fail("cut " + path);
-    }
     if (stored.empty()) {  // Make the new file's name survive a power cut too.
       int dir = ::open(std::filesystem::path(path).parent_path().c_str(), O_RDONLY | O_CLOEXEC);
       if (dir < 0 || fsync(dir)) fail("sync directory");
@@ -63,14 +62,18 @@ class Journal {
   }
   std::string stored;
   void add(std::string_view r) { waiting_ += r; }
-  // If this fails nothing may be promised, so the program ends.
-  void flush() {
+  // After this the bytes survive the death of this program.
+  void write_out() {
     for (size_t at = 0; at < waiting_.size();) {
       ssize_t n = write(fd_, waiting_.data() + at, waiting_.size() - at);
       if (n < 0 && errno != EINTR) fail("write journal");
       at += size_t(std::max<ssize_t>(n, 0));
     }
     waiting_.clear();
+  }
+  // After this they survive a power cut. If it fails nothing may be promised, so the program ends.
+  void flush() {
+    write_out();
     if (!disk_) return;
 #if defined(__APPLE__)
     if (fcntl(fd_, F_FULLFSYNC)) fail("sync journal");  // Plain fsync stops at the drive's own cache.
@@ -91,18 +94,20 @@ struct Link {
   bool dialed = false;
   std::vector<char> in;
   std::string out;
+  size_t sent = 0;  // Of `out`.
   void hang_up() {
     if (fd >= 0) close(fd);
     fd = -1;
-    in.clear(), out.clear();
+    in.clear(), out.clear(), sent = 0;
   }
   void push() {
     while (fd >= 0 && !out.empty()) {
-      ssize_t n = ::send(fd, out.data(), out.size(), 0);
+      ssize_t n = ::send(fd, out.data() + sent, out.size() - sent, 0);
       if (n < 0 && errno == EINTR) continue;
       if (n < 0 && (errno == EAGAIN || errno == ENOTCONN)) return;
       if (n <= 0) return hang_up();
-      out.erase(0, size_t(n));
+      sent += size_t(n);
+      if (sent > out.size() / 2) out.erase(0, sent), sent = 0;  // Not every time: moving 60 MB for each piece sent is slow.
     }
   }
 };
@@ -140,7 +145,7 @@ class Outside : public World {
     if (to < 3) l = &peer_[to].link;
     for (auto& a : accepted_)
       if (to >= 3 && a->id == to && a->fd >= 0) l = a.get();
-    if (!l || l->fd < 0 || l->out.size() > kMaxQueue) return;  // Lost. The rules allow that.
+    if (!l || l->fd < 0 || l->out.size() - l->sent > kMaxQueue) return;  // Lost. The rules allow that.
     frame(l->out, m);
     l->push();
   }
@@ -164,6 +169,13 @@ class Outside : public World {
     std::erase_if(accepted_, [](auto& a) { return a->fd < 0; });
     // Timers come after every waiting message, so a burst becomes one batch.
     if (now() >= due_) due_ = INT64_MAX, node.wake(*this);
+    journal_.write_out();
+  }
+  // Says that something was refused. The sender tries again and again, so not every time.
+  void complain(const std::string& what) {
+    if (what == complaint_ && now() - complained_ < 10'000'000'000) return;
+    complaint_ = what, complained_ = now();
+    fprintf(stderr, "pair %u: refused %s\n", me_, what.c_str());
   }
 
  private:
@@ -211,27 +223,31 @@ class Outside : public World {
   }
   void read(Link& l, Node& node) {
     char chunk[1 << 18];
-    ssize_t n;
-    while (l.in.size() < 4 * kMaxFrame && (n = recv(l.fd, chunk, sizeof chunk, 0)) > 0) l.in.insert(l.in.end(), chunk, chunk + n);
-    bool gone = l.in.size() < 4 * kMaxFrame && (n == 0 || (errno != EAGAIN && errno != EINTR));
+    ssize_t n = 1;
+    for (size_t got = 0; got < kMaxRead && (n = recv(l.fd, chunk, sizeof chunk, 0)) > 0; got += size_t(n)) l.in.insert(l.in.end(), chunk, chunk + n);
+    bool gone = n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR);
+    auto refuse = [&](const std::string& why) {
+      complain("a message from node " + (l.id == pair::kNobody ? "?" : std::to_string(l.id)) + ": " + why + ". Hung up");
+      l.hang_up();
+    };
     size_t at = 0;
     while (l.fd >= 0 && l.in.size() - at >= sizeof(Frame32)) {
       Frame32 f;
       memcpy(&f, l.in.data() + at, sizeof f);
-      if (f.len > kMaxFrame) return l.hang_up();
+      if (f.len > pair::kMaxMessage) return refuse(std::to_string(f.len) + " bytes is too big");
       if (l.in.size() - at - sizeof f < f.len) break;
       std::string_view m(l.in.data() + at + sizeof f, f.len);
-      if (crc32(m.data(), m.size()) != f.crc) return l.hang_up();
+      if (crc32(m.data(), m.size()) != f.crc) return refuse("wrong checksum");
       at += sizeof f + f.len;
       if (l.id == pair::kNobody) {
-        if (m.size() != sizeof l.id) return l.hang_up();
+        if (m.size() != sizeof l.id) return refuse("it did not say who it is");
         memcpy(&l.id, m.data(), sizeof l.id);
         // A peer that dials again has restarted. Our old connection to it may
         // lead nowhere, and the first message to find out would be lost.
         if (l.id < 3 && now() - peer_[l.id].dialed > 500'000'000) peer_[l.id].link.hang_up();
       } else if (!l.dialed) {
         if (l.id < 3) peer_[l.id].heard = now();
-        if (l.id >= 3 && !sensible(m)) return l.hang_up();
+        if (l.id >= 3 && !sensible(m)) return refuse("it is not made of whole log records");
         node.receive(*this, l.id, m);
       }
     }
@@ -248,7 +264,7 @@ class Outside : public World {
     pair::each_entry(m.substr(sizeof head), [&](const pair::EntryHead&, std::string_view data) {
       Rec r{};
       if (data.size() >= sizeof r) memcpy(&r, data.data(), sizeof r);
-      good &= data.size() == sizeof r + r.len && data.size() <= pair::kMaxRecord;
+      good &= data.size() == sizeof r + r.len && r.len <= kMaxPayload;
     });
     return good;
   }
@@ -259,7 +275,54 @@ class Outside : public World {
   Peer peer_[3];
   std::vector<std::unique_ptr<Link>> accepted_;
   i64 due_ = INT64_MAX;
+  std::string complaint_;
+  i64 complained_ = 0;
 };
+
+// R can always be made again from the journal. So look through all of it, and if
+// a place is bad, put the end of the log there. The main loop fills in the rest.
+// The file is changed in place, because a reader may be waiting at that very spot.
+void mend_released_log(const std::string& dir) {
+  LogReader reader(dir, 'R');
+  std::string why;
+  try {
+    Rec r;
+    for (const char* payload; reader.next(r, payload);) {}
+  } catch (const std::exception& e) {
+    why = e.what();
+  }
+  // Files after that one. The empty ones are only prepared for later.
+  std::vector<std::filesystem::path> later;
+  for (auto& e : std::filesystem::directory_iterator(dir)) {
+    auto f = e.path().filename().string();
+    if (f.starts_with("R-") && f.ends_with(".log") && std::stoull(f.substr(2)) > reader.index()) later.push_back(e.path());
+  }
+  for (auto& path : later) {
+    u64 word = 0;
+    std::ifstream(path, std::ios::binary).read(reinterpret_cast<char*>(&word), sizeof word);
+    if (word && why.empty()) why = "a hole after record " + std::to_string(reader.seq());
+  }
+  if (why.empty()) return;
+  fprintf(stderr, "pair: the released log R has %s. Writing the rest again from the journal\n", why.c_str());
+  int fd = ::open(log_path(dir, 'R', reader.index()).c_str(), O_RDWR | O_CLOEXEC);
+  if (u64 end = 0; fd >= 0 && pwrite(fd, &end, sizeof end, off_t(reader.offset())) != sizeof end) fail("mend log");
+  if (fd >= 0) close(fd);
+  for (auto& path : later) std::filesystem::remove(path);
+}
+
+// What an operator should know, in words. Only capitals need somebody to act.
+const char* status(const Pair& p, bool witness_itself, bool leader_seen, bool witness_seen) {
+  if (p.role() == Pair::Leader) {
+    if (!p.alone()) return witness_seen ? "leading, both copies agree" : "leading, both copies agree, NO WITNESS: if a copy dies now, the service stops";
+    if (witness_seen) return "leading ALONE, one copy only";
+    return p.agreed() ? "leading ALONE, one copy only, NO WITNESS" : "leading ALONE but RELEASING NOTHING: no witness, and no full second copy";
+  }
+  if (leader_seen) return p.blank() ? "following with a BLANK DISK: no vote and no lead until it is refilled" : "following";
+  if (witness_itself) return "NO LEADER: the service is down";
+  if (p.blank()) return "NO LEADER, and this disk is BLANK: only the other copy can lead";
+  if (!p.note().allows(p.id())) return "NO LEADER: only the other copy may lead, it may hold released records that this one lacks";
+  return "NO LEADER: no second node gives its vote";
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -273,28 +336,33 @@ int main(int argc, char** argv) try {
   config.beat = args.num("beat-ms") * 1'000'000;
   config.quiet = args.num("quiet-ms") * 1'000'000;
   config.max_bytes = size_t(args.num("max-mb")) << 20;
-  config.rejoin = args.str("rejoin") == "yes";
-  if (config.rejoin && me == pair::kWitness) fail("a witness that forgot its votes may not vote again. Stop all three, check that both copies agree, and start a new pair");
+  const bool rejoin = args.str("rejoin") == "yes";
+  std::random_device random;
+  while (rejoin && !config.blank) config.blank = u64(random()) << 32 | random();
+  if (rejoin && me == pair::kWitness) fail("a witness that forgot its votes may not vote again. Stop all three, check that both copies agree, and start a new pair");
   std::filesystem::create_directories(args.str("dir"));
-  Journal journal(args.str("dir") + "/journal", args.str("new") == "yes" || config.rejoin, args.str("flush") == "disk");
+  Journal journal(args.str("dir") + "/journal", args.str("new") == "yes" || rejoin, args.str("flush") == "disk");
   std::unique_ptr<LogWriter> log;
-  if (me != pair::kWitness) log = std::make_unique<LogWriter>(args.str("dir"), 'R', u64(args.num("file-mb")) << 20);
+  if (me != pair::kWitness) mend_released_log(args.str("dir")), log = std::make_unique<LogWriter>(args.str("dir"), 'R', u64(args.num("file-mb")) << 20);
   Outside world(me, journal, args.str("listen"), args.str("peers"));
   Pair node(me, config);
   node.start(world, journal.stored);
   journal.stored = {};
   fprintf(stderr, "pair %u: started in term %llu with %llu records\n", me, (unsigned long long)node.term(), (unsigned long long)node.last());
 
-  Pair::Role role = Pair::Follower;
-  bool alone = false;
+  const char* said = "following";
+  u64 said_in = 0;
+  i64 led = world.now();  // When there last was a leader, as far as this node knows.
   while (!stopping) {
     world.turn(node);
-    if (node.role() != role || node.alone() != alone) {
-      role = node.role(), alone = node.alone();
-      if (role != Pair::Candidate)
-        fprintf(stderr, "pair %u: term %llu %s\n", me, (unsigned long long)node.term(),
-                role == Pair::Follower ? "following" : alone ? "leading ALONE, one copy only" : "leading, both copies agree");
+    i64 now = world.now();
+    led = node.role() == Pair::Leader ? now : std::max(led, node.heard_leader());
+    const char* say = status(node, me == pair::kWitness, now - led < 5 * config.quiet, now - node.heard_witness() < 2 * config.quiet);
+    if (node.role() != Pair::Candidate && (say != said || (node.role() == Pair::Leader && node.term() != said_in))) {
+      said = say, said_in = node.term();
+      fprintf(stderr, "pair %u: term %llu %s\n", me, (unsigned long long)said_in, said);
     }
+    if (std::string what = node.take_refusal(); !what.empty()) world.complain(what);
     while (log && log->seq() < node.released()) {
       const std::string& data = node.entry(log->seq() + 1).data;
       Rec r;

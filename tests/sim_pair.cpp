@@ -6,6 +6,7 @@
 //   good; each client's records come out once, in order, unchanged.
 // Checked at the end, after everything healed:
 //   every write was released, and every machine still up agrees on all of it.
+//   The pair may also have stopped, but only if the notes on the disks say it must.
 #include "pair.hpp"
 #include "sim_search.hpp"
 using namespace flux;
@@ -24,6 +25,7 @@ struct Client : Node {
   NodeId me;
   u64 asked = 0, mine = 0;  // Written so far, and seen released.
   u64 have = 0, before = 0;  // Records read in order.
+  u64 mine_before = 0;
   std::string wrong;
 
   void start(World& w, std::string_view) override { wake(w); }
@@ -47,36 +49,38 @@ struct Client : Node {
     h.kind = Say::Follow;
     h.yes = again;
     h.seq = have;
-    for (NodeId to : {0u, 1u}) w.send(to, {reinterpret_cast<const char*>(&h), sizeof h});
+    for (NodeId to : {0u, 1u}) w.send(to, pair::bytes_of(h));
   }
   void wake(World& w) override {
     if (asked < kWrites) asked++;
     Msg h{};
     h.kind = Say::Submit;
-    std::string all(reinterpret_cast<const char*>(&h), sizeof h);
-    for (u64 n = mine + 1; n <= std::min(asked, mine + 6); n++) pair::add_entry(all, {0, n, me, u32(text(me, n).size())}, text(me, n));
+    std::string all(pair::bytes_of(h));
+    // Only the newest while all goes well. If nothing came back, everything that is missing.
+    for (u64 n = mine > mine_before ? asked : mine + 1; n <= std::min(asked, mine + 6); n++) pair::add_entry(all, {0, n, me, u32(text(me, n).size())}, text(me, n));
     for (NodeId to : {0u, 1u})
       if (mine < asked) w.send(to, all);
     follow(w, have == before);  // Nothing new since last time: something was lost, start again from here.
     before = have;
+    mine_before = mine;
     w.wake_at(w.now() + 60 * kMs);
   }
 };
 
-// Who a machine's stored note says may lead. Reads the last state record on its
-// disk: a head of size, crc and number 0, then the state with the note at 28.
-NodeId note_on(std::string_view disk) {
-  NodeId only = pair::kNobody;
-  for (size_t at = 0; at + 16 <= disk.size();) {
-    u32 size;
-    u64 seq;
-    memcpy(&size, disk.data() + at, 4);
-    memcpy(&seq, disk.data() + at + 8, 8);
-    if (size > disk.size() - at - 16) break;
-    if (!seq) memcpy(&only, disk.data() + at + 16 + 28, 4);
-    at += 16 + size;
-  }
-  return only;
+// Could any copy that is up win an election now? Judged from the disks alone.
+bool can_go_on(Sim& sim) {
+  pair::State at[3];
+  for (NodeId i = 0; i < 3; i++)
+    pair::each_stored(sim.disk(i), [&](u64 what, std::string_view body) {
+      if (what == pair::kState) memcpy(&at[i], body.data(), sizeof at[i]);
+    });
+  for (NodeId i = 0; i < 2; i++)
+    for (NodeId voter = 0; voter < 3; voter++) {
+      if (voter == i || !sim.node(i) || !sim.node(voter) || at[i].blank || at[voter].blank) continue;
+      const pair::Note &mine = at[i].note, &theirs = at[voter].note;
+      if (theirs.allows(i) || (mine.newer_than(theirs) && mine.allows(i))) return true;
+    }
+  return false;
 }
 
 struct Watch {
@@ -84,6 +88,7 @@ struct Watch {
   std::array<u64, 2> seen{}, life{};
   std::map<u64, NodeId> leader;
   std::map<NodeId, u64> newest;
+  bool replaced = false;  // One copy got a new, blank disk.
 
   void look(Sim& sim) {
     for (NodeId i : {0u, 1u}) {
@@ -111,11 +116,9 @@ struct Watch {
       if (auto* p = sim.node<Client>(c); p && !p->wrong.empty()) sim.check(false, p->wrong);
   }
   void finish(Sim& sim) {
-    // If the copy that was leading alone never returns, the other may lack its
-    // last records. Refusing to lead is then the right answer.
-    for (NodeId dead : {0u, 1u})
-      if (!sim.node(dead) && (note_on(sim.disk(dead ^ 1)) == dead || note_on(sim.disk(pair::kWitness)) == dead))
-        return sim.check(sim.node<Pair>(dead ^ 1)->role() != Pair::Leader, "it leads without knowing what the lost copy released");
+    bool lost_one = replaced;
+    for (NodeId i = 0; i < 3; i++) lost_one |= !sim.node(i);
+    if (lost_one && !can_go_on(sim)) return;
     for (NodeId c : kClients) sim.check(sim.node<Client>(c)->mine == kWrites, "it healed but some writes never finished");
     for (NodeId i : {0u, 1u})
       if (auto* p = sim.node<Pair>(i)) sim.check(p->released() == final.size(), "it healed but a copy is still behind");
@@ -126,30 +129,46 @@ std::string words(std::string_view t) {
   Msg m;
   if (t.size() < sizeof m) return "?";
   memcpy(&m, t.data(), sizeof m);
-  constexpr const char* name[]{"?", "ask", "vote", "append", "confirm", "submit", "follow", "release"};
-  std::string s = name[size_t(m.kind) & 7];
-  if (m.trial) s += " (trial)";
-  if (m.kind == Say::Vote || m.kind == Say::Confirm) s += m.yes ? " yes" : " no";
+  constexpr const char* name[]{"?", "poll", "would", "ask", "vote", "append", "confirm", "submit", "follow", "release"};
+  std::string s = name[std::min(size_t(m.kind), std::size(name) - 1)];
+  if (m.kind == Say::Would || m.kind == Say::Vote || m.kind == Say::Confirm) s += m.yes ? " yes" : " no";
   s += " term " + std::to_string(m.term) + " seq " + std::to_string(m.seq);
-  if (m.kind == Say::Append) s += " released " + std::to_string(m.released) + (m.only == pair::kNobody ? " either" : " only " + std::to_string(m.only));
+  if (m.kind == Say::Append) s += " released " + std::to_string(m.released) + (m.note.only == pair::kNobody ? " either" : " only " + std::to_string(m.note.only));
+  if (m.blank) s += " blank disk";
   if (t.size() > sizeof m) s += " +" + std::to_string(t.size() - sizeof m) + " bytes";
   return s;
 }
 
-Scenario scenario(int stays_dead) {
-  Scenario s{stays_dead ? "pair, one machine may never return" : "pair", 5, {}, {}, {}};
+enum Extra { Nothing, StaysDead, NewDisk, NewDisk1 };  // NewDisk1: copy 1, the first time it restarts.
+Scenario scenario(Extra extra) {
+  constexpr const char* name[]{"pair", "pair, one machine may never return", "pair, one copy gets a blank disk", ""};
+  Scenario s{name[extra], 5, {}, {}, {}};
   s.plan.active = 4 * kSec;
   s.plan.calm = 4 * kSec;
-  s.plan.longest = 2 * kSec;
-  s.plan.most = 12;
+  s.plan.longest = kSec;  // Many short faults find the rare bugs 3 times sooner than a few long ones.
+  s.plan.most = 20;
   s.plan.mortal = 0b111;
-  s.plan.stays_dead = stays_dead;
-  s.body = [plan = s.plan](Sim& sim) {
+  s.plan.stays_dead = extra == StaysDead ? 200 : 0;
+  s.body = [plan = s.plan, extra](Sim& sim) {
     sim.describe = words;
-    constexpr const char* name[]{"copy 0", "copy 1", "witness"};
-    for (NodeId i = 0; i < 3; i++) sim.add(name[i], [i] { return std::make_unique<Pair>(i, pair::Config{}); }, Pair::whole);
-    for (NodeId c : kClients) sim.add("client " + std::to_string(c), [c] { return std::make_unique<Client>(c); });
     Watch watch;
+    u64 starts = 0, loses_disk_at = 2 + (extra == NewDisk ? mix(sim.seed(), 0xD15C) % 3 : 0);  // The first start is not a restart.
+    const NodeId unlucky = extra == NewDisk ? NodeId(mix(sim.seed(), 0xD15D) % 2) : extra == NewDisk1 ? 1 : pair::kNobody;
+    // What pair.cpp does before the rules see the stored bytes.
+    auto mend = [&](NodeId i, std::string_view stored) -> size_t {
+      if (i == unlucky && ++starts == loses_disk_at) return watch.replaced = true, 0;
+      sim.check(!pair::damaged(stored), "a power cut was mistaken for damage");
+      return pair::whole(stored);
+    };
+    // --rejoin yes. If it dies before it stores anything, it is started that way again.
+    auto make = [&](NodeId i) {
+      pair::Config c;
+      if (i == unlucky && watch.replaced && sim.disk(i).empty()) c.blank = starts;
+      return std::make_unique<Pair>(i, c);
+    };
+    constexpr const char* node[]{"copy 0", "copy 1", "witness"};
+    for (NodeId i = 0; i < 3; i++) sim.add(node[i], [&make, i] { return make(i); }, [&mend, i](std::string_view stored) { return mend(i, stored); });
+    for (NodeId c : kClients) sim.add("client " + std::to_string(c), [c] { return std::make_unique<Client>(c); });
     while (sim.step(plan.active + plan.calm)) watch.look(sim);
     if (sim.failure().empty()) watch.look(sim), watch.finish(sim);
   };
@@ -161,7 +180,7 @@ Scenario scenario(int stays_dead) {
 // it never flushed what it found on restart, the note is gone, and copy 1 can
 // lead without records that copy 0 released alone.
 Scenario witness_forgets() {
-  Scenario s = scenario(0);
+  Scenario s = scenario(Nothing);
   s.name = "pair, witness restarted then lost";
   s.aim = [](u64 seed) {
     auto r = [&](u64 k, u64 n) { return i64(mix(seed, k) % n) * kUs; };
@@ -176,7 +195,7 @@ Scenario witness_forgets() {
 // Both copies ask for the vote of one term, and the witness is killed between
 // the two. If it did not store its first vote, it gives a second one.
 Scenario witness_votes_twice() {
-  Scenario s = scenario(0);
+  Scenario s = scenario(Nothing);
   s.name = "pair, witness killed between two votes";
   s.aim = [](u64 seed) {
     auto r = [&](u64 k, u64 n) { return i64(mix(seed, k) % n) * kUs; };
@@ -188,10 +207,116 @@ Scenario witness_votes_twice() {
   };
   return s;
 }
+// A vote arrives so late that the copy already asks for the next term, while the
+// other copy wins that term. If the late vote counted, both would lead.
+Scenario late_vote() {
+  Scenario s = scenario(Nothing);
+  s.name = "pair, a vote from an old term arrives late";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    i64 vote = 200 * kMs + r(1, 1000), ask = 400 * kMs + r(2, 1500);
+    return std::vector<Fault>{{Split, 0, 1, 0, 2 * kSec, 0, 1},                       // Neither hears the other.
+                              {Delay, 2, 0, vote, vote + kMs, 500 * kMs, mix(seed, 3)},  // The witness's vote for copy 0 in term 1.
+                              {Cut, 0, 2, ask, ask + 150 * kMs, 0, 1}};               // Copy 0's own request in term 2.
+  };
+  return s;
+}
+// The note "either" is delayed until after the note "only copy 0", and then copy 0
+// dies. If the witness went back to the older note, copy 1 could lead without the
+// records that copy 0 released alone.
+Scenario late_note() {
+  Scenario s = scenario(Nothing);
+  s.name = "pair, an old note arrives late";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    i64 t = 500 * kMs + r(1, 1'000'000), dies = t + 250 * kMs + r(2, 200'000);
+    return std::vector<Fault>{{Kill, 1, 0, t, t + kSec, 0, mix(seed, 3)},
+                              {Delay, 0, 2, t + 150 * kMs, t + 195 * kMs, 300 * kMs, mix(seed, 4)},
+                              {Kill, 0, 1, dies, dies + 2 * kSec, 0, 16}};
+  };
+  return s;
+}
+// Copy 0 sends a record and loses power before its own disk has it. Copy 1 stores it
+// and says so, but that arrives when copy 0 is back and has given the number to
+// another record. If the old answer counted, the new record would be released early.
+Scenario late_confirmation() {
+  Scenario s = scenario(Nothing);
+  s.name = "pair, a confirmation from an old term arrives late";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    i64 t = 500 * kMs + r(1, 1'000'000), back = t + 70 * kMs, dies = back + 200 * kMs + r(2, 400'000);
+    return std::vector<Fault>{{Power, 0, 1, t, back, 0, mix(seed, 3) / 64 * 64},  // Just before a sync.
+                              {Delay, 1, 0, t, back, 600 * kMs, mix(seed, 4)},
+                              {Kill, 0, 1, dies, dies + 2 * kSec, 0, mix(seed, 5)}};
+  };
+  return s;
+}
+// Copy 0 released records alone, then both copies restart together. Copy 0 wins,
+// perhaps with copy 1's own vote, and dies within the next moments. Whatever it
+// wrote down first must not let copy 1 lead without those records.
+Scenario winner_dies() {
+  Scenario s = scenario(Nothing);
+  s.name = "pair, a new leader dies at once";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    i64 t = 500 * kMs + r(1, 1'000'000), back = t + kSec, dies = back + 200 * kMs + r(2, 1500);
+    return std::vector<Fault>{{Kill, 1, 0, t, back, 0, mix(seed, 3)},
+                              {Kill, 0, 1, back - 200 * kMs, back, 0, mix(seed, 4)},
+                              {Kill, 0, 1, dies, dies + 2 * kSec, 0, mix(seed, 5)}};
+  };
+  return s;
+}
+// Copy 1 gets a blank disk while the witness is cut off and still says "either".
+// Half the leader's messages are lost, and it dies while filling the new disk.
+Scenario dies_while_filling() {
+  Scenario s = scenario(NewDisk1);
+  s.name = "pair, the leader dies while filling a blank disk";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    i64 t = 500 * kMs + r(1, 1'000'000), back = t + 10 * kMs, dies = back + r(2, 60'000);
+    return std::vector<Fault>{{Split, 0, 2, t - 100 * kMs, dies, 0, 1},
+                              {Kill, 1, 0, t, back, 0, mix(seed, 3)},
+                              {Lose, 0, 1, back, dies, 500, mix(seed, 4)},
+                              {Kill, 0, 1, dies, dies + 2 * kSec, 0, mix(seed, 5)}};
+  };
+  return s;
+}
+// Copy 0 leads and is cut off. Copy 1 leads, releases records alone and loses its
+// disk. Now copy 0 hears copy 1 again and still believes it leads. Only the witness
+// knows better, and that link is still cut. Copy 0 must not let the blank disk in.
+Scenario old_leader_finds_blank_disk() {
+  Scenario s = scenario(NewDisk1);
+  s.name = "pair, an old leader finds a blank disk";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    i64 t = 500 * kMs + r(1, 1'000'000), dies = t + 280 * kMs + r(2, 90'000), back = dies + 5 * kMs;
+    return std::vector<Fault>{{Split, 0, 1, t, back, 0, 1}, {Split, 0, 2, t, back + kSec, 0, 1}, {Kill, 1, 0, dies, back, 0, mix(seed, 3)}};
+  };
+  return s;
+}
 }  // namespace
 
 int main(int n, char** a) {
   name_seed_on_crash();
+  setvbuf(stdout, nullptr, _IOLBF, 1 << 16);
   Options o(n, a);
-  return explore(scenario(0), o) + explore(scenario(200), o) + explore(witness_forgets(), o) + explore(witness_votes_twice(), o);
+  int failed = 0;
+  // Enough runs to find every bug in tests/pair_bugs.py, unless --runs says otherwise.
+  auto look = [&](const Scenario& s, u64 runs) {
+    Options mine = o;
+    if (std::none_of(a, a + n, [](const char* x) { return std::string(x) == "--runs"; })) mine.runs = runs;
+    failed += explore(s, mine);
+  };
+  look(witness_forgets(), 20'000);
+  look(witness_votes_twice(), 20'000);
+  look(late_vote(), 20'000);
+  look(late_note(), 20'000);
+  look(late_confirmation(), 20'000);
+  look(winner_dies(), 20'000);
+  look(dies_while_filling(), 20'000);
+  look(old_leader_finds_blank_disk(), 20'000);
+  look(scenario(Nothing), 100'000);
+  look(scenario(StaysDead), 100'000);
+  look(scenario(NewDisk), 100'000);
+  return failed;
 }
