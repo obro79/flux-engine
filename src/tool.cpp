@@ -254,13 +254,14 @@ int run_verify(const Args& args) {
     fclose(f);
   }
   const std::string expected = args.str("fees-ppm");
-  const Fees fee = expected.empty() ? Fees{} : read_fees(expected);
+  const Fees fee = expected == "any" ? Fees{} : read_fees(expected);
   errno = 0;
+  if (expected != "any" && audit.empty()) fail("nothing was checked: there is no saved answer, so nothing shows which fees were counted");
   for (size_t i = 0; i < audit.size(); i++) {
     const Quote& q = audit[i];
     if (q.asset >= kAssets || *std::max_element(q.fee.begin(), q.fee.end()) >= kMillion)
-      fail("number " + std::to_string(i + 1) + " in the audit file is not an answer. The file is damaged, or from before answers named their fees");
-    if (!expected.empty() && q.fee != fee)
+      fail("number " + std::to_string(i + 1) + " in the audit file is not an answer. The file is damaged, or from before answers named their fees. Move it away");
+    if (expected != "any" && q.fee != fee)
       fail("nothing was checked: answer " + std::to_string(i + 1) + " was made with the fees " + text(q.fee) + ", not " + text(fee));
   }
   State base;
@@ -367,7 +368,7 @@ int run_verify(const Args& args) {
 // of threads must give the same `check`, which covers every answer.
 int run_bench(const Args& args) {
   const auto mine = split(size_t(std::clamp<i64>(args.num("threads"), 1, kAssets)));
-  const Fees fee = args.str("fees-ppm").empty() ? Fees{} : read_fees(args.str("fees-ppm"));
+  const Fees fee = args.str("fees-ppm") == "any" ? Fees{} : read_fees(args.str("fees-ppm"));
   for (int round = 0; round < 5; round++) {
     for (bool answer : {false, true}) {
       struct Part {
@@ -462,7 +463,7 @@ int run_view(const Args& args) {
 
 int main(int argc, char** argv) try {
   std::string what = argc > 1 ? argv[1] : "";
-  Args args(argc - 1, argv + 1, {{"dir", ""}, {"every-ms", "1000"}, {"over-us", "100"}, {"threads", "1"}, {"name", ""}, {"fees-ppm", ""}});
+  Args args(argc - 1, argv + 1, {{"dir", ""}, {"every-ms", "1000"}, {"over-us", "100"}, {"threads", "1"}, {"name", ""}, {"fees-ppm", "any"}});
   stop_on_signals();
   if (what == "checkpoint") return run_checkpoints(args);
   if (what == "prune") return run_prune(args);
