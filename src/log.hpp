@@ -246,7 +246,7 @@ class LogWriter {
     memcpy(&word, &r, 8);
     char* p = map_.data() + at_;
     memcpy(p + 8, reinterpret_cast<const char*>(&r) + 8, sizeof r - 8);
-    if (r.len) memcpy(p + sizeof r, payload, r.len);
+    if (payload) memcpy(p + sizeof r, payload, r.len);  // A mark has none.
     map_.commit(at_, word);
     at_ += size;
   }

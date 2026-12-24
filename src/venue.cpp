@@ -65,8 +65,8 @@ void audit(const std::string& dir, const std::string& out) {
   Rec r;
   const char* p;
   u64 commands = 0;
-  auto open = [&](const char* name) {
-    FILE* f = fopen((out + name).c_str(), "wb");
+  auto open = [&](const char* ending) {
+    FILE* f = fopen((out + ending).c_str(), "wb");
     if (!f) fail("write audit");
     return f;
   };

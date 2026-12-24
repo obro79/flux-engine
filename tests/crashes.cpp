@@ -134,7 +134,7 @@ pid_t start(std::vector<std::string> args, rlim_t file_limit = 0, const std::str
     setrlimit(RLIMIT_FSIZE, &l);
     signal(SIGXFSZ, SIG_IGN);  // A full disk is an error from write, not a signal.
   }
-  if (!getenv("LOUD")) freopen(said.empty() ? "/dev/null" : said.c_str(), "w", stderr);
+  if (!getenv("LOUD") && !freopen(said.empty() ? "/dev/null" : said.c_str(), "w", stderr)) _exit(127);
   std::vector<char*> v;
   for (auto& a : args) v.push_back(a.data());
   v.push_back(nullptr);
