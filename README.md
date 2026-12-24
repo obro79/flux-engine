@@ -53,8 +53,8 @@ Every row is a test that you can run. Tests named `x.py` are in `tests/` and use
 The market data tests use a fake exchange that speaks Kraken's format on all 48 markets. The readers for the other three formats have
 unit tests, and gave the same books as Flux's browser code on one real recording (`tests/parity.mjs`). That recording is not in this repo.
 
-The tests are themselves tested: bugs are planted on purpose, one at a time, and a test has to notice. It did for 107 in the simulator (`make sim-planted`),
-64 in the pair of logs under the two machines (`tests/pair_bugs.py`) and 41 in the exchange on top of it (`tests/safe_bugs.py`).
+The tests are themselves tested: bugs are planted on purpose, one at a time, and a test has to notice. It did for 107 in the simulator (`make sim-planted`) and 64 in the pair of logs under the two machines (`tests/pair_bugs.py`).
+Of 41 in the exchange on top of it (`tests/safe_bugs.py`) it noticed 40. The last one, a follower that keeps the old machine's clock, needs more runs than the script allows: 13,217.
 
 CI runs the tests on Linux (Intel and ARM) and macOS. Linux skips most of the imitated power cuts, and the two tests marked macOS are run by hand.
 
@@ -98,7 +98,7 @@ The tests are timed for a machine that is not overloaded.
 - **It is not in production**, and the two machines have never been two real ones.
 - While one of the two machines is down, the other goes on alone and says so. If that one is then destroyed too, what it told meanwhile is gone.
 - The exchange has one instrument, no passwords and no encryption. Whoever can connect can claim to be any trader.
-- On two machines the exchange keeps its whole log in memory and never trims it.
+- On two machines the exchange keeps its whole log in memory and never trims it. With 4.5 million records in it, on a very busy laptop, a machine that came back was not level after 20 seconds.
 - No live exchange has been connected to it. One recording of 14 minutes is all the real data it has seen, and only as one log, not two.
 - Power cuts were imitated, not made. A drive that lies about what it saved was not tested.
 - It uses ordinary sockets. It does not compete with network cards that skip the operating system.

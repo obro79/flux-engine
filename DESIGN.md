@@ -192,7 +192,7 @@ Kraken's checksum covers ten levels, so only ten are used for prices there.
 ### 29. A takeover is a new session, although the design first said no
 **Problem.** The first design said: released orders are the same on both machines, so change numbers carry on, and nobody has to know that the machine changed. The numbers do carry on. Two other things do not. The new machine has another clock, and followers judge the age of a price by the clock of whoever sent it. And a winner has every released order in its log, but does not know yet which of the last ones were released. A trader could hold a report about one of them, and be told that it does not exist.
 **Choice.** The winner writes a session mark into the pair's log and says nothing before that mark is released. Then everything before it is released too. Raft's leaders do the same with an entry of their own term. Followers see the new name, compare clocks again, and keep their book.
-**Rejected.** Followers that go on with the old machine's clock. Planted as a bug, it made old prices pass for good, but the simulator needed thousands of runs to show it. Speaking as soon as the vote is won: planted too, and found within hundreds.
+**Rejected.** Followers that go on with the old machine's clock. Planted as a bug, it made old prices pass for good, but the simulator needed 13,217 random runs to show it, more than `safe_bugs.py` allows. Speaking as soon as the vote is won: planted too, and found within hundreds.
 **Cost.** The mark has to be stored as safely as an order before the first answer can leave. A follower that missed two takeovers in a row starts again from a snapshot.
 
 ### 30. An old leader may talk, but its prices say when it surely led
@@ -213,11 +213,11 @@ Kraken's checksum covers ten levels, so only ten are used for prices there.
 **Problem.** Tests that pass prove little. In the first version 19 of 40 planted bugs went unnoticed.
 **Choice.** Plant bugs one at a time and look at what catches them. `tests/pair_bugs.py`, `tests/safe_bugs.py` and `tests/sim_planted.py` keep the lists. The clean code has to pass first, or every plant would seem to be caught. `sim_planted.py` checks that by itself. Before the other two, run `make sim`, `tests/pair.py` and `tests/safe.py`.
 **Rejected.** Counting covered lines: a line can run without anybody checking what it did.
-**Cost.** Machine time: about ten minutes for the simulator's 107 bugs, a quarter of an hour for the 41 of the exchange on two machines, and well over an hour for the pair's 64 on a busy laptop. And somebody has to think of the bugs.
+**Cost.** Machine time: about ten minutes for the simulator's 107 bugs, about as long or longer for the 41 of the exchange on two machines, and well over an hour for the pair's 64 on a busy laptop. And somebody has to think of the bugs.
 
 ## Known weak places
 
-- On two machines the exchange holds its whole log in memory and never trims its journal. Copying 18 million records to a replaced machine took more than 20 seconds in one test. One batch is on its way at a time, so on disk the full speed depends on how many orders wait: 57,000 a second with 1,024 of them, 122,000 with 16,384. What limits the second number was not found out.
+- On two machines the exchange holds its whole log in memory and never trims its journal. Copying 18 million records to a replaced machine took more than 20 seconds in one test. In another, on a very busy laptop, a machine that only came back with 4.5 million was not level after 20 seconds. One batch is on its way at a time, so on disk the full speed depends on how many orders wait: 57,000 a second with 1,024 of them, 122,000 with 16,384. What limits the second number was not found out.
 - The exchange has no checkpoint, no passwords and one instrument.
 - If one of the two machines is down and the other is then destroyed, what it told meanwhile is gone.
 - A change deep in a large Coinbase book moves up to 128 KB in memory.
