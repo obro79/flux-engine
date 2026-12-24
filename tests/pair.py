@@ -21,6 +21,7 @@ import shutil
 import signal
 import socket
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -107,6 +108,42 @@ class Proxy(threading.Thread):
         self.server.close()
 
 
+class SlowLine(threading.Thread):
+    """Carries bytes from one node to one other at no more than `rate` bytes a second."""
+
+    def __init__(self, target, rate):
+        super().__init__(daemon=True)
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.port, self.target, self.rate = self.server.getsockname()[1], target, rate
+        self.mode, self.over, self.connections, self.carried = "open", False, 0, 0
+        self.line, self.free_at = threading.Lock(), 0.0  # One line, shared by every connection over it.
+        self.start()
+
+    def run(self):
+        self.server.settimeout(0.1)
+        while not self.over:
+            try:
+                a = self.server.accept()[0]
+            except OSError:
+                continue
+            self.connections += 1
+            threading.Thread(target=self.carry, args=(a,), daemon=True).start()
+
+    def carry(self, a):
+        a.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 16)
+        try:
+            with a, socket.create_connection(("127.0.0.1", self.target), 1) as b:
+                while not self.over and (data := a.recv(1 << 15)):
+                    with self.line:
+                        self.free_at = max(self.free_at, time.monotonic()) + len(data) / self.rate
+                        arrives = self.free_at
+                    time.sleep(max(0.0, arrives - time.monotonic()))
+                    b.sendall(data)
+                    self.carried += len(data)
+        except OSError:
+            pass
+
+
 class Rig:
     def __init__(self, proxies=True, options=(), build=BUILD):
         self.dir = Path(tempfile.mkdtemp(prefix="flux-pair-"))
@@ -158,6 +195,10 @@ class Rig:
         leader = self.leader()
         return leader is None or "both copies agree" not in self.roles()[leader][1]
 
+    def released(self, i):
+        """How many records R holds on machine i."""
+        return sum(1 for _ in reference.records(self.dir / str(i), "R"))
+
     def log(self, most=400):
         return " | ".join((self.dir / f"stderr{i}").read_text()[-most:] for i in range(3))
 
@@ -191,19 +232,17 @@ class Rig:
         result = json.loads(out)
         digest = array("I", (self.dir / "digest").read_bytes())
         assert len(digest) == result["numbers"]
-
-        def ends():
-            return [sum(1 for _ in reference.records(self.dir / str(i), "R")) for i in range(2)]
-
-        self.wait("both logs to catch up", lambda: min(ends()) >= len(digest))
+        self.wait("both logs to catch up", lambda: all(self.released(i) >= len(digest) for i in range(2)))
         for i in range(2):
-            for (seq, _, _, src, *_, payload), want in zip(reference.records(self.dir / str(i), "R"), digest):
-                assert zlib.crc32(payload, zlib.crc32(src.to_bytes(8, "little"))) == want, f"machine {i} differs at record {seq}"
+            for record, want in zip(reference.records(self.dir / str(i), "R"), digest, strict=True):
+                assert checksum(record) == want, f"machine {i} differs at record {record[0]}"
         for i, p in self.up.items():
             assert p.poll() is None, f"node {i} died by itself: {self.log()}"
             p.terminate()
             assert p.wait(10) == 0
-        slow = [int(ms) for i in range(3) for ms in re.findall(r"disk took (\d+)", (self.dir / f"stderr{i}").read_text())]
+        slow = [
+            int(ms) for i in range(3) for ms in re.findall(r"disk took (\d+)", (self.dir / f"stderr{i}").read_text())
+        ]
         result["disk_stalls_over_100ms"] = {"count": len(slow), "worst": max(slow, default=0)}
         gaps = result.pop("gaps")
         result["takeover_ms"] = summary([g["ms"] for g in gaps if g["from_term"] != g["to_term"]])
@@ -224,6 +263,11 @@ class Rig:
             print(f"  kept {self.dir}")
         else:
             shutil.rmtree(self.dir)
+
+
+def checksum(record):
+    """Of a record in R, the way pair_load works out its digest."""
+    return zlib.crc32(record[7], zlib.crc32(record[3].to_bytes(8, "little")))
 
 
 def summary(ms):
@@ -259,7 +303,9 @@ def cut(rig, rnd):
     while rig.busy() and cuts < 40:
         a, b = rnd.sample(range(3), 2)
         mode = rnd.choice(["hold", "close"])
-        links = rnd.choice([[(a, b)], [(a, b), (b, a)], [(a, x) for x in range(3) if x != a] + [(x, a) for x in range(3) if x != a]])
+        links = rnd.choice(
+            [[(a, b)], [(a, b), (b, a)], [(a, x) for x in range(3) if x != a] + [(x, a) for x in range(3) if x != a]]
+        )
         for link in links:
             rig.proxy[link].mode = mode
         cuts += 1
@@ -310,7 +356,9 @@ def stale(rig, rnd, times=8):
         rig.wait("the pair to form again", lambda: not rig.alone())
         times_done += 1
     result = rig.finish()
-    assert times_done >= times * 0.8 and result["terms"] > times_done, f"{times_done} freezes, {result['terms']} leaders"
+    assert times_done >= times * 0.8 and result["terms"] > times_done, (
+        f"{times_done} freezes, {result['terms']} leaders"
+    )
     return {"frozen": times_done, **result}
 
 
@@ -373,7 +421,7 @@ def feed(rig, rnd):
         time.sleep(2)
         rig.signal(rig.leader(), KILL)
         result = rig.finish()
-        pairs = zip(reference.records(rig.dir / "source", "A"), reference.records(rig.dir / "0", "R"))
+        pairs = zip(reference.records(rig.dir / "source", "A"), reference.records(rig.dir / "0", "R"), strict=False)
         same = sum(1 for a, b in pairs if a == b or sys.exit(f"record {a[0]} differs"))
         assert same == 60_000, f"only {same} records matched the recorder's own log"
         return {"same_as_recorder": same, **result}
@@ -386,7 +434,7 @@ def feed(rig, rnd):
 def blank(rig, rnd, times=8):
     """Replace the follower's disk, and kill the leader while the new disk is still being filled."""
     rig.begin("--rate", 5000, "--count", 5000 * 25)
-    led = 0
+    led, names = 0, set()
     for _ in range(times):
         time.sleep(rnd.uniform(0.2, 0.6))
         a = rig.leader()
@@ -399,6 +447,9 @@ def blank(rig, rnd, times=8):
         led += rig.leader() != a  # Only right if it was filled in time. The load checks every record.
         rig.start(a)
         rig.wait("the pair to form again", lambda: not rig.alone())
+        # The first thing in a new disk's journal is its state, and that ends with its name.
+        names.add(struct.unpack("<Q", (rig.dir / str(1 - a) / "journal").read_bytes()[56:64])[0])
+    assert len(names) == times and 0 not in names, f"{times} new disks had the names {names}"
     return {"replaced": times, "led_after_refilling": led, **rig.finish()}
 
 
@@ -459,7 +510,7 @@ def torn(rig, rnd):
     for i in range(3):
         rig.start(i)
     result = rig.finish()
-    assert "cut a torn end" in rig.log(9999), "the story needs a torn end"
+    assert "cut a bad end" in rig.log(9999), "the story needs a torn end"
     journal = rig.dir / "0" / "journal"
     data = bytearray(journal.read_bytes())
     data[len(data) // 2] ^= 1
@@ -483,9 +534,17 @@ def big(rig, rnd, real=None):
         out, err = rig.load.communicate(timeout=60)
         assert rig.load.returncode == 0, err
         results["real"] = json.loads(out)["back"]
-    rig.begin("--client", 9, "--rate", 100, "--count", 1, "--size", 67_108_864, "--give-up-s", 1)
-    rig.load.wait()
-    assert "refused a message from node 9" in rig.log(9999), f"a record was refused without a word: {rig.log()}"
+    # Two clients keep sending records that are too big. It must be said, but not every time.
+    seconds, loads = 4, []
+    for client in (8, 9):
+        rig.begin("--client", client, "--rate", 100, "--count", 1, "--size", 67_108_864, "--give-up-s", seconds)
+        loads.append(rig.load)
+    for load in loads:
+        load.wait()
+    for i in range(2):
+        said = (rig.dir / f"stderr{i}").read_text().count("refused a message from node")
+        assert said, f"a record was refused without a word: {rig.log()}"
+        assert said <= seconds + 2, f"in {seconds} s it said {said} times that it refused something"
     return results
 
 
@@ -497,6 +556,13 @@ def witness(rig, rnd):
     time.sleep(0.5)
     a, w = rig.leader(), 2
     b = 1 - a
+    for link, proxy in rig.proxy.items():
+        if w in link:
+            proxy.mode = "close"
+    rig.wait("the witness to miss the leader", lambda: "NO LEADER" in (rig.dir / "stderr2").read_text())
+    assert "or this machine is cut off" in rig.log(), "it is cut off, and says that the service is down"
+    rig.heal()
+    rig.wait("the leader to hear it", lambda: "WITNESS" not in words(a))
     rig.signal(w, KILL)
     rig.wait("the leader to miss the witness", lambda: "NO WITNESS" in words(a))
     rig.start(w)
@@ -534,9 +600,142 @@ def holes(rig, rnd):
         else:
             old.unlink()
         rig.start(b)
-        rig.wait("the damage to be reported", lambda n=step: rig.log(9999).count("released log R has") == n + 1)
+        rig.wait("the damage to be reported", lambda n=step: rig.log(9999).count("released log R was wrong") == n + 1)
         rig.wait("the pair to form again", lambda: not rig.alone())
     return rig.finish()
+
+
+def readers(rig, rnd):
+    """Programs follow R on a machine while a page in the middle of it goes bad and the pair
+    writes R again. Wherever they were, none may miss a record, get a wrong one, or wait for ever."""
+    count = 100_000
+    rig.begin("--rate", 20_000, "--count", count)
+    time.sleep(2.5)
+    b = 1 - rig.leader()
+    where, go = rig.dir / str(b), rig.dir / "go"
+    rig.signal(b, KILL)
+    files = sorted(p for p in where.glob("R-*.log") if any(p.read_bytes()[:8]))
+    records = list(reference.records(where, "R"))
+    data, page = bytearray(files[1].read_bytes()), rnd.randrange(100, 800) * 4096
+    seq, at = struct.unpack("<Q", data[8:16])[0] - 1, 0  # The last record before the bad page.
+    while (at := at + reference.HEADER.size + (len(records[seq][7]) + 7 & ~7)) <= page:
+        seq += 1
+
+    def reader(stop, go):
+        return subprocess.Popen(
+            [rig.build / "pair_reader", where, str(stop), go, str(count)], stdout=subprocess.PIPE, text=True
+        )
+
+    # In the first file. Just before the bad page. Past it, in the same file. At the end of the
+    # log, and that one does not wait for us but looks for more all the time.
+    places = {"before": rnd.randrange(1, 1000), "at": seq, "after": seq + 100, "end": len(records)}
+    ran = {name: reader(stop, where if name == "end" else go) for name, stop in places.items()}
+    for name, stop in places.items():
+        assert ran[name].stdout.readline() == f"at {stop}\n", name
+    data[page : page + 4096] = bytes(x ^ 1 for x in data[page : page + 4096])
+    with files[1].open("r+b") as f:  # In place: the readers have this very file open.
+        f.write(data)
+    early = reader(count, go).communicate(timeout=30)[0]
+    assert early.startswith(f"stopped after {seq}: log R: damaged"), (
+        f"a reader reached the bad page before the repair: {early}"
+    )
+    rig.start(b)
+    rig.wait("the damage to be reported", lambda: "released log R was wrong" in rig.log(9999))
+    go.touch()
+    result = rig.finish()
+    right = f"read {count} records, checksum {zlib.crc32((rig.dir / 'digest').read_bytes())}\n"
+    for name, p in ran.items():
+        said = p.communicate(timeout=60)[0]
+        assert said == right, f"the reader {name} should have {right!r} and said {said!r}"
+    return {"places": places, **result}
+
+
+def old_files(rig, rnd):
+    """A lost witness means starting a new pair. The journals are deleted, as they must be, but the
+    R files of the old pair are still there. The new pair's records must not hide behind them."""
+    rig.begin("--rate", 5000, "--count", 5000)
+    rig.load.communicate(timeout=60)
+    rig.wait("both logs to catch up", lambda: all(rig.released(i) == 5000 for i in range(2)))
+    reader = subprocess.Popen(
+        [rig.build / "pair_reader", rig.dir / "0", "5000", rig.dir, "8000"], stdout=subprocess.PIPE, text=True
+    )
+    assert reader.stdout.readline() == "at 5000\n"
+    before = [checksum(r) for r in reference.records(rig.dir / "0", "R")]
+    for i in range(3):
+        rig.signal(i, KILL)
+        (rig.dir / str(i) / "journal").unlink()
+    for i in range(3):
+        rig.start(i, new=True)
+    rig.wait("the new pair to form", lambda: rig.log(9999).count("with 0 records") == 6 and not rig.alone())
+    rig.begin("--rate", 5000, "--count", 8000, "--size", 77)
+    result = rig.finish()  # Compares R on both machines with what the clients got.
+    kept = [checksum(r) for r in reference.records(rig.dir / "0" / "R.old-1", "R")]
+    assert kept == before, "the old pair's records were not kept"
+    said = reader.communicate(timeout=70)[0]
+    assert "was cut or replaced" in said, f"a reader of the old pair's log was not told: {said}"
+    return result
+
+
+def slow_line(rig, rnd, rate=12_500_000, size=30_000_000):
+    """The two copies are joined by a 100 Mbit/s line. A record of 30 MB needs 2.4 seconds on
+    it, far longer than the silence after which a connection is given up."""
+    lines = [SlowLine(rig.ports[to], rate) for to in (1, 0)]
+    for link, line in zip([(0, 1), (1, 0)], lines, strict=True):
+        rig.proxy[link].over = True
+        rig.proxy[link] = line
+    for i in range(3):  # Nodes are told the proxy's port when they start.
+        rig.signal(i, KILL)
+    for i in range(3):
+        rig.start(i)
+    rig.wait("the pair to form over the slow line", lambda: rig.log(9999).count(": started") == 6 and not rig.alone())
+    rig.begin("--rate", 100, "--count", 1, "--size", size)
+    start = time.monotonic()
+    rig.wait(
+        "both copies to have the record", lambda: all(rig.released(i) == 1 for i in range(2)) and not rig.alone(), 30
+    )
+    facts = {
+        "copied_after_s": round(time.monotonic() - start, 1),
+        "megabytes_sent": round(sum(line.carried for line in lines) / 1e6, 1),
+        "connections": sum(line.connections for line in lines),
+    }
+    assert 0.9 < facts["megabytes_sent"] / (size / 1e6) < 1.5, f"it was not sent once: {facts}"
+    return {**facts, **rig.finish()}
+
+
+def refusals(rig, rnd):
+    """What must not be let in, and what an operator must be told."""
+    words = lambda i: rig.roles()[i][1]  # noqa: E731
+    with socket.create_connection(("127.0.0.1", rig.ports[0])) as s:
+        s.sendall(struct.pack("<III", 4, zlib.crc32(struct.pack("<I", 7)), 7) + struct.pack("<II", 5, 1) + b"wrong")
+        rig.wait("a wrong checksum to be refused", lambda: "node 7: wrong checksum" in rig.log(9999), 5)
+
+    def start_another(i, *more):
+        at = ["--listen", "127.0.0.1:0", "--peers", ",".join(["127.0.0.1:1"] * 3)]
+        p = subprocess.Popen(
+            [rig.build / "pair", "--id", str(i), "--dir", rig.dir / str(i), *at, *more],
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            return p.communicate(timeout=3)[1]
+        except subprocess.TimeoutExpired:
+            p.kill()
+            return "it runs: " + p.communicate()[1]
+
+    said = start_another(0)
+    assert "journal" in said and "it runs" not in said, f"a second program took the same journal: {said}"
+    a = rig.leader()
+    b = 1 - a
+    rig.signal(2, KILL)
+    rig.signal(b, KILL)
+    shutil.rmtree(rig.dir / str(b))
+    rig.start(b, rejoin=True)
+    rig.wait("the word BLANK DISK", lambda: b in rig.roles() and "BLANK DISK" in words(b), 5)
+    rig.wait("the words RELEASING NOTHING", lambda: "RELEASING NOTHING" in words(a), 5)
+    shutil.rmtree(rig.dir / "2")
+    said = start_another(2, "--rejoin", "yes")
+    assert "may not vote again" in said, f"a witness without its votes was let in: {said}"
+    return {}
 
 
 def measure(rounds):
@@ -569,10 +768,28 @@ def measure(rounds):
                 runs[name].append(delay(rate, options, partner)["delay_ns"])
         for name, all_runs in runs.items():
             row = {q: [round(r[q] / 1e6, 3) for r in all_runs] for q in ("p50", "p99")}
-            print(json.dumps({"rate": rate, "way": name, **{f"{q}_ms": {"median": statistics.median(v), "from": min(v), "to": max(v)} for q, v in row.items()}}), flush=True)
+            print(
+                json.dumps(
+                    {
+                        "rate": rate,
+                        "way": name,
+                        **{
+                            f"{q}_ms": {"median": statistics.median(v), "from": min(v), "to": max(v)}
+                            for q, v in row.items()
+                        },
+                    }
+                ),
+                flush=True,
+            )
     for flush in ("disk", "os"):
-        got = [delay(2_000_000, ["--flush", flush], True, 0.25 if flush == "disk" else 0.5)["per_second"] for _ in range(rounds)]
-        print(json.dumps({"most_per_second": flush, "median": statistics.median(got), "from": min(got), "to": max(got)}), flush=True)
+        got = [
+            delay(2_000_000, ["--flush", flush], True, 0.25 if flush == "disk" else 0.5)["per_second"]
+            for _ in range(rounds)
+        ]
+        print(
+            json.dumps({"most_per_second": flush, "median": statistics.median(got), "from": min(got), "to": max(got)}),
+            flush=True,
+        )
 
 
 def takeovers(settings):
@@ -581,14 +798,25 @@ def takeovers(settings):
             rig = Rig(proxies=False, options=["--quiet-ms", str(quiet), "--beat-ms", str(beat)])
             try:
                 result = test(rig, random.Random(quiet))
-                print(json.dumps({"quiet_ms": quiet, "leader": name, "takeover_ms": result["takeover_ms"], "pause_same_leader_ms": result["pause_same_leader_ms"]}), flush=True)
+                print(
+                    json.dumps(
+                        {
+                            "quiet_ms": quiet,
+                            "leader": name,
+                            "takeover_ms": result["takeover_ms"],
+                            "pause_same_leader_ms": result["pause_same_leader_ms"],
+                        }
+                    ),
+                    flush=True,
+                )
             finally:
                 rig.close(False)
 
 
 TESTS = {"kill": kill, "cut": cut, "split": split, "stale": stale, "chaos": chaos, "halt": halt, "feed": feed}
 TESTS |= {"blank": blank, "unsynced": unsynced, "torn": torn, "big": big, "witness": witness, "holes": holes}
-WATCHED = ("unsynced", "torn")  # These hold back a disk sync, see slow_sync.h. macOS only.
+TESTS |= {"readers": readers, "old_files": old_files, "slow_line": slow_line, "refusals": refusals}
+WATCHED = ("unsynced", "torn")  # These hold back a disk sync. slow_sync.h can only do that on macOS.
 
 
 def watched_build(build):
@@ -596,7 +824,21 @@ def watched_build(build):
     out = build / "watched"
     out.mkdir(exist_ok=True)
     here = Path(__file__).parent
-    subprocess.run(["c++", "-std=c++20", "-O2", "-pthread", "-march=native", "-include", here / "slow_sync.h", here.parent / "src/pair.cpp", "-o", out / "pair"], check=True)
+    subprocess.run(
+        [
+            "c++",
+            "-std=c++20",
+            "-O2",
+            "-pthread",
+            "-march=native",
+            "-include",
+            here / "slow_sync.h",
+            here.parent / "src/pair.cpp",
+            "-o",
+            out / "pair",
+        ],
+        check=True,
+    )
     shutil.copy(build / "pair_load", out)
     return out
 
@@ -616,11 +858,16 @@ if __name__ == "__main__":
         sys.exit()
     failed = False
     for name in options.tests or TESTS:
+        if name in WATCHED and sys.platform != "darwin":
+            print(json.dumps({"test": name, "skipped": "only macOS can hold back the sync"}), flush=True)
+            continue
         rig = Rig(build=watched_build(options.build) if name in WATCHED else options.build)
         if name == "big":
             TESTS[name] = lambda rig, rnd: big(rig, rnd, options.real)
         try:
-            print(json.dumps({"test": name, "passed": True, **TESTS[name](rig, random.Random(options.seed))}), flush=True)
+            print(
+                json.dumps({"test": name, "passed": True, **TESTS[name](rig, random.Random(options.seed))}), flush=True
+            )
             rig.close(options.keep)
         except Exception as error:
             failed = True

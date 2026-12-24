@@ -13,7 +13,8 @@ $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
 TESTS := unit crashes match feed pair_node
-tests: $(TESTS:%=$(OUT)/%)
+HELPERS := pair_load pair_reader
+tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
 	set -e; for t in $(TESTS); do echo "== $$t"; $(OUT)/$$t; done
 # The failure simulator: checks itself, then the pair, then the exchange.
