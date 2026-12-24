@@ -1,8 +1,123 @@
-Written by tests/pair_bugs.py: 2 bugs, and what found each.
+Written by tests/pair_bugs.py: 43 bugs, and what found each.
 Runs needed by sim_pair are given for first seeds 1, 1,000,001, 2,000,001, with what it said the first time.
 
+votes twice in one term
+    sim_pair, runs: 25 / 31 / 19. pair, witness killed between two votes: two leaders in one term
+    pair_node: vote survives: it voted for two
+vote not stored
+    sim_pair, runs: 234 / 640 / 162. pair, witness killed between two votes: two leaders in one term
+    pair_node: vote survives: it forgot its vote
+counts a vote from an old term
+    sim_pair, runs: 176 / 129 / 124. pair, a vote from an old term arrives late: two leaders in one term
+    pair_node: not found
+votes against the note
+    sim_pair, runs: 1 / 1 / 1. pair, witness restarted then lost: a new leader lacks released records
+    pair_node: seed 3: a new leader lacks released record 553
+believes an older note that is shown
+    sim_pair, runs: 1 / 1 / 1. pair, witness restarted then lost: a new leader lacks released records
+    pair_node: seed 3: a new leader lacks released record 553
 does not look at a newer note that is shown
-    pair.py witness: AssertionError: timed out waiting for the two copies to go on: 0 records
-pair 0: term 1 leading, both copies a
+    sim_pair, runs: 20,011 / 14,882 / 7,981. pair, one machine may never return: it healed but some writes never finished
+    pair_node: seed 34: stuck: 899 of 1937 came out after everything healed
+notes compared without their term
+    sim_pair, runs: 1 / 1 / 1. pair, an old leader finds a blank disk: a released record was replaced
+    pair_node: seed 230: a new leader lacks released record 27
+an older note replaces a newer one
+    sim_pair, runs: 1 / 1 / 1. pair, an old note arrives late: a new leader lacks released records
+    pair_node: seed 251: a new leader lacks released record 153
+follower does not store the note
+    sim_pair, runs: 1 / 1 / 1. pair, witness restarted then lost: a new leader lacks released records
+    pair_node: seed 3: a new leader lacks released record 553
+leader does not store the note
+    sim_pair, runs: 2 / 2 / 1. pair, an old note arrives late: a new leader lacks released records
+    pair_node: seed 8: a new leader lacks released record 49
+new leader starts at either
+    sim_pair, runs: 43 / 18 / 29. pair, a new leader dies at once: a new leader lacks released records
+    pair_node: not found
+says either without the old leader's records
+    sim_pair, runs: 43 / 32 / 58. pair, a new leader dies at once: a new leader lacks released records
+    pair_node: not found
+says either at once
+    sim_pair, runs: 42 / 13 / 21. pair, a new leader dies at once: a new leader lacks released records
+    pair_node: seed 29: a new leader lacks released record 1688
+releases alone before the witness agrees
+    sim_pair, runs: 2,684 / 3,311 / 1. pair, a vote from an old term arrives late: a new leader lacks released records
+    pair_node: seed 31: a new leader lacks released record 478
+an old agreement counts for a new note
+    sim_pair, runs: 571 / 428 / 568. pair: a released record was replaced
+    pair_node: not found
+releases before the partner confirms
+    sim_pair, runs: 2,684 / 3,311 / 271. pair, a vote from an old term arrives late: a new leader lacks released records
+    pair_node: seed 6: a new leader lacks released record 131
+leader calls its records stored before the sync
+    sim_pair, runs: 1 / 1 / 2. pair, a confirmation from an old term arrives late: a new leader lacks released records
+    pair_node: seed 8: a new leader lacks released record 84
+confirms records before storing them
+    sim_pair, runs: 109 / 49 / 272. pair: a new leader lacks released records
+    pair_node: seed 1: a new leader lacks released record 1
+copies onto a different past
+    sim_pair, runs: 50 / 59 / 176. pair, a confirmation from an old term arrives late: a released record was replaced
+    pair_node: two pasts: two machines released different records as number 702
+keeps its own record where the leader has another
+    sim_pair, runs: 2,684 / 3,311 / 271. pair, a vote from an old term arrives late: a released record was replaced
+    pair_node: seed 10: two machines released different records as number 156
+follower calls records final that it lacks
+    sim_pair, runs: 2 / 3 / 3. pair, witness restarted then lost: released more than it has
+    pair_node: not found
+counts a confirmation from an old term
+    sim_pair, runs: 64 / 166 / 36. pair, a confirmation from an old term arrives late: a released record was replaced
+    pair_node: not found
+takes a repeated record twice
+    sim_pair, runs: 1 / 1 / 1. pair, witness restarted then lost: a client's writes were lost, repeated or out of order
+    pair_node: seed 1: a client's record is missing, doubled or out of order
+takes a record after a lost one
+    sim_pair, runs: 2 / 1 / 1. pair, witness restarted then lost: a client's writes were lost, repeated or out of order
+    pair_node: seed 1: a client's record is missing, doubled or out of order
+a dropped record cannot come again
+    sim_pair, runs: 164 / 1,456 / 1,230. pair, a confirmation from an old term arrives late: a client's writes were lost, repeated or out of order
+    pair_node: not found
+does not sync at restart
+    sim_pair, runs: 10 / 5 / 15. pair, witness restarted then lost: a new leader lacks released records
+    pair_node: seed 1: a new leader lacks released record 1
+synced mark written before the sync
+    sim_pair, runs: 36 / 11 / 109. pair, a confirmation from an old term arrives late: a power cut was mistaken for damage
+    pair_node: not found
+a blank disk may vote
+    sim_pair, runs: 1 / 1 / 1. pair, an old leader finds a blank disk: a released record was replaced
+    pair_node: seed 3: a new leader lacks released record 553
+a blank disk may lead
+    sim_pair, runs: 1 / 2 / 2. pair, the leader dies while filling a blank disk: a new leader lacks released records
+    pair_node: seed 1: a new leader lacks released record 1
+a blank disk is let in by any note
+    sim_pair, runs: 1 / 1 / 1. pair, the leader dies while filling a blank disk: a new leader lacks released records
+    pair_node: seed 38: a new leader lacks released record 1
+a blank disk is let in half filled
+    sim_pair, runs: 19 / 9 / 2. pair, the leader dies while filling a blank disk: a new leader lacks released records
+    pair_node: unfilled blank disk: a blank copy led
+a blank disk is let in without the witness
+    sim_pair, runs: 1 / 1 / 1. pair, an old leader finds a blank disk: a released record was replaced
+    pair_node: unfilled blank disk: a blank copy led
+what a blank disk stores counts at once
+    sim_pair, runs: 1 / 1 / 1. pair, an old leader finds a blank disk: a released record was replaced
+    pair_node: not found
+the lost disk's confirmations still count
+    sim_pair, runs: 6 / 43 / 16. pair, the leader dies while filling a blank disk: a new leader lacks released records
+    pair_node: seed 43: a new leader lacks released record 1
+starts on a journal with damaged synced bytes
+    pair.py torn: AssertionError: timed out waiting for the copy with damage to synced bytes to refuse: leading, both copies agr
+calls every bad place in the journal damage
+    pair.py torn: AssertionError: pair_load: WRONG: nothing came back for too long
+does not sync at restart
+    pair.py unsynced: AssertionError: the other copy leads without the records A released alone
+does not look at a newer note that is shown
+    pair.py witness: AssertionError: timed out waiting for the two copies to go on: pair 0: started in term 0 with 0 records pair 0
 does not say that the witness is gone
     pair.py witness: AssertionError: timed out waiting for the leader to miss the witness: pair 0: started in term 0 with 0 records
+forgets that the disk is blank
+    pair.py blank: AssertionError: pair_load: WRONG: nothing came back for too long
+looks only at the newest file of R
+    pair.py holes: AssertionError: timed out waiting for the damage to be reported: pair 0: started in term 0 with 0 records
+refuses without a word
+    pair.py big: AssertionError: a record was refused without a word: pair 0: started in term 0 with 0 records pair 0: term 1 l
+no message over 4 MB
+    pair.py big: TimeoutExpired: the load never finished

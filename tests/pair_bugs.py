@@ -125,7 +125,7 @@ def simulated(box):
 def for_real(box, test):
     make(box, "pair", "pair_load")
     ran = subprocess.run([sys.executable, "-B", box / "tests/pair.py", test], capture_output=True, text=True)
-    why = json.loads(ran.stdout.splitlines()[0]).get("why", "NOT FOUND")
+    why = json.loads(ran.stdout.splitlines()[0]).get("why", "NOT FOUND").replace("\n", " ")
     for kept in re.findall(r"kept (.*)", ran.stdout):
         shutil.rmtree(kept)
     return ran.returncode, f"pair.py {test}: {why[:110]}"
