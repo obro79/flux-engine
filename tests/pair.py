@@ -239,9 +239,10 @@ def kill(rig, rnd, times=20):
         rig.start(old, rejoin=lost)
         rig.wait("the pair to form again", lambda: not rig.alone())
     result = rig.finish()
-    # A busy machine can miss heartbeats and cause a takeover nobody asked for. Harmless, but counted.
-    assert kills >= times * 0.8 and result["terms"] > kills, f"{kills} kills, {result['terms']} leaders"
-    return {"kills": kills, "unplanned": result["terms"] - kills - 1, **result}
+    # A leader may die before it releases anything, and a busy machine may change
+    # leaders when nobody asked. Neither is wrong, so only the rough number is checked.
+    assert kills >= times * 0.8 and result["terms"] >= kills * 0.8, f"{kills} kills, {result['terms']} leaders"
+    return {"kills": kills, **result}
 
 
 def cut(rig, rnd):

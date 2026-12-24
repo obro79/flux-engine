@@ -221,6 +221,9 @@ class Outside : public World {
       if (l.id == pair::kNobody) {
         if (m.size() != sizeof l.id) return l.hang_up();
         memcpy(&l.id, m.data(), sizeof l.id);
+        // A peer that dials again has restarted. Our old connection to it may
+        // lead nowhere, and the first message to find out would be lost.
+        if (l.id < 3 && now() - peer_[l.id].dialed > 500'000'000) peer_[l.id].link.hang_up();
       } else if (!l.dialed) {
         if (l.id < 3) peer_[l.id].heard = now();
         if (l.id >= 3 && !sensible(m)) return l.hang_up();
