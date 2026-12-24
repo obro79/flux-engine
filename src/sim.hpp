@@ -16,8 +16,9 @@
 //                     happen while the program is already down.
 //   machine frozen    Time jumps between two calls to the World.
 //   machine slow      Each message or wake takes longer. The rest queue up.
-//   clock drift       A machine's clock runs fast or slow, whatever happens to
-//                     its program. No two agree on the time even without this.
+//   clock drift       A machine's clock runs fast or slow. No two agree on the
+//                     time even without this. A drift that begins or ends while
+//                     the machine is busy or frozen does so right after.
 // Not pretended: altered messages, storage that forgets what was flushed or
 // keeps the end of a flush that was cut short, full disks, threads inside a
 // node, and two nodes sharing one machine. In one very long piece of work a
@@ -186,6 +187,7 @@ class Sim : World {
   // Every call to the World is a chance to die or freeze just before it.
   void call(bool flushing = false) {
     Machine& m = m_[self_];
+    if (++calls_ > most_events) check(false, "it never settles: too many calls in one piece of work"), throw Dead{};
     if (m.armed == kNone) return;
     const Fault& f = faults_[m.armed];
     if ((f.at_flush && !flushing) || m.calls_left-- > 0) return;
@@ -270,6 +272,7 @@ class Sim : World {
     if (m.busy > t_) return put_off(e, m.busy);
     if (e.what == Strike) {
       if (m.armed != kNone) strike(e.who);  // One at a time: the earlier one waits for its moment no longer.
+      if (m.busy > t_) return put_off(e, m.busy);  // That was a freeze. It lasts until its end.
       m.armed = e.index;
       m.calls_left = f.calls_later;
       push(f.until == kNever ? t_ + 100 * kMs : std::max(t_, f.until), Overdue, e.who, e.index);
@@ -281,9 +284,7 @@ class Sim : World {
   void strike(NodeId id) {
     Machine& m = m_[id];
     if (faults_[m.armed].what != Freeze) return die(id);
-    if (!m.node) return;  // Nothing to freeze yet. It is still armed, and will freeze as it starts.
-    m.busy = t_;
-    freeze(id, m.busy);
+    freeze(id, m.node ? m.busy = t_ : m.up_at);  // If it is down, it starts when the freeze is over.
   }
   // Moves a machine's time to the end of the freeze, or not at all if that is past.
   void freeze(NodeId id, i64& clock) {
@@ -348,6 +349,7 @@ class Sim : World {
   void work(NodeId id, F&& f) {
     self_ = id;
     cur_ = t_;
+    calls_ = 0;
     digest_ = mix(digest_, u64(t_), id);
     try {
       f(*m_[id].node);
@@ -356,7 +358,7 @@ class Sim : World {
         if (faults_[i].what == Slow && faults_[i].touches(id, faults_[i].b, t_)) cost += faults_[i].amount, hit_[i] = true;
       m_[id].busy = cur_ + cost;
     } catch (const Dead&) {
-      die(id);
+      if (failure_.empty()) die(id);
     } catch (const std::exception& e) {
       check(false, "a node threw: " + std::string(e.what()));
     }
@@ -405,7 +407,7 @@ class Sim : World {
   std::vector<i64> last_;
   NodeId self_ = kNone;
   i64 t_ = 0, cur_ = 0;
-  u64 order_ = 0, digest_ = 0, deaths_ = 0;
+  u64 order_ = 0, digest_ = 0, deaths_ = 0, calls_ = 0;
   bool begun_ = false;
   Counts counts_;
   std::string failure_;

@@ -2,8 +2,7 @@
 // every other result here worthless.
 //
 // tests/sim_planted.py breaks the simulator in one place at a time and runs this
-// file, which has to fail each time. Every promise in the comments of node.hpp and
-// the sim headers has a check here and at least one such break there.
+// file, which has to fail each time.
 #include <sys/wait.h>
 
 #include <map>
@@ -339,12 +338,13 @@ int moments() {
   }
   CHECK(working.size() == 40 && starting.size() == 40);
   // A freeze that comes while it is down does the same, unless it is over by then.
+  // One that need not wait for a call only makes the start later.
   for (u32 calls = 0; calls < 40; calls++)
     for (i64 until : {8 * kS, 2 * kS}) {
       Sim sim(1, {hit(Kill, 0, kS, 3 * kS), hit(Freeze, 0, kS + kMs, until, calls)});
       for (int i = 0; i < 2; i++) sim.add("long", [] { return std::make_unique<Long>(); });
       while (sim.step(kSec)) {}
-      CHECK(sim.lives(0) == 2 && sim.node<Long>(0)->start_took == (until == 8 * kS ? 5 * kS : 0) && sim.counts().faults[Freeze] == (until == 8 * kS));
+      CHECK(sim.lives(0) == 2 && sim.node<Long>(0)->start_took == (until == 8 * kS && calls ? 5 * kS : 0) && sim.counts().faults[Freeze] == (until == 8 * kS));
     }
   // Nor does it strike late when it waits for a flush that comes after its end.
   World2 over({hit(Freeze, 0, 10 * kMs, 20 * kMs, 0, true)}, true);
@@ -361,8 +361,8 @@ int moments() {
     CHECK(!busy.sim.node(1) && busy.sim.lives(1) == 1);
   }
   World2 behind({hit(Freeze, 0, kS / 2, kSec, 0, true), hit(Kill, 0, kS, kNever)});  // A freeze is still waiting for a flush.
-  behind.run(2 * kS);
-  CHECK(!behind.sim.node(0));
+  behind.run(kSec + kMs);  // It freezes at once, and dies when that is over.
+  CHECK(!behind.sim.node(0) && behind.sim.counts().faults[Freeze] == 1);
   // Of two at once the longer one counts, whichever came first.
   for (i64 one : {2 * kS, 4 * kS}) {
     World2 longer({hit(Kill, 0, kS, one), hit(Kill, 0, kS + 1, 6 * kS - one)}), forever({hit(Kill, 0, kS, one), hit(Power, 0, kS + 1, kNever)});
@@ -565,6 +565,215 @@ int shrinks() {
   return 0;
 }
 
+// Wakes every millisecond, stores a line, sends it to node 1. Notes the true time
+// and its own time before and after.
+struct Worker : Node {
+  struct Look {
+    i64 real, own;
+  };
+  Sim& sim;
+  std::vector<Look>& seen;
+  int flush_every;
+  int n = 0;
+  Worker(Sim& s, std::vector<Look>& v, int f = 0) : sim(s), seen(v), flush_every(f) {}
+  void look(World& w) { seen.push_back({sim.time(), w.now()}); }
+  void start(World& w, std::string_view) override { w.append("0123456789abcdef"), look(w), w.wake_at(w.now() + kMs); }
+  void receive(World& w, NodeId, std::string_view) override { look(w); }
+  void wake(World& w) override {
+    look(w);
+    w.append("0123456789abcdef");
+    if (flush_every && ++n % flush_every == 0) w.flush();
+    w.send(1, "x");
+    look(w);
+    w.wake_at(w.now() + kMs);
+  }
+};
+struct Run {
+  std::array<std::vector<Worker::Look>, 2> seen;
+  std::string trace;
+  Sim sim;
+  Run(std::vector<Fault> faults, int flush_every = 0, std::function<size_t(std::string_view)> mend = {}) : sim(3, std::move(faults), &trace) {
+    sim.add("a", [this, flush_every] { return std::make_unique<Worker>(sim, seen[0], flush_every); }, std::move(mend));
+    sim.add("b", [this] { return std::make_unique<Worker>(sim, seen[1]); });
+  }
+  void run(i64 until) {
+    while (sim.step(until)) {}
+  }
+  bool worked(i64 from, i64 to) const {  // Did a do anything between these two moments?
+    return std::any_of(seen[0].begin(), seen[0].end(), [&](auto& x) { return x.real > from && x.real < to; });
+  }
+};
+// A freeze lasts until its end, whatever comes after it: also when it still waits
+// for its moment as a second fault comes, or comes while the program is down.
+int freezes() {
+  for (Trouble next : {Freeze, Kill, Power}) {
+    Run r({hit(Freeze, 0, 10 * kMs, 500 * kMs, 0, true), hit(next, 0, 20 * kMs, 30 * kMs)});
+    r.run(kSec);
+    CHECK(r.sim.counts().faults[Freeze] == 1 && !r.worked(31 * kMs, 499 * kMs) && r.worked(501 * kMs, kSec));
+  }
+  Run r({hit(Kill, 0, 10 * kMs, 100 * kMs), hit(Freeze, 0, 20 * kMs, 500 * kMs), hit(Kill, 0, 30 * kMs, 40 * kMs)});
+  r.run(kSec);
+  CHECK(!r.worked(101 * kMs, 499 * kMs) && r.worked(501 * kMs, kSec) && r.sim.counts().faults[Freeze] == 1);
+  // The story ends where it failed, though a frozen node's later lines were written already.
+  Run told({hit(Freeze, 0, 10 * kMs, 500 * kMs, 1)});
+  while (told.sim.step(kSec)) told.sim.check(told.sim.time() < 20 * kMs, "broken");
+  CHECK(lines_by_time(told.trace).back().find("FAILED") != std::string_view::npos);
+  return 0;
+}
+
+// Smaller promises, each of which was once broken without anything noticing.
+int promises() {
+  // What a node does after a freeze in the middle of its work happens after it:
+  // its messages leave then, meet the faults of then, and nothing is done before.
+  // Calls in a wake: append, send. So it freezes just before its first send.
+  for (i64 cut_until : {20 * kMs, 600 * kMs}) {
+    Run r({hit(Freeze, 0, 10 * kMs, 500 * kMs, 1), {Cut, 0, 1, cut_until - 20 * kMs, cut_until, 0, 1}});
+    r.run(505 * kMs);
+    CHECK(!r.worked(12 * kMs, 500 * kMs - 1));
+    auto got = [&](i64 from, i64 to) {
+      size_t n = 0;
+      for (auto line : lines_by_time(r.trace)) {
+        double t = atof(std::string(line.substr(0, 11)).c_str()) * 1e9;
+        n += line.find("  b         gets from a") != line.npos && t >= double(from) && t < double(to);
+      }
+      return n;
+    };
+    CHECK(got(12 * kMs, 500 * kMs) == 0);
+    CHECK(got(500 * kMs, 505 * kMs) == 5 || cut_until > 500 * kMs);
+    for (size_t i = 1; i < r.seen[0].size(); i++) CHECK(r.seen[0][i].real >= r.seen[0][i - 1].real);
+  }
+  Run judged({hit(Freeze, 0, 10 * kMs, 500 * kMs, 1), {Cut, 0, 1, 400 * kMs, 600 * kMs, 0, 1}});  // The cut begins while it is frozen.
+  judged.run(505 * kMs);
+  CHECK(judged.sim.counts().lost >= 5);
+  CHECK(judged.sim.counts().lost == size_t(std::count_if(judged.seen[0].begin(), judged.seen[0].end(), [](auto& x) { return x.real >= 500 * kMs; }) + 1) / 2);
+  // The same for b, which gets messages from a while it is frozen. And its clock
+  // never goes back, also when a drift begins meanwhile.
+  for (i64 ppm : {100'000, -100'000}) {
+    Run r({{Freeze, 1, 0, 10 * kMs, 500 * kMs, 0, 1, false, 1}, {Drift, 1, 0, 100 * kMs, kSec, ppm, 1}});
+    r.run(kSec);
+    auto& b = r.seen[1];
+    CHECK(std::none_of(b.begin(), b.end(), [](auto& x) { return x.real > 12 * kMs && x.real < 500 * kMs; }));
+    for (size_t i = 1; i < b.size(); i++) CHECK(b[i].own >= b[i - 1].own && b[i].real >= b[i - 1].real);
+  }
+  // "Just before flush 3 from then" is the third one.
+  for (u32 flushes = 0; flushes < 4; flushes++) {
+    Run r({hit(Kill, 0, 0, kSec, flushes, true)}, 1);
+    r.run(500 * kMs);
+    CHECK(!r.sim.node(0) && r.sim.disk(0).size() == 16 * (flushes + 2));
+  }
+  // One wake() for one wake_at(), also when several ring while the node is busy.
+  struct Once : Node {
+    int &rang, &spare;
+    bool waiting = false;
+    Once(int& r, int& s) : rang(r), spare(s) {}
+    void start(World& w, std::string_view) override { w.wake_at(w.now()), waiting = true; }
+    void receive(World& w, NodeId, std::string_view) override { w.wake_at(w.now()), waiting = true; }
+    void wake(World&) override { rang++, spare += !std::exchange(waiting, false); }
+  };
+  int rang = 0, spare = 0;
+  std::vector<Worker::Look> seen;
+  Sim sim(1, {{Slow, 1, 0, 0, kSec, 3 * kMs, 1}, {Cut, 0, 1, 100 * kMs, kSec, 0, 1}});
+  sim.add("worker", [&] { return std::make_unique<Worker>(sim, seen); });
+  sim.add("once", [&] { return std::make_unique<Once>(rang, spare); });
+  while (sim.step(kSec)) {}
+  CHECK(rang > 0 && spare == 0);
+  // Holes are whole 512-byte sectors, counted from the start of the disk.
+  for (u64 luck = 1; luck <= 100; luck++) {
+    std::string disk(5000, 'x');
+    Fault f = hit(Power, 0, 0, kSec);
+    f.luck = luck, f.left = WithHoles;
+    lose_unflushed(disk, 700, f);
+    for (size_t i = 701; i < disk.size(); i++) CHECK(disk[i] == disk[i - 1] || i % 512 == 0);
+    CHECK(disk.find('\0') == disk.npos || disk.find('\0') >= 700);
+  }
+  // Cutting a damaged end off does not put the rest on the disk.
+  Fault lost = hit(Power, 0, 30 * kMs, 40 * kMs);
+  lost.left = Nothing;
+  Run mended({hit(Kill, 0, 10 * kMs, 20 * kMs), lost}, 0, [](std::string_view s) { return s.size(); });
+  mended.run(35 * kMs);
+  CHECK(mended.sim.lives(0) == 2 && mended.sim.disk(0).empty());
+  // A machine that is lost while its program is down also gets a new clock.
+  Run clock({hit(Kill, 0, 10 * kMs, 30 * kMs), hit(Power, 0, 20 * kMs, 30 * kMs)});
+  clock.run(50 * kMs);
+  i64 jump = 0;
+  for (size_t i = 1; i < clock.seen[0].size(); i++) jump = std::max(jump, std::abs(clock.seen[0][i].own - clock.seen[0][i - 1].own));
+  CHECK(jump > kSec && clock.sim.deaths() == 2);
+  Run once({hit(Kill, 0, 10 * kMs, 30 * kMs), hit(Kill, 0, 20 * kMs, 40 * kMs)});  // The second one only makes it longer.
+  once.run(50 * kMs);
+  CHECK(once.sim.deaths() == 1 && once.sim.lives(0) == 2);
+  // Two runs with one digest did the same things: stored the same, at the same time.
+  struct Odd : Node {
+    int how;
+    explicit Odd(int h) : how(h) {}
+    void start(World& w, std::string_view) override { w.append(how == 1 ? "b" : "a"), w.wake_at(w.now() + (how == 2 ? 2 : 1) * kMs); }
+    void receive(World&, NodeId, std::string_view) override {}
+    void wake(World&) override {}
+  };
+  std::set<u64> digests;
+  for (int how = 0; how < 3; how++) {
+    Sim one(1, {});
+    one.add("odd", [&] { return std::make_unique<Odd>(how); });
+    while (one.step(kSec)) {}
+    digests.insert(one.digest());
+  }
+  CHECK(digests.size() == 3);
+  // Faults chosen by hand are the ones that happen. And two runs of one seed that
+  // fail in two ways are not repeatable, though the nodes did the same.
+  Scenario aimed{"aimed", 1, {}, {}, {}};
+  aimed.body = [](Sim& run) {
+    run.add("odd", [] { return std::make_unique<Odd>(0); });
+    while (run.step(kSec)) {}
+    run.check(run.deaths() != 1, "killed once");
+  };
+  aimed.aim = [](u64) { return std::vector<Fault>{{Kill, 0, 0, 10 * kMs, 20 * kMs, 0, 1, false, 0}}; };
+  CHECK(search(aimed, 1, 10, 1).failure == "killed once");
+  aimed.body = [n = std::make_shared<int>(0)](Sim& run) {
+    run.add("odd", [] { return std::make_unique<Odd>(0); });
+    while (run.step(kSec)) {}
+    run.check(false, ++*n % 2 ? "one" : "two");
+  };
+  CHECK(search(aimed, 1, 1, 1).failure == "the same seed gave two different runs");
+  // Each fault has luck of its own, and the sizes a plan may use are all used.
+  std::set<u64> luck;
+  std::map<std::pair<NodeId, NodeId>, size_t> links;
+  size_t faults = 0, linked = 0;
+  i64 worst_delay = 0, slowest = 0, last = 0, least = 1000, most = 0;
+  Plan plan;
+  for (u64 seed = 1; seed <= 2000; seed++)
+    for (auto& f : make_faults(seed, plan, 4)) {
+      faults++, luck.insert(f.luck), last = std::max(last, f.at);
+      if (f.b != kAnyone && f.what < Kill) links[{f.a, f.b}]++, linked++;
+      if (f.what == Delay) worst_delay = std::max(worst_delay, f.amount);
+      if (f.what == Slow) slowest = std::max(slowest, f.amount);
+      if (f.what == Lose) least = std::min(least, f.amount), most = std::max(most, f.amount);
+    }
+  CHECK(luck.size() == faults && links.size() == 12);
+  for (auto& [link, n] : links) CHECK(n > linked / 24);  // Twelve links, about equally often.
+  CHECK(worst_delay > 450 * kMs && slowest > 18 * kMs && least < 50 && most > 950 && last > plan.active * 9 / 10);
+  return 0;
+}
+// A node that calls itself for ever, and one that never ends its work.
+[[gnu::noinline]] int deeper(volatile int* n) {
+  volatile char room[1000];
+  room[size_t(*n) % 1000] = 1;
+  return *n < 0 ? 0 : deeper(n) + room[1];
+}
+struct Deep : Node {
+  void start(World&, std::string_view) override {
+    volatile int n = 1;
+    n = deeper(&n);
+  }
+  void receive(World&, NodeId, std::string_view) override {}
+  void wake(World&) override {}
+};
+struct Endless : Node {
+  void start(World& w, std::string_view) override {
+    for (;;) w.flush();
+  }
+  void receive(World&, NodeId, std::string_view) override {}
+  void wake(World&) override {}
+};
+
 // The exit code of a whole program that explores `s`, and what it printed.
 int explored(const Scenario& s, std::vector<const char*> args, std::string* printed = nullptr) {
   fflush(stdout);
@@ -573,6 +782,7 @@ int explored(const Scenario& s, std::vector<const char*> args, std::string* prin
   if (!child) {
     if (!out || dup2(fileno(out), 1) < 0 || dup2(1, 2) < 0) _exit(99);
     args.insert(args.begin(), "sim");
+    alarm(60);  // A search that never ends is a failure too.
     int code = explore(s, Options(int(args.size()), const_cast<char**>(args.data())));
     fflush(stdout);
     _exit(code);
@@ -604,14 +814,23 @@ int options() {
   CHECK(explored(good, {"--seed", "5"}, &text) == 0 && text.find("passed") != text.npos && text.find("a         wakes") != text.npos);
   CHECK(explored(bad, {"--seed", "5"}, &text) == 1 && text.find("no shorter list fails") != text.npos);
   Scenario crash = of("crash", [](Sim& sim) { if (sim.seed() == 77) raise(SIGSEGV); sim.add("a", [] { return std::make_unique<Burst>(0); }), sim.step(kSec); });
-  CHECK(explored(crash, {"--first", "77", "--runs", "1"}, &text) != 0 && text.find("crashed while running seed 00000000000000000077") != text.npos);
+  auto named = [&] { return explored(crash, {"--first", "77", "--runs", "1"}, &text) != 0 && text.find("crashed while running seed 00000000000000000077") != text.npos; };
+  CHECK(named());
+  crash.body = [](Sim& sim) { sim.add("deep", [] { return std::make_unique<Deep>(); }), sim.add("b", [] { return std::make_unique<Burst>(0); });
+    while (sim.step(kSec)) {}
+  };  // It runs out of stack.
+  CHECK(named());
+  Scenario endless = of("endless", [](Sim& sim) { sim.add("endless", [] { return std::make_unique<Endless>(); }), sim.add("b", [] { return std::make_unique<Burst>(0); }), sim.most_events = 1000;
+    while (sim.step(kSec)) {}
+  });
+  CHECK(explored(endless, {"--runs", "1"}, &text) == 1 && text.find("it never settles") != text.npos);
   return 0;
 }
 }  // namespace
 
 int main() {
   name_seed_on_crash();
-  int bad = links() + independent() + storage() + machines() + moments() + chances() + reports() + repeatable() + shrinks() + options();
+  int bad = links() + independent() + storage() + machines() + moments() + chances() + reports() + repeatable() + shrinks() + freezes() + promises() + options();
   if (!bad) printf("simulator checks passed\n");
   return bad;
 }

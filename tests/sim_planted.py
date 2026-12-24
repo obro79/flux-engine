@@ -143,8 +143,8 @@ sim.hpp: slow machines are not slow
 -cost += faults_[i].amount, hit_
 +hit_
 sim.hpp: a frozen machine goes on
--    freeze(id, m.busy);
-+
+-    freeze(id, m.node ? m.busy = t_ : m.up_at);  // If it is down, it starts when the freeze is over.
++    m.armed = kNone;
 sim.hpp: everyone agrees on the time
 -kSec + i64(mix(seed_, id, 0xC10C + m.life) % u64(1'000'000 * kSec))
 +when
@@ -179,9 +179,6 @@ sim.hpp: leaving out a fault rerolls the others
 sim.hpp: traffic on one link rerolls another
 -u64 nth = sent_[self_ * m_.size() + to]++;
 +u64 nth = sent_[0]++;
-sim.hpp: a freeze that comes while down is forgotten
--if (!m.node) return;
-+if (!m.node) return void(m.armed = kNone);
 sim.hpp: a freeze can strike after its end
 -if (f.until > clock) note
 +note
@@ -313,6 +310,51 @@ sim_search.hpp: a fault is printed one call off
 +std::to_string(f.calls_later)
 sim_search.hpp: a crash does not name its seed
 -    (void)!write(2, b, 49);
++
+sim.hpp: a freeze is taken back by the next fault
+-      if (m.busy > t_) return put_off(e, m.busy);  // That was a freeze. It lasts until its end.
++
+sim.hpp: a freeze while it is down is forgotten
+-m.node ? m.busy = t_ : m.up_at);
++m.busy = t_);
+sim.hpp: work that never ends is not noticed
+-if (++calls_ > most_events)
++if (false)
+sim.hpp: "flush 3" means flush 1
+-(f.at_flush && !flushing) || m.calls_left-- > 0
++(f.at_flush && !flushing) || (!f.at_flush && m.calls_left-- > 0)
+sim.hpp: mending counts as flushing
+-m.flushed = std::min(m.flushed, m.disk.size());
++m.flushed = m.disk.size();
+sim.hpp: the digest ignores what was stored
+-    digest_ = mix(digest_, crc32(record.data(), record.size()));
++
+sim.hpp: the digest ignores when
+-    digest_ = mix(digest_, u64(t_), id);
++    digest_ = mix(digest_, id);
+sim.hpp: a busy machine's clock goes back when a drift begins
+-i64 from = std::max(t_, m.busy);
++i64 from = t_;
+sim_faults.hpp: holes are 64 bytes
+-mix(f.luck, WhichSectors, i / 512)
++mix(f.luck, WhichSectors, i / 64)
+sim_faults.hpp: delays are always tiny
+-amount = kMs + i64(below(500)) * kMs;
++amount = kMs;
+sim_faults.hpp: all faults share one luck
+-mix(seed, 0x10C4, n++)
++mix(seed, 0x10C4)
+sim_search.hpp: faults chosen by hand are ignored
+-s.aim ? s.aim(seed) :
++
+sim_search.hpp: two ways to fail count as one run
+-one.digest != two.digest || one.failure != two.failure
++one.digest != two.digest
+sim_search.hpp: the story goes on after it failed
+-last.find("FAILED") != last.npos
++false
+sim_search.hpp: a crash with no stack left says nothing
+-    lend_stack();
 +
 sim_search.hpp: --seed does not tell the story
 -for (auto line : lines_by_time(trace)) printf(

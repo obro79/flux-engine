@@ -32,17 +32,31 @@ struct Outcome {
 };
 
 // A node that crashes for real takes the process with it. Say which seed first.
+// On a stack of our own, because the node may have used up the usual one.
 inline thread_local u64 running_seed = 0;
-inline void (*before_us[32])(int) = {};
+inline thread_local std::unique_ptr<char[]> spare_stack;
+inline struct sigaction before_us[32] = {};
+inline void lend_stack() {
+  stack_t s{};
+  if (sigaltstack(nullptr, &s) || !(s.ss_flags & SS_DISABLE)) return;  // There is one: a sanitizer's.
+  spare_stack = std::make_unique<char[]>(1 << 16);
+  s = {};
+  s.ss_sp = spare_stack.get(), s.ss_size = 1 << 16;
+  sigaltstack(&s, nullptr);
+}
 inline void name_seed_on_crash() {
-  for (int s : {SIGSEGV, SIGBUS, SIGABRT, SIGFPE, SIGILL, SIGTRAP}) before_us[s] = signal(s, [](int sig) {
+  struct sigaction ours{};
+  ours.sa_flags = SA_ONSTACK;
+  ours.sa_handler = [](int sig) {
     char b[50] = "\ncrashed while running seed 00000000000000000000\n";
     u64 v = running_seed;
     for (int i = 48; i-- > 28; v /= 10) b[i] = char('0' + v % 10);
     (void)!write(2, b, 49);
-    signal(sig, before_us[sig]);  // Then whatever would have happened, such as a sanitizer's report.
+    sigaction(sig, &before_us[sig], nullptr);  // Then whatever would have happened, such as a sanitizer's report.
     raise(sig);
-  });
+  };
+  lend_stack();
+  for (int s : {SIGSEGV, SIGBUS, SIGABRT, SIGFPE, SIGILL, SIGTRAP}) sigaction(s, &ours, &before_us[s]);
 }
 
 inline Outcome run_once(const Scenario& s, u64 seed, const std::vector<Fault>& faults, std::string* trace = nullptr) {
@@ -143,6 +157,7 @@ inline Tally search(const Scenario& s, u64 first, u64 runs, int threads) {
   std::vector<std::thread> pool;
   i64 t0 = now_ns();
   for (auto& mine : part) pool.emplace_back([&] {
+    lend_stack();
     for (u64 seed; (seed = next++) < first + runs && seed < bad.load();) {
       auto faults = faults_of(s, seed);
       Outcome o = run_twice(s, seed, faults, seed % 64 == 0);
@@ -176,10 +191,13 @@ inline void print_tally(const Scenario& s, const Tally& t) {
 }
 // A machine frozen in the middle of its work finishes that work before the
 // others move, so the trace is written slightly out of order. Sort it by time.
+// A failure is told last: a frozen node may have later lines already.
 inline std::vector<std::string_view> lines_by_time(const std::string& trace) {
   std::vector<std::string_view> line;
   for (size_t at = 0, end; (end = trace.find('\n', at)) != std::string::npos; at = end + 1) line.push_back(std::string_view(trace).substr(at, end - at));
+  const auto last = line.empty() ? std::string_view() : line.back();
   std::stable_sort(line.begin(), line.end(), [](auto x, auto y) { return x.substr(0, 11) < y.substr(0, 11); });
+  if (last.find("FAILED") != last.npos) line.erase(std::find_if(line.begin(), line.end(), [&](auto x) { return x.data() == last.data(); }) + 1, line.end());
   return line;
 }
 // The lines of a trace near something going wrong, and its last few.
