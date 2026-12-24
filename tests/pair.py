@@ -14,6 +14,7 @@ numbered logs on both machines must match what it was given, byte for byte.
 
 import argparse
 import json
+import os
 import random
 import re
 import selectors
@@ -456,10 +457,18 @@ def blank(rig, rnd, times=8):
 def power_cut(rig, i, gap=False):
     """Kill the program and take away what its disk was never told to keep.
     With `gap` the drive had written a later part of that but not an earlier one."""
+    journal, noted = rig.dir / str(i) / "journal", rig.dir / str(i) / "journal.synced"
     if rig.up[i].poll() is None:
+        # Not while slow_sync.h is writing that number down. The file is empty for a moment then.
+        while True:
+            rig.signal(i, STOP)
+            os.waitpid(rig.up[i].pid, os.WUNTRACED)
+            if noted.read_text():
+                break
+            rig.signal(i, CONT)
+            time.sleep(0.001)
         rig.signal(i, KILL)
-    journal = rig.dir / str(i) / "journal"
-    synced = int((rig.dir / str(i) / "journal.synced").read_text())
+    synced = int(noted.read_text())
     data = bytearray(journal.read_bytes())
     if gap:
         assert len(data) - synced > 3000, "nothing was waiting for the disk"
