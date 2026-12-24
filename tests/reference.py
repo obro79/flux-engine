@@ -19,6 +19,8 @@ ASSETS = "BTC ETH SOL XRP DOGE ADA LINK AVAX LTC SUI XLM DOT".split()
 ORDER = [1, 10, 100, 5000, 20000, 5000, 200, 200, 50, 2000, 20000, 1000]
 PROVEN = [25, 10, 25, 25]
 ONE = 10**8
+STALE, SILENT = 10**9, 30 * 10**9
+SLOT = 128  # One shared-memory answer: an 8-byte version, the quote, padding.
 QUOTED = re.compile(r'("(?:price|qty)":)([\d.]+)')
 
 
@@ -57,6 +59,7 @@ class Book:
         self.valid = False
         self.stamp = 0
         self.src = 0
+        self.heard = 0
 
     def apply(self, src, payload):
         message = json.loads(QUOTED.sub(r'\1"\2"', payload.decode()))
@@ -110,14 +113,17 @@ class Copy:
             for i in range(48) if stream == 0xFFFF else [stream]:
                 self.books[i] = Book()
         elif kind in (FRAME, SNAPSHOT):
+            self.books[stream].heard = self.last
             self.books[stream].apply(src, payload)
         return True
 
 
 def pick(copies, stream):
-    good = [c.books[stream].valid and copies[1 - i].last - c.last <= 10**9 for i, c in enumerate(copies)]
+    a, b = (c.books[stream] for c in copies)
+    now = max(c.last for c in copies)
+    good = [x.valid and now - c.last <= STALE and now - x.heard <= SILENT for c, x in zip(copies, (a, b), strict=True)]
     if all(good):
-        return int(copies[1].books[stream].stamp > copies[0].books[stream].stamp)
+        return int(b.stamp > a.stamp if a.stamp != b.stamp else b.heard - a.heard > STALE)
     return good.index(True) if any(good) else 2
 
 
@@ -147,9 +153,46 @@ def quote(copies, asset):
     return (bid, ask, buy, sell, bought, sold, bid_venue, ask_venue, asset, len(books), *source)
 
 
+def truth(directory, used):
+    """Counts the books used in answers that the market never had.
+
+    Agreeing with the C++ engine is not enough: both could believe a damaged
+    book. So play every message once, in the exchange's own order, taking each
+    from whichever log has it, and compare. After a message missing from both
+    logs nothing is known until the next snapshot.
+    """
+    frames, snapshots = [{} for _ in range(48)], [{} for _ in range(48)]
+    for name in "AB":
+        for _, _, _, src, stream, kind, _, payload in records(directory, name):
+            if kind in (FRAME, SNAPSHOT):
+                (frames if kind == FRAME else snapshots)[stream].setdefault(src, payload)
+    false = 0
+    for i in {stream for stream, _ in used}:
+        book, known = Book(), False
+        for n in range(max(src for stream, src in used if stream == i) + 1):
+            if known and n in frames[i]:
+                book.apply(n, frames[i][n])
+            elif known := n in snapshots[i]:
+                book.apply(n, snapshots[i][n])
+            assert book.valid or not known, "the exchange sent a message that does not fit its own book"
+            if known and (i, n) in used:
+                false += used[i, n] != proven(book)
+    return false
+
+
+def proven(book):
+    """The fake exchange speaks Kraken on every market, so ten levels is all its checksum can vouch for."""
+    return [book.levels(s, 10) for s in (0, 1)]
+
+
 def check(directory):
     audit = (Path(directory) / "audit").read_bytes()
-    copies, wrong, checked = None, 0, 0
+    board = (Path(directory) / "board").read_bytes()
+    # What viewers see comes from the board, not the audit file. Check both.
+    shown = [board[i * SLOT + 8 : i * SLOT + 8 + QUOTE.size] for i in range(12)]
+    shown.sort(key=lambda q: QUOTE.unpack(q)[:2])
+    audit += b"".join(shown)
+    copies, wrong, checked, used = None, 0, 0, {}
     for at in range(0, len(audit), QUOTE.size):
         a, b, *answer = QUOTE.unpack_from(audit, at)
         if copies is None or copies[0].seq > a or copies[1].seq > b:
@@ -159,17 +202,31 @@ def check(directory):
                 pass
         checked += 1
         wrong += quote(copies, answer[8]) != tuple(answer)
+        for v, source in enumerate(answer[10:]):
+            if source != 2:
+                stream = v * 12 + answer[8]
+                book = copies[source].books[stream]
+                used[stream, book.src] = proven(book)
     copies = copies or [Copy(directory, "A"), Copy(directory, "B")]
     for copy in copies:
         while copy.step():
             pass
+    # Once everything is quiet the board must match the end of the logs.
+    late = [QUOTE.unpack(q)[2:] for q in shown]
+    late = sum(quote(copies, q[8]) != q for q in late)
     books = {}
     for i in range(48):
         source = pick(copies, i)
         if source != 2:
             book = copies[source].books[i]
             books[i] = {"src": book.src, "bids": book.levels(0), "asks": book.levels(1)}
-    return {"answers_checked": checked, "answers_wrong": wrong, "books": books}
+    return {
+        "answers_checked": checked,
+        "answers_wrong": wrong,
+        "answers_false": truth(directory, used),
+        "board_late": late,
+        "books": books,
+    }
 
 
 if __name__ == "__main__":
