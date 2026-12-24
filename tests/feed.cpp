@@ -570,6 +570,73 @@ void far_behind() {
   for (int i = 0; i < 30; i++) venue.wake(w);
   CHECK(std::count_if(w.out.begin(), w.out.end(), [](auto& m) { return m.first == 18; }) == 5000);
 }
+// The exchange keeps the newest 1000 reports of a trader who has 1500. Whoever has
+// 500 or more hears the rest. Whoever has fewer is refused, and learns how to go on
+// without what is gone. A report that is gone is never just skipped.
+void too_old() {
+  Hands w(1000), c(5000);
+  VenueNode venue(kRoom, 1000);
+  venue.start(w, "");
+  auto say = [&](NodeId at, const Command& x) {
+    w.out.clear(), venue.receive(w, at, bytes(x));
+    for (int i = 0; i < 10; i++) venue.wake(w);
+    std::vector<Report> heard;
+    for (auto& [to, m] : w.out)
+      if (Report r; to == at) memcpy(&r, m.data(), sizeof r), heard.push_back(r);
+    return heard;
+  };
+  say(16, order(1, 0, Act::Login));
+  for (u32 i = 1; i <= 1500; i++) CHECK(say(16, order(1, i, Act::Cancel)).back().number == i);
+  auto login = [&](u64 has, i64 session) {
+    Command x = order(1, has, Act::Login);
+    x.target = u64(session);
+    return say(17, x);
+  };
+  auto heard = login(500, 1000);
+  CHECK(heard.size() == 1001 && heard[0].what == What::Welcome && heard[1].number == 501 && heard.back().number == 1500);
+  CHECK(login(500, 999)[0].why == Why::UnknownReport && login(1501, 1000)[0].why == Why::UnknownReport);
+  for (u64 has : {u64(0), u64(499)}) {
+    heard = login(has, has ? 1000 : 0);
+    CHECK(heard.size() == 1 && heard[0].what == What::Refused && heard[0].why == Why::UnknownReport);
+    CHECK(heard[0].order == 1500 && heard[0].request == 1500 && heard[0].qty == 500 && heard[0].previous == 1000);
+  }
+  CHECK(login(heard[0].qty, heard[0].previous).size() == 1001);
+  // The trader of feed.hpp starts with nothing, needs all of it, and must stop.
+  Clicker t(1, 1, 0, 20);
+  t.start(c, "");
+  w.out.clear(), venue.receive(w, 18, c.out[0].second);
+  bool stopped = false;
+  try {
+    t.receive(c, kExchange, w.out[0].second);
+  } catch (const std::runtime_error&) {
+    stopped = true;
+  }
+  CHECK(stopped && !t.ready());
+}
+// Reports are made faster than they are sent. One who is more than half of what is
+// kept behind gets more than a slice. One whose next report is gone is refused.
+void too_slow() {
+  Hands w(1000);
+  VenueNode venue(kRoom, 1000);
+  venue.start(w, "");
+  venue.receive(w, 16, bytes(order(1, 0, Act::Login)));
+  u32 id = 0;
+  auto more = [&](u32 n) {
+    while (n--) venue.receive(w, 16, bytes(order(1, ++id, Act::Cancel)));
+    w.out.clear(), venue.wake(w);
+    std::vector<Report> heard;
+    for (auto& [to, m] : w.out)
+      if (Report r; to == 16) memcpy(&r, m.data(), sizeof r), heard.push_back(r);
+    return heard;
+  };
+  CHECK(more(400).size() == 256);
+  CHECK(more(850).size() == 494 && w.out[0].second.size() == sizeof(Report));  // 994 were waiting. Now 500 are.
+  CHECK(more(500).back().number == 1250);  // The very last moment: report 751 is the oldest there is.
+  auto heard = more(501);
+  CHECK(heard.size() == 1 && heard[0].what == What::Refused && heard[0].why == Why::UnknownReport && heard[0].qty == 1251);
+  venue.receive(w, 16, bytes(order(1, ++id, Act::Cancel)));
+  CHECK(venue.reports(1).size() == 2251);  // Not logged in any more.
+}
 // A program starts with an empty memory and is told that there are 5 reports. The
 // machine dies before they all arrive, and the log keeps 2 commands. If it heard
 // nothing of what was lost it can go on. If it did, it is told.
@@ -796,6 +863,7 @@ int main(int argc, char** argv) {
   two_programs();
   asking();
   far_behind();
+  too_old(), too_slow();
   for (size_t heard = 0; heard < 5; heard++) forgotten(heard);
   signal(SIGPIPE, SIG_IGN);
   turns(), all_at_once();

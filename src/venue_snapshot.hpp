@@ -1,0 +1,239 @@
+// Snapshots of the exchange, so that a restart reads the end of the log and not all
+// of it, and old log files can go.
+//
+// A snapshot is what the two nodes of venue.hpp have worked out from the log up to
+// one record, and the place of that record. Whoever takes one follows the log like
+// any other reader. The thread that takes orders knows nothing of it.
+//
+// It is taken when a log file is full, never in the middle of one. The full file is
+// written to no more, so it can be forced onto the disk without holding up anyone.
+//
+//   1  the full log file goes to the disk
+//   2  the snapshot is written under another name and goes to the disk
+//   3  it gets its real name, and that goes to the disk
+//   4  snapshots are deleted, all but this one and the one before
+//   5  log files are deleted that the one BEFORE this does not need
+//
+// A kill or a power cut between any two steps leaves enough to start from. After 1 a
+// snapshot never knows more than the log on the disk. Because of 5 there are always
+// two ways to start: if the newest snapshot turns out to be damaged, the one before
+// it and the rest of the log give the same.
+#pragma once
+#include <functional>
+#include <memory>
+
+#include "log.hpp"
+#include "venue.hpp"
+
+namespace flux {
+inline Command command_in(const Rec& r, const char* payload) {
+  Command c;
+  if (r.len != sizeof c) throw std::runtime_error("this log does not hold exchange commands");
+  memcpy(&c, payload, sizeof c);
+  return c;
+}
+}  // namespace flux
+
+namespace flux::snapshot {
+inline constexpr u64 kMagic = 0x31305356584c4600;  // Change it when anything in a snapshot changes.
+
+// The two ways through carry(). Only types without hidden gaps go in, so the same
+// state always gives the same bytes. The tests compare states that way.
+struct Writer {
+  static constexpr bool kReads = false;
+  std::string out;
+  template <class T>
+  void operator()(const T& x) {
+    static_assert(std::has_unique_object_representations_v<T>);
+    out.append(bytes(x));
+  }
+  template <class List>
+  void list(const List& all) {
+    (*this)(u64(all.size()));
+    for (auto& x : all) (*this)(x);
+  }
+};
+struct Reader {
+  static constexpr bool kReads = true;
+  std::string_view in;
+  template <class T>
+  void operator()(T& x) {
+    if (in.size() < sizeof x) throw std::runtime_error("a snapshot is shorter than it should be");
+    memcpy(&x, in.data(), sizeof x);
+    in.remove_prefix(sizeof x);
+  }
+  template <class List>
+  void list(List& all) {
+    u64 n;
+    for ((*this)(n); n; n--) {
+      typename List::value_type x;
+      (*this)(x), all.insert(all.end(), x);
+    }
+  }
+};
+template <class N>
+std::string state_of(N& node) {
+  Writer w;
+  node.carry(w);
+  return std::move(w.out);
+}
+template <class N>
+void put_into(N& node, std::string_view state) {
+  Reader r{state};
+  node.carry(r);
+  if (!r.in.empty()) throw std::runtime_error("a snapshot is longer than it should be");
+}
+
+// One snapshot in memory.
+struct Saved {
+  Place at;  // The last record it includes.
+  std::string venue, repair;
+};
+// A test may stop everything after any step.
+using Step = std::function<void(const char*)>;
+
+inline std::string path_of(const std::string& dir, char name, u64 seq) {
+  char b[48];
+  snprintf(b, sizeof b, "/%c-%020llu.snapshot", name, (unsigned long long)seq);
+  return dir + b;
+}
+// The record numbers of the snapshots there are, oldest first.
+inline std::vector<u64> all(const std::string& dir, char name) {
+  std::vector<u64> found;
+  for (auto& e : std::filesystem::directory_iterator(dir)) {
+    const std::string f = e.path().filename().string();
+    if (f.size() == 31 && f[0] == name && f.ends_with(".snapshot")) found.push_back(std::stoull(f.substr(2, 20)));
+  }
+  std::sort(found.begin(), found.end());
+  return found;
+}
+
+inline void save(const std::string& dir, char name, const Saved& s, const Step& step) {
+  const Map full = map_log(log_path(dir, name, s.at.file));
+  if (!full) fail("open a log file to save it");
+  full.save(0, full.size(), full.fd());
+  step("log-saved");
+  Writer head;
+  head(kMagic), head(s.at), head(u64(s.venue.size())), head(u64(s.repair.size()));
+  u32 sum = 0;
+  for (std::string_view part : {std::string_view(head.out), std::string_view(s.venue), std::string_view(s.repair)}) sum = crc32(part.data(), part.size(), sum);
+  const std::string path = path_of(dir, name, s.at.seq), unnamed = path_of(dir, name, 0) + ".new";
+  {
+    const File file(unnamed, O_RDWR | O_CREAT | O_TRUNC);
+    for (std::string_view part : {std::string_view(head.out), std::string_view(s.venue), std::string_view(s.repair), bytes(sum)})
+      while (!part.empty()) {
+        const ssize_t n = write(file.fd, part.data(), std::min<size_t>(part.size(), 1 << 30));  // macOS takes less than 2 GB at once.
+        if (n < 0 && errno != EINTR) {
+          const int why = errno;
+          if (!ftruncate(file.fd, 0)) errno = why;  // Perhaps the disk is full. The log needs the room more.
+          fail("write " + unnamed);
+        }
+        part.remove_prefix(size_t(std::max<ssize_t>(n, 0)));
+      }
+    step("written");
+    sync_disk(file.fd);
+  }
+  step("saved");
+  put_in_place(unnamed, path);
+  step("named");
+}
+
+// Reads one. Throws if it is not whole.
+inline Saved load(const std::string& path) {
+  const Map m = map_log(path);
+  if (!m) throw std::runtime_error("it can not be read");
+  Reader r{{m.data(), m.size()}};
+  Saved s;
+  u32 sum;
+  if (m.size() < sizeof sum) throw std::runtime_error("it is damaged");
+  memcpy(&sum, m.data() + m.size() - sizeof sum, sizeof sum);
+  r.in.remove_suffix(sizeof sum);
+  if (crc32(r.in.data(), r.in.size()) != sum) throw std::runtime_error("it is damaged");
+  u64 magic, venue, repair;
+  r(magic);
+  if (magic != kMagic) throw std::runtime_error("another version of this program wrote it");
+  r(s.at), r(venue), r(repair);
+  s.venue = r.in.substr(0, venue), s.repair = r.in.substr(venue, repair);
+  return s;
+}
+// The newest one that is whole and belongs to this log, or nothing. The rest are
+// complained about. A log is only ever added to or cut, so if the last record that
+// the snapshot includes is still there, then so is everything before it.
+inline std::shared_ptr<const Saved> newest(const std::string& dir, char name) {
+  const auto found = all(dir, name);
+  for (auto seq = found.rbegin(); seq != found.rend(); ++seq) {
+    const std::string path = path_of(dir, name, *seq);
+    try {
+      auto s = std::make_shared<Saved>(load(path));
+      LogReader(dir, name, s->at).resume();  // Throws if its record is not there.
+      return s;
+    } catch (const std::exception& e) {
+      fprintf(stderr, "snapshot %s is not used: %s\n", path.c_str(), e.what());
+    }
+  }
+  return nullptr;
+}
+
+// Steps 4 and 5. `kept` are the places of the last two, older first. An older one
+// that does not exist is the start of the log, and then no log file can go. Nor can
+// one that somebody still reads: our repair service is in file `read` now, and
+// other programs hold the lock that the whole folder has.
+inline void delete_old(const std::string& dir, char name, const std::array<Place, 2>& kept, u64 read, bool logs, const Step& step) {
+  std::unique_ptr<Lock> alone;
+  try {
+    alone = std::make_unique<Lock>(dir, "", "somebody reads the old files");
+  } catch (const std::exception&) {
+    return;  // Next time.
+  }
+  for (u64 seq : all(dir, name))
+    if (seq != kept[0].seq && seq != kept[1].seq) std::filesystem::remove(path_of(dir, name, seq)), step("snapshot-deleted");
+  if (!logs) return;
+  for (u64 file : log_files(dir, name))
+    if (file < std::min(kept[0].file, read)) std::filesystem::remove(log_path(dir, name, file)), step("log-deleted");
+}
+
+struct Choice {
+  u64 reports;     // How many of its reports each trader can ask for.
+  size_t changes;  // How many price changes followers can ask for.
+  i64 every;       // No two snapshots begin within this many ns.
+  bool delete_logs;
+  u32 orders = kMaxOrders;  // Room in the book. The tests need less.
+};
+// Follows the log with nodes of its own and takes the snapshots.
+class Taker {
+  const std::string dir_;
+  const char name_;
+  const Choice choice_;
+  const Step step_;
+  VenueNode venue_{choice_.orders, choice_.reports};
+  RepairNode repair_{choice_.changes, choice_.orders};
+  Place saved_;  // Of the last good snapshot. A start from there gives what we have.
+  LogReader log_;
+  i64 due_ = 0;
+
+ public:
+  Taker(const std::string& dir, char name, std::shared_ptr<const Saved> from, const Choice& choice, const Step& step)
+      : dir_(dir), name_(name), choice_(choice), step_(step), saved_(from ? from->at : Place{}), log_(dir, name, saved_) {
+    if (from) put_into(venue_, from->venue), put_into(repair_, from->repair);
+  }
+  // Takes in the next record, or returns false if there is none yet.
+  bool next(u64 repair_reads) {
+    const Place before = log_.place();
+    Rec r;
+    const char* p;
+    if (!log_.next(r, p)) return false;
+    // Is this the first record of another file? The nodes have not seen it yet.
+    if (log_.place().file != before.file && before.seq > saved_.seq && now_ns() >= due_) try {
+        due_ = now_ns() + choice_.every;
+        save(dir_, name_, {before, state_of(venue_), state_of(repair_)}, step_);
+        const Place older = std::exchange(saved_, before);
+        delete_old(dir_, name_, {older, before}, repair_reads, choice_.delete_logs, step_);
+      } catch (const std::exception& e) {  // Perhaps a full disk. The last one is still good.
+        fprintf(stderr, "snapshot: %s. Will try again after another log file\n", e.what());
+      }
+    const Command c = command_in(r, p);
+    venue_.restore(c), repair_.follow(c, true);
+    return true;
+  }
+};
+}  // namespace flux::snapshot

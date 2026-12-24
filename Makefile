@@ -15,7 +15,7 @@ $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp)
 $(OUT)/%: live/%.cpp $(wildcard src/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-TESTS := unit crashes match feed pair_node
+TESTS := unit crashes match feed snapshot snapshot_files pair_node
 HELPERS := pair_load pair_reader look
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests

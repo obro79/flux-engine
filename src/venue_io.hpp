@@ -1,11 +1,13 @@
 // What the exchange program (venue.cpp) and the one on two machines (safe.cpp)
-// have in common: cutting a stream into messages, and the repair service.
+// have in common: cutting a stream into messages, and the repair service. And the
+// thread that takes snapshots, which only the first of them has.
 #pragma once
 #include <atomic>
 #include <thread>
 
 #include "venue.hpp"
 #include "venue_net.hpp"
+#include "venue_snapshot.hpp"
 
 namespace flux {
 inline size_t command_size(const char* p, size_t have) {
@@ -34,23 +36,22 @@ struct RepairWorld : World {
   void send(NodeId to, std::string_view m) override { door.send(to, m); }
 };
 
-inline Command command_in(const Rec& r, const char* payload) {
-  Command c;
-  if (r.len != sizeof c) throw std::runtime_error("this log does not hold exchange commands");
-  memcpy(&c, payload, sizeof c);
-  return c;
-}
 // A thread that follows a log and answers for missing changes, until this object
 // goes. `ours` says whether a session mark was written since this program started.
+// It begins at a snapshot if it gets one, and holds on to that many changes.
 class Repair {
   using Ours = std::function<bool(const Rec&, const Command&)>;
+  using From = std::shared_ptr<const snapshot::Saved>;
   RepairWorld world_;
   std::atomic<bool> done_{false};
+  std::atomic<u64> file_;  // The log file it reads now.
   std::thread thread_;
 
-  void run(const std::string& dir, char name, const Ours& ours) {
-    RepairNode node;
-    LogReader log(dir, name);
+  void run(const std::string& dir, char name, const Ours& ours, From from, size_t changes) {
+    RepairNode node(changes);
+    if (from) snapshot::put_into(node, from->repair);
+    LogReader log(dir, name, from ? from->at : Place{});
+    from.reset();
     Rec r;
     const char* p;
     while (!done_) {
@@ -59,16 +60,18 @@ class Repair {
         const Command c = command_in(r, p);
         node.follow(c, !ours(r, c)), n++;
       }
-      world_.door.serve(n ? 0 : 1, [&](NodeId from, std::string_view m) { node.receive(world_, from, m); });
+      file_ = log.place().file;
+      world_.door.serve(n ? 0 : 1, [&](NodeId from_whom, std::string_view m) { node.receive(world_, from_whom, m); });
       world_.door.flush();
     }
   }
 
  public:
-  Repair(int port, const std::string& dir, char name, const Ours& ours) : world_(port) {
-    thread_ = std::thread([this, dir, name, ours] {
+  Repair(int port, const std::string& dir, char name, const Ours& ours, From from = nullptr, size_t changes = 1 << 20)
+      : world_(port), file_(from ? from->at.file : 1) {
+    thread_ = std::thread([this, dir, name, ours, from, changes]() mutable {
       try {
-        run(dir, name, ours);
+        run(dir, name, ours, std::move(from), changes);  // Not kept: it can be large.
       } catch (const std::exception& e) {
         fprintf(stderr, "repair: %s\n", e.what());
         _exit(1);  // Never run on without a repair service.
@@ -76,6 +79,31 @@ class Repair {
     });
   }
   ~Repair() {
+    done_ = true;
+    thread_.join();
+  }
+  u64 file() const { return file_; }
+};
+
+// The thread that takes snapshots. It never deletes a file that `repair` still reads.
+class Snapshots {
+  std::atomic<bool> done_{false};
+  std::thread thread_;
+
+ public:
+  Snapshots(const std::string& dir, char name, std::shared_ptr<const snapshot::Saved> from, const snapshot::Choice& choice, const Repair& repair, const snapshot::Step& step) {
+    thread_ = std::thread([this, dir, name, from, choice, &repair, step]() mutable {
+      try {
+        snapshot::Taker taker(dir, name, std::move(from), choice, step);
+        while (!done_)
+          if (!taker.next(repair.file())) usleep(10'000);
+      } catch (const std::exception& e) {
+        fprintf(stderr, "snapshot: %s\n", e.what());
+        _exit(1);  // The log can not be read. A restart could not read it either.
+      }
+    });
+  }
+  ~Snapshots() {
     done_ = true;
     thread_.join();
   }

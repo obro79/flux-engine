@@ -7,6 +7,9 @@
 //   numbered 1, 2, 3 for each trader, across connections and restarts.
 //   One program at a time may trade for a trader. A new program that logs in
 //   replaces the one before, and a replaced one is refused from then on.
+//   Only the newest reports are kept. Whoever needs one that is gone is refused with
+//   UnknownReport, which says how to go on without it: log in as if you had report
+//   `qty` from session `previous`.
 // Prices (UDP, the same bytes on line A and line B): Packet, then `count` Md.
 // Repair (TCP): a bare Packet asks. The answer is a Packet with its Md.
 //
@@ -32,9 +35,10 @@ struct Report {
   u64 order;    // The trader's id for the order. Welcome and Refused: the last command id taken.
   u64 request;  // The command this answers, or 0. Welcome: the last report number there is.
   i64 program;  // The program that sent that command, or 0.
-  u64 qty;
+  u64 qty;      // Welcome and Refused: how many of the oldest reports are no longer kept.
   i64 session;  // The session this was first said in. With `number` it names one report and no other.
   i64 previous;  // The session of the report numbered one less, or 0. A chain that a stale report can not join.
+                 // Welcome and Refused: of report number `qty`.
   u32 price, open;
   u16 trader;
   What what;

@@ -25,6 +25,10 @@
 // RepairNode follows the same log with its own copy of the core, so it has the
 // same numbered changes, and answers for missing ones. It shares nothing with
 // VenueNode and cannot slow it down.
+//
+// Neither has to begin at the start of the log. carry() writes all that a node has
+// worked out so far, and a new node that reads it goes on as if it had read the log
+// itself (venue_snapshot.hpp).
 #pragma once
 #include <deque>
 #include <set>
@@ -62,10 +66,36 @@ void each_command(std::string_view stored, F&& f) {
   }
 }
 
+// What one trader was told. Report 1 is at place 0. All of them are counted, and
+// the newest ones are kept.
+class History {
+  std::deque<Report> kept_;  // A deque grows without copying.
+  u64 forgotten_ = 0;
+
+ public:
+  size_t size() const { return size_t(forgotten_) + kept_.size(); }  // How many there ever were.
+  u64 forgotten() const { return forgotten_; }            // Of those, the first ones, which are gone.
+  const Report& operator[](u64 i) const { return kept_[i - forgotten_]; }
+  auto begin() const { return kept_.begin(); }
+  auto end() const { return kept_.end(); }
+  // The session of report `n`, or 0 for n = 0. Each report names the session of the
+  // one before it. So this is known for the last forgotten one too.
+  i64 session_of(u64 n) const { return n > forgotten_ ? (*this)[n - 1].session : kept_.empty() ? 0 : kept_.front().previous; }
+  // Forgets by count and never by time, so that a replay forgets the very same ones.
+  void add(const Report& r, u64 keep) {
+    kept_.push_back(r);
+    for (; kept_.size() > keep; forgotten_++) kept_.pop_front();
+  }
+  template <class Io>
+  void carry(Io& io) {
+    io(forgotten_), io.list(kept_);
+  }
+};
+
 class VenueNode : public Node {
   struct Trader {
     u64 taken = 0;  // The last command id accepted.
-    std::deque<Report> reports;  // Everything ever said to this trader. A deque grows without copying.
+    History reports;
     u64 sent = 0;   // How many of those went to the current connection.
     i64 program = 0;  // The newest program. Only it may trade.
     std::set<i64> replaced;  // All the ones before it. Kept for ever: nobody can tell when the last of them will wake up.
@@ -75,6 +105,7 @@ class VenueNode : public Node {
     bool waiting = false;
   };
   Matcher book_;
+  const u64 keep_;  // Reports of each trader.
   std::vector<Trader> trader_ = std::vector<Trader>(kTraders);
   std::vector<u16> waiting_;  // Traders with reports to send.
   std::vector<Event> events_;
@@ -87,9 +118,11 @@ class VenueNode : public Node {
 
   // Does our log hold the last report this trader has? If report 58 from session
   // S is there, so is everything before it. Raft compares logs the same way.
+  // And do we still have every report after it? If not, letting the trader in would
+  // hide that it missed some.
   bool agrees(const Command& login) const {
     auto& all = trader_[login.trader].reports;
-    return login.id == 0 || (login.id <= all.size() && all[login.id - 1].session == i64(login.target));
+    return login.id >= all.forgotten() && login.id <= all.size() && (login.id == 0 || all.session_of(login.id) == i64(login.target));
   }
   void apply(const Command& c, bool live) {
     newest_t_ = std::max(newest_t_, c.t);
@@ -101,9 +134,9 @@ class VenueNode : public Node {
     for (auto& e : events_) {
       if (e.what == What::LevelSet) continue;
       Trader& to = trader_[e.trader];
-      i64 before = to.reports.empty() ? 0 : to.reports.back().session;
-      to.reports.push_back({to.reports.size() + 1, c.t, e.order, e.request, e.request ? c.program : 0, e.qty, session_.name, before, e.price, e.open, e.trader,
-                            e.what, e.why, e.side, e.maker, kReportMagic});
+      const u64 said = to.reports.size();
+      to.reports.add({said + 1, c.t, e.order, e.request, e.request ? c.program : 0, e.qty, session_.name, to.reports.session_of(said), e.price, e.open, e.trader,
+                      e.what, e.why, e.side, e.maker, kReportMagic}, keep_);
       if (live) wants_reports(e.trader);
     }
     add_market_data(events_, c.t, md_);
@@ -153,13 +186,23 @@ class VenueNode : public Node {
   // they are named by it.
   i64 next_time(World& w, i64 after = 0) { return newest_t_ = std::max({w.now(), newest_t_ + 1, after + 1}); }
   void tell(World& w, NodeId to, u16 who, What what, Why why) {
-    Trader& t = trader_[who];
-    w.send(to, bytes(Report{0, w.now(), t.taken, t.reports.size(), 0, 0, session_.name, 0, 0, 0, who, what, why, 0, 0, kReportMagic}));
+    const Trader& t = trader_[who];
+    const u64 gone = t.reports.forgotten();
+    w.send(to, bytes(Report{0, w.now(), t.taken, t.reports.size(), 0, gone, session_.name, t.reports.session_of(gone), 0, 0, who, what, why, 0, 0, kReportMagic}));
   }
 
  public:
-  explicit VenueNode(u32 orders = kMaxOrders) : book_(orders) {}
+  explicit VenueNode(u32 orders = kMaxOrders, u64 keep = ~u64(0)) : book_(orders), keep_(std::max<u64>(keep, 1)) {}
   void restore(const Command& c) { apply(c, false); }
+  // Writes all that restore() has built up into a snapshot, or reads one into a new
+  // node. One function for both ways, so they can not disagree about what is in it.
+  // Connections are left out: none of them survives a restart.
+  template <class Io>
+  void carry(Io& io) {
+    io(session_), io(md_first_), io(newest_t_);
+    book_.carry(io);
+    for (auto& t : trader_) io(t.taken), io(t.program), io.list(t.replaced), t.reports.carry(io);
+  }
   // May the sender of this message trade?
   bool logged_in(NodeId from, const Command& c) const {
     return c.trader < kTraders && trader_[c.trader].at == from && trader_[c.trader].program == c.program;
@@ -202,11 +245,18 @@ class VenueNode : public Node {
     const i64 now = w.now(), sure = sure_at(w);
     // The traders involved first: an answer is one send, and behind the public
     // lines it would wait for two. A trader far behind gets a slice each time, so
-    // the others are not held up.
+    // the others are not held up. But whoever is so far behind that its next report
+    // may soon be forgotten gets more. If it is forgotten already, the trader is told
+    // and has to log in again.
     size_t left = 0;
     for (u16 who : waiting_) {
       Trader& t = trader_[who];
-      for (int n = 0; n < 256 && t.sent < t.reports.size(); n++) w.send(t.at, bytes(t.reports[t.sent++]));
+      if (t.sent < t.reports.forgotten()) {
+        tell(w, t.at, who, What::Refused, Why::UnknownReport);
+        t.at = 0, t.waiting = false;
+        continue;
+      }
+      for (int n = 0; t.sent < t.reports.size() && (n < 256 || t.reports.size() - t.sent > keep_ / 2); n++) w.send(t.at, bytes(t.reports[t.sent++]));
       t.waiting = t.sent < t.reports.size();
       if (t.waiting) waiting_[left++] = who;
     }
@@ -228,7 +278,7 @@ class VenueNode : public Node {
   i64 session() const { return session_.name; }
   u64 changes() const { return md_first_ - 1 + md_.size(); }
   const Matcher& book() const { return book_; }
-  const std::deque<Report>& reports(u16 who) const { return trader_[who].reports; }
+  const History& reports(u16 who) const { return trader_[who].reports; }
 };
 
 class RepairNode : public Node {
@@ -237,13 +287,18 @@ class RepairNode : public Node {
   std::vector<Md> md_, answer_, snapshot_;
   u64 snapshot_at_ = ~u64(0);  // What snapshot_ includes. Good for every question until the next change.
   std::vector<Md> kept_;  // The newest changes, each at its number modulo the size.
-  u64 last_ = 0;
+  u64 first_ = 1, last_ = 0;  // Which ones those are.
   Session session_;
   bool live_ = false;
   std::string packet_;
 
+  void keep(const Md& m) {
+    kept_[++last_ & (kept_.size() - 1)] = m;
+    first_ += last_ - first_ == kept_.size();
+  }
+
  public:
-  explicit RepairNode(size_t keep = 1 << 20, u32 orders = kMaxOrders) : book_(orders), kept_(std::bit_ceil(keep)) {}
+  explicit RepairNode(size_t changes = 1 << 20, u32 orders = kMaxOrders) : book_(orders), kept_(std::bit_ceil(changes)) {}
   // The next command in the log. `old` if it was there before this start: until
   // the exchange has begun its new session, there is no true name to answer under.
   void follow(const Command& c, bool old = false) {
@@ -254,9 +309,21 @@ class RepairNode : public Node {
     events_.clear(), md_.clear();
     book_.apply(c, events_);
     add_market_data(events_, c.t, md_);
-    for (auto& m : md_) kept_[++last_ & (kept_.size() - 1)] = m;
+    for (auto& m : md_) keep(m);
   }
   u64 changes() const { return last_; }
+  // As in VenueNode.
+  template <class Io>
+  void carry(Io& io) {
+    io(session_), io(first_), io(last_);
+    book_.carry(io);
+    if constexpr (Io::kReads) {
+      const u64 end = std::exchange(last_, first_ - 1);
+      for (Md m; last_ < end;) io(m), keep(m);
+    } else {
+      for (u64 n = first_; n <= last_; n++) io(kept_[n & (kept_.size() - 1)]);
+    }
+  }
   void start(World&, std::string_view stored) override {
     each_command(stored, [&](const Command& c) { follow(c, true); });
   }
@@ -264,8 +331,7 @@ class RepairNode : public Node {
     Packet ask;
     std::string_view body;
     if (!read_packet(message, ask, body) || !live_) return;
-    bool forgotten = ask.first == 0 || ask.first + kept_.size() <= last_;
-    if (ask.kind == Pack::AskSnapshot || ask.session != session_.name || forgotten) {
+    if (ask.kind == Pack::AskSnapshot || ask.session != session_.name || ask.first < first_) {
       if (snapshot_at_ != last_) {
         snapshot_at_ = last_;
         snapshot_.clear();

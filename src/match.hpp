@@ -185,7 +185,8 @@ class Matcher {
     return p && (side ? p >= limit : p <= limit);
   }
 
-  void rest(const Order& o) {
+  // The last in line at its price.
+  void queue(const Order& o) {
     u32 i = free_.back();
     free_.pop_back();
     Queue& q = side_[o.side].at[o.price];
@@ -198,6 +199,9 @@ class Matcher {
     q.qty += o.open;
     if (q.count++ == 0) side_[o.side].prices.insert(o.price);
     index_.insert(OrderIndex::key(o.trader, o.id), i);
+  }
+  void rest(const Order& o) {
+    queue(o);
     say_level(o.side, o.price);
   }
   void remove(u32 i) {
@@ -322,6 +326,30 @@ class Matcher {
   }
   u32 best(u8 side) const { return side ? side_[1].prices.lowest() : side_[0].prices.highest(); }
   size_t resting() const { return order_.size() - 1 - free_.size(); }
+
+  // Writes the book into a snapshot, or reads one into this empty book. The orders
+  // at each price, oldest first, are all there is to know. Which place in the array
+  // each one gets is another matter, but no event ever tells.
+  template <class Io>
+  void carry(Io& io) {
+    u64 n = resting();
+    io(n);
+    if constexpr (Io::kReads) {
+      for (Order o; n; n--) {
+        io(o);
+        if (free_.empty()) throw std::runtime_error("a snapshot with more orders than the book has room for");
+        queue(o);
+      }
+    } else {
+      each_level([&](u8 s, u32 p, u64, u32) {
+        for (u32 i = side_[s].at[p].first; i; i = order_[i].after) {
+          Order o = order_[i];
+          o.before = o.after = 0;
+          io(o);
+        }
+      });
+    }
+  }
 
   template <class F>  // f(side, price, quantity, orders)
   void each_level(F&& f) const {

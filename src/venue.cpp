@@ -1,9 +1,12 @@
 // The exchange program: real sockets and a real log around the two Nodes.
 //
 // This thread takes orders, logs, matches and sends. A second thread follows the
-// log and answers repair requests, so no request can hold up an order.
+// log and answers repair requests, so no request can hold up an order. A third
+// follows it to take snapshots, from which a restart begins.
 // Everything binds to 127.0.0.1. There are no passwords: whoever can connect can
 // claim to be any trader.
+#include <optional>
+
 #include "venue_io.hpp"
 using namespace flux;
 
@@ -54,27 +57,39 @@ struct Real : World {
   }
 };
 
-// Rebuilds everything from the log and writes it out, for tests to compare.
-void audit(const std::string& dir, const std::string& out) {
-  VenueNode venue;
+// Rebuilds everything from the whole log and writes it out, for tests to compare.
+// Then does the same from each snapshot and the rest of the log. All must agree.
+void audit(const std::string& dir, const std::string& out, u64 reports_kept, size_t changes_kept) {
+  const Lock reading(dir, "", "", LOCK_SH);  // Nobody may delete files meanwhile.
   std::vector<Md> md;
   std::vector<Event> events;
   Matcher again;
   const char name = log_files(dir, 'R').empty() ? 'V' : 'R';  // R: the released log of a pair.
-  LogReader log(dir, name);
-  Rec r;
-  const char* p;
-  u64 commands = 0;
-  auto open = [&](const char* name) {
-    FILE* f = fopen((out + name).c_str(), "wb");
+  auto open = [&](const char* what) {
+    FILE* f = fopen((out + what).c_str(), "wb");
     if (!f) fail("write audit");
     return f;
   };
+  // The state at the end of the log.
+  auto replay = [&](VenueNode& venue, RepairNode* repair, const Place& from) {
+    LogReader log(dir, name, from);
+    Rec r;
+    const char* p;
+    while (log.next(r, p)) {
+      const Command c = command_in(r, p);
+      venue.restore(c);
+      if (repair) repair->follow(c, true);
+    }
+    return log.seq();
+  };
   FILE *all = open(".commands"), *changes = open(".md"), *reports = open(".reports"), *levels = open(".book");
-  i64 began = now_ns();
-  while (log.next(r, p)) commands++, venue.restore(command_in(r, p));
-  double seconds = double(now_ns() - began) / 1e9;
+  VenueNode venue;
+  const i64 began = now_ns();
+  const u64 commands = replay(venue, nullptr, {});
+  const double seconds = double(now_ns() - began) / 1e9;
   LogReader second(dir, name);
+  Rec r;
+  const char* p;
   while (second.next(r, p)) {
     Command c = command_in(r, p);
     fwrite(&c, sizeof c, 1, all);
@@ -88,27 +103,49 @@ void audit(const std::string& dir, const std::string& out) {
     for (auto& x : venue.reports(t)) fwrite(&x, sizeof x, 1, reports);
   venue.book().each_level([&](u8 s, u32 price, u64 qty, u32) { fprintf(levels, "%u %u %llu\n", s, price, (unsigned long long)qty); });
   for (FILE* f : {all, changes, reports, levels}) fclose(f);
-  printf("{\"commands\":%llu,\"changes\":%llu,\"resting\":%zu,\"replay_per_second\":%.0f}\n", (unsigned long long)commands, (unsigned long long)venue.changes(),
-         venue.book().resting(), double(commands) / seconds);
+
+  auto state = [&](const std::shared_ptr<const snapshot::Saved>& from) {
+    VenueNode v(kMaxOrders, reports_kept);
+    RepairNode c(changes_kept);
+    if (from) snapshot::put_into(v, from->venue), snapshot::put_into(c, from->repair);
+    replay(v, &c, from ? from->at : Place{});
+    return snapshot::state_of(v) + snapshot::state_of(c);
+  };
+  const auto snapshots = snapshot::all(dir, name);
+  const std::string whole = snapshots.empty() ? "" : state(nullptr);
+  for (u64 seq : snapshots) {
+    auto s = std::make_shared<const snapshot::Saved>(snapshot::load(snapshot::path_of(dir, name, seq)));
+    if (state(s) != whole) throw std::runtime_error("the snapshot at record " + std::to_string(seq) + " does not lead to what the whole log says");
+  }
+  printf("{\"commands\":%llu,\"changes\":%llu,\"resting\":%zu,\"replay_per_second\":%.0f,\"snapshots\":%zu}\n", (unsigned long long)commands,
+         (unsigned long long)venue.changes(), venue.book().resting(), double(commands) / seconds, snapshots.size());
 }
 }  // namespace
 
 int main(int argc, char** argv) try {
   Args args(argc, argv, {{"dir", ""}, {"port", "7101"}, {"repair-port", "7102"}, {"feed-port-a", "7103"}, {"feed-port-b", "7104"}, {"file-mb", "64"}, {"sync-ms", "1000"},
-                         {"spin", "0"}, {"die-at", ""}, {"die-on", "0"}, {"audit", ""}});
+                         {"spin", "0"}, {"die-at", ""}, {"die-on", "0"}, {"audit", ""}, {"snapshots", "yes"}, {"snapshot-ms", "1000"}, {"delete-logs", "no"},
+                         // How many of each trader's reports a program that comes back can ask for, and how many
+                         // price changes a follower can. They are 80 and 32 bytes each, in memory and in a snapshot.
+                         {"keep-reports", "100000"}, {"keep-changes", "1048576"}});
   stop_on_signals();
   const std::string dir = args.str("dir");
   if (dir.empty()) throw std::runtime_error("--dir is needed");
-  if (!args.str("audit").empty()) return audit(dir, args.str("audit")), 0;
+  if (args.num("keep-reports") < 1 || args.num("keep-changes") < 1) throw std::runtime_error("at least 1 has to be kept");
+  const snapshot::Choice keep{u64(args.num("keep-reports")), size_t(args.num("keep-changes")), args.num("snapshot-ms") * 1'000'000, args.yes("delete-logs")};
+  if (!args.str("audit").empty()) return audit(dir, args.str("audit"), keep.reports, keep.changes), 0;
 
   need_files(2 * Door::kMost + 64);  // The 64 are for the log and its readers, the price lines and the doors.
   LogWriter log(dir, 'V', u64(args.num("file-mb")) << 20);  // Also cuts off a half-written last record.
   Real world(int(args.num("port")), log, int(args.num("feed-port-a")), int(args.num("feed-port-b")), args.num("sync-ms") * 1'000'000);
+  auto saved = args.yes("snapshots") ? snapshot::newest(dir, 'V') : nullptr;
   // Started before our own replay, so that both catch up at the same time.
-  Repair helper(int(args.num("repair-port")), dir, 'V', [old = log.seq()](const Rec& r, const Command&) { return r.seq > old; });
-  VenueNode venue;
+  Repair helper(int(args.num("repair-port")), dir, 'V', [old = log.seq()](const Rec& r, const Command&) { return r.seq > old; }, saved, keep.changes);
+  VenueNode venue(kMaxOrders, keep.reports);
+  const u64 begin = saved ? saved->at.seq : 0;
   {
-    LogReader old(dir, 'V');
+    if (saved) snapshot::put_into(venue, saved->venue);
+    LogReader old(dir, 'V', saved ? saved->at : Place{});
     Rec r;
     const char* p;
     while (old.next(r, p)) venue.restore(command_in(r, p));
@@ -116,7 +153,12 @@ int main(int argc, char** argv) try {
   }
   venue.start(world, "");
   world.die_at = args.str("die-at"), world.die_on = u64(args.num("die-on")), world.logged = 0;
-  fprintf(stderr, "venue: ready after %llu records%s%s\n", (unsigned long long)log.seq(), log.damage().empty() ? "" : ". DAMAGED log cut, copy kept at ", log.damage().c_str());
+  std::optional<Snapshots> snapshots;
+  if (args.yes("snapshots"))
+    snapshots.emplace(dir, 'V', std::move(saved), keep, helper, [&, n = u64(0)](const char* point) mutable {
+      if (world.die_at == point && ++n >= world.die_on) kill(getpid(), SIGKILL);
+    });
+  fprintf(stderr, "venue: ready after %llu records, %llu of them from a snapshot%s%s\n", (unsigned long long)log.seq(), (unsigned long long)begin, log.damage().empty() ? "" : ". DAMAGED log cut, copy kept at ", log.damage().c_str());
 
   // A connection is logged in, or it is told why not and closed. So those who
   // never log in get no turns that an honest trader has to wait for.

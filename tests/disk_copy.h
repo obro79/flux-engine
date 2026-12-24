@@ -33,8 +33,11 @@ struct DiskCopy {
 };
 inline void* copied_mmap(void* a, size_t n, int prot, int flags, int fd, off_t o) {
   void* p = mmap(a, n, prot, flags, fd, o);
-  std::lock_guard g(DiskCopy::all().m);
-  DiskCopy::all().file_at[static_cast<char*>(p)] = DiskCopy::inode(fd);
+  auto& d = DiskCopy::all();
+  std::lock_guard g(d.m);
+  char* at = static_cast<char*>(p);
+  d.file_at.erase(d.file_at.lower_bound(at), d.file_at.lower_bound(at + n));  // Smaller files that were mapped here before.
+  d.file_at[at] = DiskCopy::inode(fd);
   return p;
 }
 inline int copied_msync(void* p, size_t n, int flags) {
