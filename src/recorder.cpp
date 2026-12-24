@@ -103,6 +103,8 @@ int main(int argc, char** argv) try {
         hang_up("feed closed");
       } else if (now - heard > 2'000'000'000) {
         hang_up("feed silent for two seconds");
+      } else {
+        log.tidy();
       }
       // Requests are rare and can wait a millisecond. Messages cannot.
       const bool look = now - looked > 1'000'000;

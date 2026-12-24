@@ -1,6 +1,6 @@
 """Live delay at several speeds, and the freeze catcher against planted freezes.
 
-    python3 tests/speed.py delay | freezes
+    python3 tests/speed.py delay | freezes | recorder
 
 Delay runs from when the fake exchange meant to send a message to when the
 answer was readable. Counting from the plan, not from the actual send, keeps a
@@ -9,9 +9,13 @@ sleeping when idle, then spinning, which costs a whole core per program.
 """
 
 import json
+import socket
+import struct
 import subprocess
 import sys
+import tempfile
 import time
+import zlib
 
 import break_it
 
@@ -58,11 +62,42 @@ def freezes():
     return caught
 
 
+def recorder(count=2_000_000, size=400):
+    """The most one recorder can store: feed it as fast as it will take it, with nothing else running."""
+    payload = b"x" * size
+    batch = (struct.pack("<IHBBqQII", size, 0, 1, 1, 0, 0, zlib.crc32(payload), 0) + payload) * 1000
+    with tempfile.TemporaryDirectory(prefix="flux-") as home, socket.socket(socket.AF_UNIX) as door:
+        door.bind(f"{home}/feed")
+        door.listen()
+        command = ["--dir", home, "--name", "A", "--port", f"{home}/feed", "--spin", "yes"]
+        program = subprocess.Popen([break_it.BUILD / "recorder", *command], stderr=subprocess.DEVNULL)
+        try:
+            feed, _ = door.accept()
+            time.sleep(1)  # Let it finish preparing files.
+            start = time.perf_counter()
+            for _ in range(count // 1000):
+                feed.sendall(batch)
+            feed.shutdown(socket.SHUT_WR)
+            while feed.recv(64):  # It hangs up only after storing everything.
+                pass
+            seconds = time.perf_counter() - start
+        finally:
+            program.kill()
+            program.wait()
+        check = subprocess.run([break_it.BUILD / "tool", "bench", "--dir", home], capture_output=True, text=True)
+        stored = json.loads(check.stdout.splitlines()[0])["records"]
+    assert stored >= count, f"only {stored} of {count} were stored"
+    megabytes = round(count * (size + 48) / seconds / 1e6)
+    return {"payload_bytes": size, "stored_per_second": round(count / seconds), "megabytes_per_second": megabytes}
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "delay":
         for rate in (2_000, 10_000, 50_000, 100_000, 200_000):
             for spin in (False, True):
                 print(json.dumps(delay(rate, spin)), flush=True)
+    elif sys.argv[1] == "recorder":
+        print(json.dumps(recorder()), flush=True)
     else:
         for row in freezes():
             print(json.dumps(row), flush=True)

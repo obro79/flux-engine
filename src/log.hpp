@@ -142,11 +142,11 @@ class LogReader {
   bool next(Rec& r, const char*& payload) {
     if (!map_ && !open(index_)) return false;
     u64 w = at_ + 8 <= map_.size() ? map_.word(at_) : kNextFile;
-    if (w == 0) return false;
+    if (w == 0) return get_ready(), false;
     if (w == kNextFile) {
       // A file that grew after we mapped it looks full too. Look again.
       if (at_ + 8 > map_.size() && grew()) return next(r, payload);
-      if (!open(index_ + 1)) return false;
+      if (!change_file()) return false;
       index_++;
       at_ = 0;
       return next(r, payload);
@@ -168,12 +168,31 @@ class LogReader {
   // Only finished records are ever visible, so a bad one is never "still on
   // its way". Stop rather than step over it.
   [[noreturn]] void damaged() { throw std::runtime_error("damaged record after " + std::to_string(seq_)); }
-  bool open(u64 index) {
+  Map map_file(u64 index) const {
     int fd = ::open(log_path(dir_, name_, index).c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
+    if (fd < 0) return {};
     struct stat s;
-    if (fstat(fd, &s) || s.st_size < 8) return close(fd), false;
-    map_ = Map(fd, size_t(s.st_size), false);
+    if (fstat(fd, &s) || s.st_size < 8) return close(fd), Map();
+    return Map(fd, size_t(s.st_size), false);
+  }
+  bool open(u64 index) {
+    Map m = map_file(index);
+    return m ? map_ = std::move(m), true : false;
+  }
+  // Changing file means mapping one and unmapping another, about 150 us. With
+  // nothing to read there is time to do both now, before anyone is waiting.
+  void get_ready() {
+    if (old_) closing_ = aside([old = std::move(old_)] {});
+    if (!ahead_ && tried_ != seq_) tried_ = seq_, ahead_ = map_file(index_ + 1);
+  }
+  bool change_file() {
+    // A repair may have moved the file we mapped early out of the way.
+    struct stat mine, now;
+    bool same = ahead_ && !fstat(ahead_.fd(), &mine) && !stat(log_path(dir_, name_, index_ + 1).c_str(), &now) && mine.st_ino == now.st_ino;
+    Map m = same ? std::move(ahead_) : map_file(index_ + 1);
+    ahead_ = Map();
+    if (!m) return false;
+    old_ = std::exchange(map_, std::move(m));
     return true;
   }
   bool grew() {
@@ -182,8 +201,9 @@ class LogReader {
   }
   std::string dir_;
   char name_;
-  Map map_;
-  u64 index_, at_, seq_;
+  Map map_, ahead_, old_;
+  std::future<void> closing_;
+  u64 index_, at_, seq_, tried_ = ~u64(0);
 };
 
 class LogWriter {
@@ -194,7 +214,7 @@ class LogWriter {
     lock_ = ::open((dir_ + "/" + name_ + ".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (lock_ < 0 || flock(lock_, LOCK_EX | LOCK_NB)) fail("another recorder owns this log");
     recover();
-    prepare_ahead();
+    tidy();
   }
   LogWriter(const LogWriter&) = delete;
   ~LogWriter() {
@@ -217,6 +237,18 @@ class LogWriter {
     if (r.len) memcpy(p + sizeof r, payload, r.len);
     map_.commit(at_, word);
     at_ += size;
+  }
+  // The slow part of changing file: about 90 us. The recorder calls this when it
+  // has nothing to do. If it never has, roll() does it before it is needed.
+  void tidy() {
+    if (old_) {
+      std::erase_if(retiring_, [](auto& f) { return ready(f) && (f.get(), true); });  // get() throws if it failed.
+      retiring_.push_back(aside([old = std::move(old_)] {
+        if (fsync(old.fd())) fail("sync log");
+      }));
+    }
+    while (next_.size() < kAhead)
+      next_.push_back(aside([path = log_path(dir_, name_, index_ + 1 + next_.size()), bytes = bytes_] { return prepare(path, bytes); }));
   }
   // Forces what is written so far onto the disk, on another thread. A page
   // being saved cannot be written to, so the page in use is left for next time:
@@ -265,24 +297,16 @@ class LogWriter {
     }
     return m;
   }
-  void prepare_ahead() {
-    while (next_.size() < kAhead)
-      next_.push_back(aside([path = log_path(dir_, name_, index_ + 1 + next_.size()), bytes = bytes_] { return prepare(path, bytes); }));
-  }
   void roll(size_t need) {
     if (at_ + 8 <= map_.size()) map_.commit(at_, kNextFile);
     // Old files reach the disk in their own time. Never wait for one here: a
-    // slow disk would hold up the feed. A failed one still stops us, by get().
-    std::erase_if(retiring_, [](auto& f) { return ready(f) && (f.get(), true); });
-    retiring_.push_back(aside([old = std::move(map_)] {
-      if (fsync(old.fd())) fail("sync log");
-    }));
+    // slow disk would hold up the feed.
+    if (old_) tidy();
     index_++;
-    map_ = next_.front().get();
+    old_ = std::exchange(map_, next_.front().get());
     next_.pop_front();
     if (need > map_.size()) map_ = prepare(log_path(dir_, name_, index_), need);  // One huge message. Rare.
     at_ = synced_ = 0;
-    prepare_ahead();
   }
   // Finds the end of the log, reading only the newest file in use. A killed
   // recorder leaves an unfinished record, which is wiped. A finished record with
@@ -346,7 +370,7 @@ class LogWriter {
   u64 bytes_, index_ = 1, at_ = 0, seq_ = 0;
   size_t synced_ = 0;  // Every page before this one has been sent to the disk.
   int lock_ = -1;
-  Map map_;
+  Map map_, old_;
   std::deque<std::future<Map>> next_;
   std::vector<std::future<void>> retiring_;
   std::future<void> syncing_;
