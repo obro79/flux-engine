@@ -81,6 +81,11 @@ struct Feed : FeedNode {
     last_t = m.t;
     if (record) fwrite(&n, sizeof n, 1, record), fwrite(&m, sizeof m, 1, record);
   }
+  void on_snapshot(World&, u64 n) override {
+    Md mark{};
+    mark.side = 255;  // Not a change: says which number the snapshot included.
+    if (record) fwrite(&n, sizeof n, 1, record), fwrite(&mark, sizeof mark, 1, record);
+  }
   void on_book(World&) override {
     u32 now = best(0);
     if (now > bid && bid && rose) rose(now, last_t);
