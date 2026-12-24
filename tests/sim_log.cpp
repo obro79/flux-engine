@@ -114,7 +114,7 @@ struct Client : Node {
   void receive(World&, NodeId, std::string_view text) override {
     Msg m;
     memcpy(&m, text.data(), sizeof m);
-    if (!got[m.id]) got[m.id] = true, done++;
+    if (m.id <= kItems && !got[m.id]) got[m.id] = true, done++;  // Bug 5 can make up names.
   }
   void wake(World& w) override {
     if (asked < kItems) asked++;
