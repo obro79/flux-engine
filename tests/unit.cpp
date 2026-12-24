@@ -306,6 +306,11 @@ int lost_messages_are_noticed() {
   b = {};
   feed(b, Coinbase, coinbase(0, "snapshot"));
   CHECK(feed(b, Coinbase, coinbase(0)) == Result::Bad && !b.valid);  // The same number twice.
+  b = {};  // A row with no price must not borrow the next row's.
+  feed(b, Coinbase, coinbase(0, "snapshot"));
+  std::string torn = coinbase(1), row = R"({"side":"bid","event_time":"x","new_quantity":"7"},)";
+  torn.insert(torn.find("\"updates\":[") + 11, row);
+  CHECK(feed(b, Coinbase, torn) == Result::Bad && !b.valid);
 
   const char *hello = R"({"event":"subscribed","channel":"book","chanId":7,"symbol":"tBTCUSD"})", *snap = "[7,[[1,1,1],[2,1,-1]],1]";
   for (auto text : {"[7,[1,2,1],3]", "[7,[1,2,1],1]", "[7,\"hb\",3]"}) {

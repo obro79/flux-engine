@@ -424,7 +424,7 @@ inline Result coinbase(Book& b, Cursor c, std::string_view asset) {
       auto word = c.until('"');
       int s = word == "bid" ? 0 : word == "offer" ? 1 : throw Malformed{};
       if (c.eat(",\"event_time\":\"")) c.until('"'), c.need(",");  // Not used. Stepping over it is quicker than searching past it.
-      c.find("\"price_level\":\"");
+      c.need("\"price_level\":\"");
       i64 p = c.decimal();
       c.need("\",\"new_quantity\":\"");
       put(b, snapshot, s, p, c.decimal());
