@@ -128,7 +128,7 @@ class Map {
   Map() = default;
   Map(int fd, size_t size, bool write) : fd_(fd), size_(size) {
     void* p = mmap(nullptr, size, write ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, fd, 0);
-    if (p == MAP_FAILED) fail("map log");
+    if (p == MAP_FAILED) close(fd), fail("map log");
     at_ = static_cast<char*>(p);
   }
   Map(Map&& o) noexcept { swap(o); }

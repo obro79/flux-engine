@@ -841,6 +841,17 @@ int slow_work_leaves_our_core() {
   return 0;
 }
 
+int a_failed_map_closes_its_file() {
+  const int fd = ::open("/", O_RDONLY);
+  try {
+    Map(fd, SIZE_MAX / 2, false);
+  } catch (const std::runtime_error&) {
+    CHECK(fcntl(fd, F_GETFD) < 0);
+    return 0;
+  }
+  return 1;
+}
+
 // The live path must not pay for the first write to each page of a new file.
 int new_files_are_ready_to_write() {
   Dir d;
@@ -876,7 +887,7 @@ int main() {
            {"no half written answers", no_half_written_answers},
            {"saved state", saved_state}, {"split is the same", split_is_the_same},
            {"damage stops its owner", damage_stops_its_owner}, {"damaged headers stop everyone", damaged_headers},
-           {"rebuild while growing", rebuild_while_growing}, {"work is really put aside", work_is_really_put_aside}, {"slow work leaves our core", slow_work_leaves_our_core}, {"new files are ready to write", new_files_are_ready_to_write}, {"delays", delays}}) {
+           {"rebuild while growing", rebuild_while_growing}, {"work is really put aside", work_is_really_put_aside}, {"slow work leaves our core", slow_work_leaves_our_core}, {"a failed map closes its file", a_failed_map_closes_its_file}, {"new files are ready to write", new_files_are_ready_to_write}, {"delays", delays}}) {
     int r = 1;
     try {
       r = test();
