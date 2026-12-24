@@ -447,6 +447,36 @@ int interrupted_repair_is_still_loud() {
   return 0;
 }
 
+// The damage is in the last file, so nothing is left to put aside once the repaired file has its
+// place. A recorder killed there has not said a word yet, and the next one finds a log that is whole.
+int killed_right_after_a_cut() {
+#if defined(__APPLE__)
+  const std::string source = programs + "/../";
+  CHECK(!system(("c++ -std=c++20 -O1 -march=native -pthread -include " + source + "tests/slow_sync.h " + source + "src/recorder.cpp -o " + programs + "/recorder_watched").c_str()));
+  Dir d;
+  {
+    LogWriter w(d.path, 'A', 65536);
+    for (int i = 1; i <= 100; i++) live(w, 100, i);
+  }
+  zero(log_path(d.path, 'A', 1), 4096, 4096);
+  auto started_with = [&](const std::string& said) { return start({"recorder_watched", "--dir", d.path, "--name", "A", "--port", d.path + "/feed", "--file-mb", "1"}, 0, d.path + said); };
+  char whole[1024];
+  CHECK(realpath(d.path.c_str(), whole));
+  const std::string hang = std::string(whole) + ".hang", log = log_path(d.path, 'A', 1);
+  spill(hang, "");  // It stops where it saves the folder, just after the repaired file got its name.
+  pid_t r = started_with("/first");
+  const bool there = until([&] { return std::filesystem::exists(log + ".damaged") && !std::filesystem::equivalent(log, log + ".damaged"); });
+  end(r, SIGKILL);
+  std::filesystem::remove(hang);
+  CHECK(there);
+  r = started_with("/second");
+  CHECK(until([&] { return has(slurp(d.path + "/second"), "starting after record"); }));
+  end(r, SIGKILL);
+  CHECK(has(slurp(d.path + "/first") + slurp(d.path + "/second"), ".damaged"));  // About 80 records are gone. Somebody has to say where they are.
+#endif
+  return 0;
+}
+
 // A power cut leaves the later part of a big record in a file whose first page was lost.
 // The recorder then goes on with small ones. Nobody may ever read what lay there.
 int old_bytes_in_a_spare_file() {
@@ -1326,6 +1356,37 @@ int prune_before_the_repair() {
   return 0;
 }
 
+// The same, but the lost page is in the file before the checkpoint's. An engine is just starting,
+// so prune keeps that file (a prune killed before it deletes that one leaves the same). It moves the
+// beginning past the hole all the same, and then the recorder cuts at the hole and puts the
+// file with the beginning aside. Both logs are then useless.
+int prune_before_the_repair_one_file_back() {
+  Dir d;
+  int n = 0;
+  auto more = [&](int count) {
+    LogWriter a(d.path, 'A', 65536), b(d.path, 'B', 65536);
+    for (int end = n + count; n < end;) n++, live(a, 100, n), live(b, 100, n);
+  };
+  more(900);
+  CHECK(save_checkpoint(d) && field(output("tool prune --dir " + d.path), "deleted") > 0);  // File 1 is gone.
+  more(900);
+  std::filesystem::remove(d.path + "/checkpoint");
+  CHECK(save_checkpoint(d));
+  for (char name : {'A', 'B'}) zero(log_path(d.path, name, last_in_use(d.path, name) - 1), 4096, 4096);
+  {
+    Lock running(d.path, "engine", "");
+    Shared<Board> board(d.path + "/board", true);
+    board->workers = 1;  // Its status is all zeros, as an engine writes first of all.
+    output("tool prune --dir " + d.path);
+  }
+  LogWriter a(d.path, 'A', 65536), b(d.path, 'B', 65536);
+  CHECK(!a.damage().empty() && !b.damage().empty());
+  for (int i = 0; i < 100; i++) n++, live(a, 200, n), live(b, 200, n);
+  pid_t e = start({"engine", "--dir", d.path});
+  CHECK(until([&] { return field(view(d), "bid") == 200; }) && alive(e));
+  return 0;
+}
+
 // The checkpoint describes records that the repaired log no longer has. Deleting
 // what came before it would leave no way to start.
 int prune_wants_a_checkpoint_that_fits() {
@@ -1818,6 +1879,7 @@ int main(int argc, char** argv) {
            {"an imported recording is left alone", imported_recording_is_left_alone},
            {"a second cut keeps what the first one kept", second_cut_keeps_the_first_evidence},
            {"an interrupted repair is still reported", interrupted_repair_is_still_loud},
+           {"also when only the last file was cut", killed_right_after_a_cut},
            {"old bytes in a spare file are never read", old_bytes_in_a_spare_file},
            {"a repaired log is read on", repaired_log_is_read_on},
            {"guard: a change of file after a cut", change_of_file_after_a_cut},
@@ -1852,6 +1914,7 @@ int main(int argc, char** argv) {
            {"pruned logs still restart and verify", pruned_logs},
            {"prune keeps what a slow engine still needs", prune_under_a_slow_engine},
            {"a prune before the repair leaves a usable log", prune_before_the_repair},
+           {"also when the hole is one file further back", prune_before_the_repair_one_file_back},
            {"where a pruned log begins survives a power cut", power_cut_after_a_prune},
            {"guard: prune wants a checkpoint that fits", prune_wants_a_checkpoint_that_fits},
            {"prune gives the real reason", prune_says_why},
