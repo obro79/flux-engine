@@ -12,6 +12,10 @@ $(OUT)/%: src/%.cpp $(wildcard src/*.hpp)
 $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
+TESTS := unit crashes match feed pair_node
+tests: $(TESTS:%=$(OUT)/%)
+check: tests
+	set -e; for t in $(TESTS); do echo "== $$t"; $(OUT)/$$t; done
 # The failure simulator: checks itself, then the pair, then the exchange.
 sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed
 	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000
@@ -19,4 +23,4 @@ demo: all
 	python3 demo/server.py
 clean:
 	rm -rf build build-asan
-.PHONY: all clean sim demo
+.PHONY: all tests check clean sim demo
