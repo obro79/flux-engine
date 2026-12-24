@@ -761,7 +761,8 @@ int rebuild_while_growing() {
       Rec r = rec(text, u16(24 + rnd() % kAssets), Bitstamp);
       r.t = i64(i);
       w.add(r, text.data());
-      if (i % 64 == 0) usleep(1000), w.tidy();  // Any faster and slow checked builds never catch up.
+      // Slower later on, or builds with every check in them never catch up.
+      if (i % 64 == 0) usleep(i < 100'000 ? 500 : 20'000), w.tidy();
     }
   };
   std::thread a(write, 0), b(write, 1);

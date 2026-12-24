@@ -168,8 +168,13 @@ int run_verify(const Args& args) {
     };
     std::array<std::unique_ptr<Replay>, kAssets> replay;
     for (const Quote& q : audit) {
+      // From before the logs were pruned. Position zero means it was made without that log.
+      if ((q.pos[0] && q.pos[0] < at[0].seq) || (q.pos[1] && q.pos[1] < at[1].seq)) {
+        too_old++;
+        continue;
+      }
       auto& now = replay.at(q.asset);
-      auto fits = [&](size_t s) {  // Position zero is always possible: it means without this log.
+      auto fits = [&](size_t s) {
         const u64 seq = now->state.side[s].seq;
         return seq <= q.pos[s] && (!q.pos[s] || seq == now->log[s].log->seq());
       };
@@ -178,10 +183,6 @@ int run_verify(const Args& args) {
         now.reset(new Replay{base, {Checked(dir, 0, at[0]), Checked(dir, 1, at[1])}});
         for (size_t s = 0; s < 2; s++)
           if (!q.pos[s]) now->state.side[s] = Side{};
-      }
-      if (!fits(0) || !fits(1)) {
-        too_old++;
-        continue;
       }
       for (size_t s = 0; s < 2; s++) {
         Rec r;
