@@ -208,17 +208,17 @@ function showFaults(unread) {
 // Numbers, prices and the delay chart.
 
 function showTally(s, sure = s.sure) {
-  const t = s.total;
-  if (!t || (s.age_s === undefined && !t.sent)) return;
-  put($("sent"), whole(t.sent));
-  put($("lost"), whole(t.lost));
-  put($("wrong"), whole(t.wrong));
+  const t = s.total ?? {};
+  // A server that was just started has counted nothing. A zero would be a claim, and so would the last server's numbers.
+  const counted = s.age_s !== undefined || t.sent > 0;
+  for (const id of ["sent", "lost", "wrong"]) put($(id), counted ? whole(t[id]) : "–");
   // A green zero means a fresh check covers everything that broke.
   $("lost").dataset.tone = t.lost ? "bad" : sure ? "good" : "old";
   $("wrong").dataset.tone = t.wrong ? "bad" : sure ? "good" : "old";
   const age = s.age_s === undefined ? "" : `Everything up to ${s.age_s.toFixed(0)} s ago is checked. `;
+  const checked = counted ? `${age}${whole(t.answers)} answers worked out again so far.` : "Waiting for the first check.";
   const gap = t.unsure ? ` The end of ${t.unsure === 1 ? "one earlier run" : `${t.unsure} earlier runs`} could not be checked, so messages may have been lost there.` : "";
-  put($("checked"), `${age}${whole(t.answers)} answers worked out again so far.${gap}`);
+  put($("checked"), checked + gap);
 }
 
 function rows(body, levels) {
