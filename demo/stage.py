@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 
-from faults import FEED_FAULTS, behind, cut, drop, freeze, kill, quiet
+from faults import FEED_FAULTS, behind, catch_up, cut, drop, freeze, kill, quiet
 from programs import NORMAL, Ended, Run, now_ns
 
 RATES = {"10000": 10_000, "50000": 50_000}
@@ -283,7 +283,7 @@ class Stage:
                         self.finish(run)
                     else:
                         took = self.check_run(run)
-                except Ended:
+                except (Ended, TimeoutError):  # No proof this time.
                     pass
                 except Exception as error:
                     note(f"checking: {error!r}")
@@ -306,12 +306,10 @@ class Stage:
     def check_run(self, run):
         began = time.monotonic()
         new = self.verify(run)
-        # The two logs are still being written. If one is read a moment later than
-        # the other, a message can look lost when it was only late. Late messages
-        # turn up in a second look and lost ones never do, so look again before saying it.
+        # A message can look lost when one recorder has not got to it yet. So let
+        # both catch up, and look again before saying it.
         if new and new["missing"] > (self.check["missing"] if self.check else 0):
-            if run.ended.wait(0.3):
-                raise Ended
+            catch_up(run)
             new = self.verify(run)
         if new:
             self.accept(new)

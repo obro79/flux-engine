@@ -110,6 +110,19 @@ def wait_engine(run, fault, since):
     fault["recovered_ms"] = (now_ns() - since) / 1e6
 
 
+def catch_up(run):
+    """Waits until each recorder is as far as the other is now, in every market. A feed never goes
+    back, so what neither has by then will never come. A dead recorder has nothing more to give."""
+    a, b = run.read().values()
+    newest = [max(pair) for pair in zip(a.number, b.number, strict=True)]
+
+    def level():
+        logs = [log for name, log in run.read().items() if run.alive(name)]
+        return all(n >= top for log in logs for n, top in zip(log.number, newest, strict=True))
+
+    wait(run, level, 5, 0.01)
+
+
 def quiet(*logs):
     """Milliseconds since any of these logs got a real message."""
     return (now_ns() - max(log.last for log in logs)) / 1e6

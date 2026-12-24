@@ -189,6 +189,20 @@ def real_loss(v):
     return {}
 
 
+def late_copy(v):
+    """A drop on one feed loses nothing, even if the other recorder is a second behind at that moment."""
+    v.stage.run.signal("B", signal.SIGSTOP)
+    try:
+        number = v.hit("drop", "A")
+        time.sleep(1.5)
+    finally:
+        v.stage.run.signal("B", signal.SIGCONT)
+    v.until("the proof", all_done)
+    assert v.fault(number)["proof"]["lost_here"] == 0, v.fault(number)
+    assert not any(s["total"]["lost"] for s in v.states if "total" in s), "called lost when it was only late"
+    return {}
+
+
 def all_done(s):
     return bool(s["faults"]) and all(f["step"] == "done" for f in s["faults"])
 
@@ -753,8 +767,8 @@ def leaves_nothing(v):
 TESTS = {
     f.__name__: f
     for f in (
-        reads_log, facts, bad_input, one_part, real_loss, truthful_now, blame, two_at_once, noticed, by_itself,
-        cut_short, hung_recorder, never_back, broken_proof, next_run, run_ends, nobody_watching, slow_engine,
+        reads_log, facts, bad_input, one_part, real_loss, late_copy, truthful_now, blame, two_at_once, noticed,
+        by_itself, cut_short, hung_recorder, never_back, broken_proof, next_run, run_ends, nobody_watching, slow_engine,
         hung_checker, late_proof, stale_proof, never_starts, second_look, wrong_answers, unreadable_status, limits,
         leaves_nothing,
     )
