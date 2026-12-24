@@ -110,11 +110,9 @@ class VenueNode : public Node {
     if (!live) md_first_ += md_.size(), md_.clear();
   }
   void new_session(const Command& mark) {
-    // Only with a pair is there anything left over from an earlier session here.
-    // Followers ask for changes they missed, and traders for the login.
-    md_first_ += md_.size(), md_.clear();
+    // Only with a pair can a login be left over here: it was dropped with the lead.
     for (auto& t : trader_) t.asks = 0;
-    session_.begin(mark.t, md_first_);
+    session_.begin(mark.t, changes() + 1);
   }
   void new_program(const Command& login) {
     Trader& t = trader_[login.trader];
@@ -166,6 +164,8 @@ class VenueNode : public Node {
   bool logged_in(NodeId from, const Command& c) const {
     return c.trader < kTraders && trader_[c.trader].at == from && trader_[c.trader].program == c.program;
   }
+  // Whether to keep a connection: its trader is in, or the login is on its way into the log.
+  bool keeps(NodeId from, const Command& c) const { return logged_in(from, c) || (c.trader < kTraders && trader_[c.trader].asks == from); }
   void start(World& w, std::string_view stored) override {
     each_command(stored, [&](const Command& c) { restore(c); });
     put_forward(w, session_mark(next_time(w)));

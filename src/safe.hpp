@@ -110,6 +110,7 @@ class SafeVenue : public VenueNode {
   i64 mine() const { return mine_; }
   u64 applied() const { return applied_; }
   const pair::Pair& pair() const { return pair_; }
+  std::string take_refusal() { return pair_.take_refusal(); }
 
   void start(World& w, std::string_view disk) override {
     begin(w);

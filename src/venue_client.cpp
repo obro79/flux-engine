@@ -6,6 +6,8 @@
 //   --role react   when the best bid rises, send one order to sell 1 at that
 //                  price, and time the whole loop
 //   --role load    send --count random orders as fast as the exchange answers
+//
+// If the exchange runs on two machines, --port and --repair-port name both: 7101,7111
 #include "feed.hpp"
 #include "venue_net.hpp"
 using namespace flux;
@@ -34,33 +36,81 @@ struct Random {
   u64 below(u64 n) { return (next() >> 11) % n; }
 };
 
-// A Node's view of the world, with one connection that is remade when it breaks.
-struct Link : World {
-  int port;
-  Framing framing;
+std::vector<int> numbers(const std::string& text) {
+  std::vector<int> all;
+  for (size_t at = 0; at <= text.size(); at = std::min(text.find(',', at), text.size()) + 1) all.push_back(std::stoi(text.substr(at)));
+  return all;
+}
+// A connection that is remade when it breaks.
+struct Link {
+  int port = 0;
   std::unique_ptr<Pipe> pipe;
-  i64 alarm = 0, retry = 0;
-  Link(int p, Framing f) : port(p), framing(f) {}
+  i64 retry = 0;
+  int fd() const { return pipe ? pipe->fd() : -1; }
+  void put(std::string_view m) {
+    if (pipe) pipe->put(m);  // Not connected: lost, and the Node will ask again.
+  }
+  bool down() const { return !pipe && now_ns() >= retry; }  // And it is time to try again.
+  bool connect_now() {
+    retry = now_ns() + 10'000'000;
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    auto to = local(port);
+    if (::connect(s, reinterpret_cast<sockaddr*>(&to), sizeof to)) return close(s), false;
+    pipe = std::make_unique<Pipe>(s);
+    return true;
+  }
+  template <class F>
+  void run(Framing framing, F&& on_message) {
+    if (pipe && !(pipe->read(framing, [] { return true; }, on_message) && pipe->flush())) pipe.reset();
+  }
+};
+struct Clock : World {
+  i64 alarm = 0;
   i64 now() override { return now_ns(); }
   void wake_at(i64 t) override { alarm = t; }
   void append(std::string_view) override {}
   void flush() override {}
-  void send(NodeId, std::string_view m) override {
-    if (pipe) pipe->put(m);  // Not connected: lost, and the Node will ask again.
+};
+// Orders go to one machine at a time. The trader says which.
+struct OrderWorld : Clock {
+  std::vector<int> ports;
+  Link link;
+  explicit OrderWorld(std::vector<int> p) : ports(std::move(p)) {}
+  void send(NodeId to, std::string_view m) override {
+    turn_to(to);
+    link.put(m);
   }
-  bool connected() {  // True when a new connection was just made.
-    if (pipe || now() < retry) return false;
-    retry = now() + 10'000'000;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    auto to = local(port);
-    if (connect(fd, reinterpret_cast<sockaddr*>(&to), sizeof to)) return close(fd), false;
-    pipe = std::make_unique<Pipe>(fd);
-    return true;
+  void turn_to(NodeId machine) {
+    const int port = ports[machine - kExchange];
+    if (port != link.port) link.pipe.reset(), link.port = port;
+  }
+  void run(TraderNode& t) {
+    if (now() >= alarm) t.wake(*this);
+    turn_to(t.machine());
+    if (link.down()) link.connect_now() ? t.login(*this) : t.cut_off();
+    const bool there = link.pipe != nullptr;
+    link.run(report_size, [&](std::string_view m) { t.receive(*this, t.machine(), m); });
+    if (there && !link.pipe) t.cut_off();
+  }
+  void flush_now() {
+    if (link.pipe) link.pipe->flush();
+  }
+};
+// Questions about prices go to every machine. Only the one that leads answers.
+struct RepairWorld : Clock {
+  std::vector<Link> links;
+  explicit RepairWorld(const std::vector<int>& ports) : links(ports.size()) {
+    for (size_t i = 0; i < ports.size(); i++) links[i].port = ports[i];
+  }
+  void send(NodeId, std::string_view m) override {
+    for (auto& l : links) l.put(m);
   }
   void run(Node& node) {
     if (now() >= alarm) node.wake(*this);
-    if (pipe && !pipe->read(framing, [] { return true; }, [&](std::string_view m) { node.receive(*this, kRepair, m); })) pipe.reset();
-    if (pipe && !pipe->flush()) pipe.reset();
+    for (auto& l : links) {
+      if (l.down()) l.connect_now();
+      l.run(packet_size, [&](std::string_view m) { node.receive(*this, kRepair, m); });
+    }
   }
 };
 
@@ -114,10 +164,10 @@ int main(int argc, char** argv) try {
     return h.kind == Pack::Data && (h.crc ^ u64(args.num("seed"))) * 0x9E3779B97F4A7C15u % 1000 < lose_both;
   };
 
-  Trader trader(u16(args.num("trader")));
-  Link orders(int(args.num("port")), report_size);
+  OrderWorld orders(numbers(args.str("port")));
+  Trader trader(u16(args.num("trader")), u32(orders.ports.size()));
   Feed feed;
-  Link repair(int(args.num("repair-port")), packet_size);
+  RepairWorld repair(numbers(args.str("repair-port")));
   std::array<int, 2> line{-1, -1};
   if (watch || react) line = {multicast_receiver(0, int(args.num("feed-port-a"))), multicast_receiver(1, int(args.num("feed-port-b")))};
   if (!args.str("record").empty() && !(feed.record = fopen(args.str("record").c_str(), "wb"))) fail("write record");
@@ -135,7 +185,7 @@ int main(int argc, char** argv) try {
     c.act = Act::Ioc, c.side = 1, c.price = price, c.qty = 1;
     i64 now = now_ns();
     asked = {trader.submit(orders, c), cause, now};
-    if (orders.pipe) orders.pipe->flush();
+    orders.flush_now();
     sent++;
   };
   trader.heard = [&](const Report& r) {
@@ -162,11 +212,10 @@ int main(int argc, char** argv) try {
   };
   while (!stopping && !finished()) {
     if (!spin) {
-      std::array<pollfd, 4> p{{{line[0], POLLIN, 0}, {line[1], POLLIN, 0}, {orders.pipe ? orders.pipe->fd() : -1, POLLIN, 0}, {repair.pipe ? repair.pipe->fd() : -1, POLLIN, 0}}};
-      poll(p.data(), 4, move || load ? 0 : 1);
+      std::array<pollfd, 5> p{{{line[0], POLLIN, 0}, {line[1], POLLIN, 0}, {orders.link.fd(), POLLIN, 0}, {repair.links.front().fd(), POLLIN, 0}, {repair.links.back().fd(), POLLIN, 0}}};
+      poll(p.data(), 5, move || load ? 0 : 1);
     }
     if (watch || react) {
-      repair.connected();
       for (size_t l = 0; l < 2; l++)
         for (int n = 0; n < 64; n++) {
           ssize_t got = recv(line[l], packet, sizeof packet, 0);
@@ -179,10 +228,7 @@ int main(int argc, char** argv) try {
         }
       repair.run(feed);
     }
-    if (!watch) {
-      if (orders.connected()) trader.login(orders);
-      orders.run(trader);
-    }
+    if (!watch) orders.run(trader);
     i64 now = now_ns();
     if (move && trader.ready() && now >= due && trader.waiting() < window && (!count || sent < count)) {
       Command c{};
@@ -193,7 +239,7 @@ int main(int argc, char** argv) try {
       sent++;
       due += 1'000'000'000 / std::max<i64>(1, args.num("rate"));
       if (due < now - 100'000'000) due = now;
-      orders.pipe ? void(orders.pipe->flush()) : void();
+      orders.flush_now();
     }
     while (load && trader.ready() && sent < count && trader.waiting() < window) {
       if (!began) began = now;

@@ -4,29 +4,10 @@
 // log and answers repair requests, so no request can hold up an order.
 // Everything binds to 127.0.0.1. There are no passwords: whoever can connect can
 // claim to be any trader.
-#include <thread>
-
-#include "venue.hpp"
-#include "venue_net.hpp"
+#include "venue_io.hpp"
 using namespace flux;
 
 namespace {
-size_t command_size(const char* p, size_t have) {
-  if (have < sizeof(Command)) return 0;
-  Command c;
-  memcpy(&c, p, sizeof c);
-  if (c.magic != kCommandMagic) throw std::invalid_argument("not a command");
-  return sizeof c;
-}
-size_t ask_size(const char* p, size_t have) {
-  Packet h;
-  std::string_view body;
-  if (have < sizeof h) return 0;
-  if (!read_packet({p, sizeof h}, h, body)) throw std::invalid_argument("not a request");
-  return sizeof h;
-}
-int until(i64 wake) { return int(std::clamp<i64>((wake - now_ns()) / 1'000'000, 0, 1000)); }
-
 struct Real : World {
   Door door;
   LogWriter& log;
@@ -73,42 +54,14 @@ struct Real : World {
   }
 };
 
-struct RepairWorld : World {
-  Door door;
-  explicit RepairWorld(int port) : door(port, ask_size, true) {}
-  i64 now() override { return now_ns(); }
-  void wake_at(i64) override {}
-  void flush() override {}
-  void append(std::string_view) override {}
-  void send(NodeId to, std::string_view m) override { door.send(to, m); }
-};
-
-Command command_in(const Rec& r, const char* payload) {
-  Command c;
-  if (r.len != sizeof c) throw std::runtime_error("this log does not hold exchange commands");
-  memcpy(&c, payload, sizeof c);
-  return c;
-}
-void repair(const std::string& dir, RepairWorld& world, u64 old, const std::atomic<bool>& done) {
-  RepairNode node;
-  LogReader log(dir, 'V');
-  Rec r;
-  const char* p;
-  while (!done) {
-    int n = 0;
-    while (n < 10'000 && log.next(r, p)) node.follow(command_in(r, p), r.seq <= old), n++;
-    world.door.serve(n ? 0 : 1, [&](NodeId from, std::string_view m) { node.receive(world, from, m); });
-    world.door.flush();
-  }
-}
-
 // Rebuilds everything from the log and writes it out, for tests to compare.
 void audit(const std::string& dir, const std::string& out) {
   VenueNode venue;
   std::vector<Md> md;
   std::vector<Event> events;
   Matcher again;
-  LogReader log(dir, 'V');
+  const char name = log_files(dir, 'R').empty() ? 'V' : 'R';  // R: the released log of a pair.
+  LogReader log(dir, name);
   Rec r;
   const char* p;
   u64 commands = 0;
@@ -121,7 +74,7 @@ void audit(const std::string& dir, const std::string& out) {
   i64 began = now_ns();
   while (log.next(r, p)) commands++, venue.restore(command_in(r, p));
   double seconds = double(now_ns() - began) / 1e9;
-  LogReader second(dir, 'V');
+  LogReader second(dir, name);
   while (second.next(r, p)) {
     Command c = command_in(r, p);
     fwrite(&c, sizeof c, 1, all);
@@ -151,25 +104,8 @@ int main(int argc, char** argv) try {
   need_files(2 * Door::kMost + 64);  // The 64 are for the log and its readers, the price lines and the doors.
   LogWriter log(dir, 'V', u64(args.num("file-mb")) << 20);  // Also cuts off a half-written last record.
   Real world(int(args.num("port")), log, int(args.num("feed-port-a")), int(args.num("feed-port-b")), args.num("sync-ms") * 1'000'000);
-  RepairWorld helper(int(args.num("repair-port")));
   // Started before our own replay, so that both catch up at the same time.
-  std::atomic<bool> done{false};
-  std::thread second([&, old = log.seq()] {
-    try {
-      repair(dir, helper, old, done);
-    } catch (const std::exception& e) {
-      fprintf(stderr, "venue repair: %s\n", e.what());
-      _exit(1);  // Never run on without a repair service.
-    }
-  });
-  struct Finish {  // However this function ends, the thread ends first.
-    std::atomic<bool>& done;
-    std::thread& thread;
-    ~Finish() {
-      done = true;
-      thread.join();
-    }
-  } finish{done, second};
+  Repair helper(int(args.num("repair-port")), dir, 'V', [old = log.seq()](const Rec& r, const Command&) { return r.seq > old; });
   VenueNode venue;
   {
     LogReader old(dir, 'V');

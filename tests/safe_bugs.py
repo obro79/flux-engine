@@ -30,7 +30,6 @@ BUGS = [
     ("takes orders while a new program's login is on its way", VENUE, "if (t.asks || c.id <= newest(c.trader)) return;", "if (c.id <= newest(c.trader)) return;"),
     ("a login that is in the log twice replaces itself", VENUE, "    if (login.program == t.program || t.replaced.contains(login.program)) return;\n", ""),
     ("the first of two logins on their way lets in the second", VENUE, "if (t.asks && c.t == t.login)", "if (t.asks && c.act == Act::Login)"),
-    ("changes left from an earlier lead are sent under the new session", VENUE, "    md_first_ += md_.size(), md_.clear();\n    for", "    for"),
     ("a login lost with the lead is waited for", VENUE, "    for (auto& t : trader_) t.asks = 0;\n", ""),
     ("a trader stays with one machine", FEED, "    if (asked_) at_ = kExchange + (at_ - kExchange + 1) % machines_;", "    if (false)"),
     ("a trader with nothing to do does not notice a dead machine", FEED, "    if (asked_) at_ =", "    if (lost_) at_ ="),

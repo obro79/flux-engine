@@ -240,9 +240,12 @@ class TraderNode : public Node {
   void wake(World& w) override {
     // With nothing outstanding, still look in now and then: a fill whose report
     // was lost would otherwise stay unknown until the next one.
-    if (asked_) at_ = kExchange + (at_ - kExchange + 1) % machines_;  // Asked here, and was not let in.
+    if (asked_) next_machine();  // Asked here, and was not let in.
     login(w, asked_ || busy());
   }
+  // The connection broke, or could not be made. Log in once there is a new one.
+  void cut_off() { lost_ = true, next_machine(); }
+  NodeId machine() const { return at_; }
   void receive(World& w, NodeId from, std::string_view message) override {
     Report r;
     if (message.size() != sizeof r || from != at_) return;
@@ -286,6 +289,7 @@ class TraderNode : public Node {
 
  private:
   static constexpr i64 kQuiet = 50'000'000, kIdle = 1'000'000'000;
+  void next_machine() { at_ = kExchange + (at_ - kExchange + 1) % machines_; }
   bool busy() const { return !ready_ || !pending_.empty(); }
   void quiet_until(World& w) { w.wake_at(w.now() + (asked_ || busy() ? kQuiet : kIdle)); }
   // Every command gets one answer, in order. So this is either history from before
