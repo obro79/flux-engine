@@ -18,6 +18,7 @@ struct Book {
   bool valid = false;
   u64 next = 0;       // Next expected exchange number, plus one. Zero means unknown.
   i64 stamp = 0;      // The exchange's own time for this state, in ns. Zero if it sends none.
+  i64 heard = 0;      // When the recorder last got anything for this market, heartbeats included.
   i64 channel = -1;   // Bitfinex names a channel by number.
   u64 src = 0;        // Fake exchange only: the last message applied.
   int pdec = 0, qdec = 0;
