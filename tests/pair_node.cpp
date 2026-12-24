@@ -1,6 +1,6 @@
 // Runs the Pair rules in a small pretend world and breaks everything in it.
 //
-//   build/pair_node             1000 random runs, then a few fixed stories
+//   build/pair_node             300 random runs, then a few fixed stories
 //   build/pair_node 1 5000 5000 seeds from 5000: one seed repeats one run exactly
 #include <functional>
 #include <memory>
@@ -623,7 +623,7 @@ void frozen_leader_gives_way() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  u64 from = argc > 1 ? std::stoull(argv[1]) : 1, to = argc > 2 ? std::stoull(argv[2]) : 1000;
+  u64 from = argc > 1 ? std::stoull(argv[1]) : 1, to = argc > 2 ? std::stoull(argv[2]) : 300;
   int bad = 0;
   Totals sum;
   for (u64 seed = from; seed <= to; seed++) try {

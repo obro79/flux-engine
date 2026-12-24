@@ -25,6 +25,7 @@ struct Client : Node {
   NodeId me;
   u64 asked = 0, mine = 0;  // Written so far, and seen released.
   u64 have = 0, before = 0;  // Records read in order.
+  u64 mine_before = 0;
   std::string wrong;
 
   void start(World& w, std::string_view) override { wake(w); }
@@ -55,11 +56,13 @@ struct Client : Node {
     Msg h{};
     h.kind = Say::Submit;
     std::string all(pair::bytes_of(h));
-    for (u64 n = mine + 1; n <= std::min(asked, mine + 6); n++) pair::add_entry(all, {0, n, me, u32(text(me, n).size())}, text(me, n));
+    // Only the newest while all goes well. If nothing came back, everything that is missing.
+    for (u64 n = mine > mine_before ? asked : mine + 1; n <= std::min(asked, mine + 6); n++) pair::add_entry(all, {0, n, me, u32(text(me, n).size())}, text(me, n));
     for (NodeId to : {0u, 1u})
       if (mine < asked) w.send(to, all);
     follow(w, have == before);  // Nothing new since last time: something was lost, start again from here.
     before = have;
+    mine_before = mine;
     w.wake_at(w.now() + 60 * kMs);
   }
 };
@@ -233,6 +236,36 @@ Scenario late_note() {
   };
   return s;
 }
+// Copy 0 sends a record and loses power before its own disk has it. Copy 1 stores it
+// and says so, but that arrives when copy 0 is back and has given the number to
+// another record. If the old answer counted, the new record would be released early.
+Scenario late_confirmation() {
+  Scenario s = scenario(Nothing);
+  s.name = "pair, a confirmation from an old term arrives late";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    i64 t = 500 * kMs + r(1, 1'000'000), back = t + 70 * kMs, dies = back + 200 * kMs + r(2, 400'000);
+    return std::vector<Fault>{{Power, 0, 1, t, back, 0, mix(seed, 3) / 64 * 64},  // Just before a sync.
+                              {Delay, 1, 0, t, back, 600 * kMs, mix(seed, 4)},
+                              {Kill, 0, 1, dies, dies + 2 * kSec, 0, mix(seed, 5)}};
+  };
+  return s;
+}
+// Copy 0 released records alone, then both copies restart together. Copy 0 wins,
+// perhaps with copy 1's own vote, and dies within the next moments. Whatever it
+// wrote down first must not let copy 1 lead without those records.
+Scenario winner_dies() {
+  Scenario s = scenario(Nothing);
+  s.name = "pair, a new leader dies at once";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    i64 t = 500 * kMs + r(1, 1'000'000), back = t + kSec, dies = back + 200 * kMs + r(2, 1500);
+    return std::vector<Fault>{{Kill, 1, 0, t, back, 0, mix(seed, 3)},
+                              {Kill, 0, 1, back - 200 * kMs, back, 0, mix(seed, 4)},
+                              {Kill, 0, 1, dies, dies + 2 * kSec, 0, mix(seed, 5)}};
+  };
+  return s;
+}
 }  // namespace
 
 int main(int n, char** a) {
@@ -250,6 +283,8 @@ int main(int n, char** a) {
   look(witness_votes_twice(), 20'000);
   look(late_vote(), 20'000);
   look(late_note(), 20'000);
+  look(late_confirmation(), 20'000);
+  look(winner_dies(), 20'000);
   look(scenario(Nothing), 100'000);
   look(scenario(StaysDead), 100'000);
   look(scenario(NewDisk), 100'000);

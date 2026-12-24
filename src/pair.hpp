@@ -15,9 +15,8 @@
 //     term has one leader.
 //  3. A voter refuses a copy its note rules out, unless the copy shows a newer
 //     note that allows it.
-//  4. While the note says "either", a record is released once both copies have it.
-//  5. While it says "only me", the leader may release alone, once the witness has
-//     stored that note too.
+//  4. A leader releases a record once both copies have stored it.
+//  5. Or alone, while its note says "only me" and the witness has stored that note.
 //  6. A leader writes "only me" when it wins, because it cannot know what the
 //     other copy has, and whenever the other falls silent. It writes "either" only
 //     when the other copy has stored everything that may have been released.
@@ -30,9 +29,9 @@
 //   Released under rule 4: O stored r itself.
 //   Released under rule 5: L and the witness had both stored "only L", and O needed
 //   one of their votes. So by rule 3 there was a newer note that allows O. If it
-//   says "either", its writer checked that O had r. If it says "only O", O wrote it
-//   after winning earlier, so look at that earlier win instead. The first such win
-//   has no "only O" to show.
+//   says "either", its writer first checked that O had r. If it says "only O", then O
+//   had won once before, so ask the same question about that win. The first time O
+//   won there was no "only O" yet, so it had r.
 // A copy may ask for votes against its own note. That is safe, because the vote
 // that decides is somebody else's.
 //

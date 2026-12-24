@@ -19,12 +19,14 @@ from pathlib import Path
 HERE = Path(__file__).parent
 FIRST = (1, 1_000_001, 2_000_001)
 RULES, LOG, FORMAT = "pair.hpp", "pair_log.hpp", "pair_msg.hpp"
-# Three more were tried and are not here, because they turned out to be harmless.
+# Four more were tried and are not here, because they turned out to be harmless.
 #   A voter answers a request for an old term: its answer carries the newer term,
 #   and the asker gives up when it sees that.
 #   A new term is not stored: every promise in that term stores the term with it.
 #   A candidate does not store its vote for itself: if it wins, the note it writes
 #   first of all stores the vote too. If it dies before, nobody counts that vote.
+#   Records are released without asking whether the leader's own disk has them: it
+#   syncs them in the same step that sends them, so by the time an answer comes it has.
 # (what is wrong, file, the right text, the wrong text)
 BUGS = [
     ("votes twice in one term", RULES, "(state_.vote == kNobody || state_.vote == from) && ", ""),
@@ -43,7 +45,7 @@ BUGS = [
     ("releases alone before the witness agrees", RULES, "state_.note.only == me_ && agreed_ && !nearly", "state_.note.only == me_ && !nearly"),
     ("an old agreement counts for a new note", RULES, "agreed_ = m.note == state_.note;", "agreed_ = true;"),
     ("releases before the partner confirms", RULES, "std::min(durable_, match_)", "durable_"),
-    ("releases before its own disk", RULES, "std::min(durable_, match_)", "match_"),
+    ("leader calls its records stored before the sync", RULES, "if (!waiting && durable_ < last()) flush(w);", "if (!waiting) durable_ = last();"),
     ("confirms records before storing them", RULES, "        put(w, h, data);\n        must_store_ = true;", "        put(w, h, data);"),
     ("copies onto a different past", RULES, " && log_.term_at(m.seq) == m.seq_term", ""),
     ("keeps its own record where the leader has another", RULES, "seq <= last() && log_.term_at(seq) == h.term", "seq <= last()"),
