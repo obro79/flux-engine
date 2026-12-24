@@ -1,4 +1,4 @@
-"""Attacks on the break-it page from the third review. All fail on c6f4973 but the last four.
+"""Attacks on the break-it page from the third review. All fail on c6f4973 but the last five.
 
 python3 tests/demo_attack.py [name ...]
 """
@@ -169,6 +169,17 @@ def disk_to_start(v):
     return {}
 
 
+def last_check_fails(v, change):
+    """Nobody pressed anything and the checker stops working. That run ends in doubt, so the next zero is grey."""
+    change("verify", "exit 1")
+    v.stage.run.began -= stage.RUN_SECONDS
+    v.until("the end", lambda s: s["total"]["unsure"] or s.get("run") == 2 or v.stage.runs == 2, 20)
+    change("verify")
+    s = v.until("a second run", lambda s: s.get("run") == 2 and s["phase"] == "running")
+    assert s["total"]["unsure"] == 1 and not s["sure"], s["total"]
+    return {}
+
+
 def top_line(v):
     """The biggest sentence on the page is never calm while something is broken, and it tells a loss."""
     lost = v.break_it("drop", "both")["id"]
@@ -179,6 +190,8 @@ def top_line(v):
     for s, page in zip(states, demo.read_page(*states), strict=True):
         if s["phase"] != "running":
             continue
+        labels = [page["partA"], page["partB"], page["partEngine"]]
+        assert [x == "Working" for x in labels] == [x == "ok" for x in s["parts"].values()], (s["parts"], labels)
         (now, tone), fine = page["now"], set(s["parts"].values()) == {"ok"} and not s["unread"]
         assert fine or tone != "good" and "Nothing is broken" not in now, (s["parts"], now)
         if fine and s["faults"] and s["faults"][0]["id"] == lost and s["faults"][0]["step"] == "done":
@@ -198,7 +211,7 @@ def counted_elsewhere(v):
 
 TESTS = [
     second_drop_while_looking_again, burst_and_freeze, burst_never_alone, open_line_pushed_out, server_restarted,
-    killed_during_check, three_runs, disk_to_start,
+    killed_during_check, three_runs, disk_to_start, last_check_fails,
     top_line, counted_elsewhere,
 ]  # fmt: skip
 TESTS = {f.__name__: f for f in TESTS}
