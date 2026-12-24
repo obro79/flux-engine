@@ -72,6 +72,9 @@ int links() {
   World2 one_way({{Cut, 0, 1, 0, kSec, 0, 1}});
   one_way.run(kSec);
   CHECK(one_way.b.got.empty());
+  World2 cable({{Split, 1, kAnyone, 0, kSec, 0, 1}});  // b's own cable is out.
+  cable.run(kSec);
+  CHECK(cable.b.got.empty());
   World2 both({{Split, 1, 0, kS, 5 * kS, 0, 1}});
   both.run(kSec);
   CHECK(both.b.got.size() > 450 && both.b.got.size() < 600);  // Healed afterwards.

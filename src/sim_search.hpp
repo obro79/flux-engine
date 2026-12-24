@@ -102,8 +102,9 @@ inline std::string describe_fault(const Fault& f) {
   if (f.until != kNever) snprintf(end, sizeof end, "for %.3f ms", double(f.until - f.at) / 1e6);
   int n = snprintf(b, sizeof b, "at %9.6f s %s, %-15s ", double(f.at) / 1e9, end, kTroubleName[f.what]);
   size_t left = sizeof b - size_t(n);
+  std::string to = f.b == kAnyone ? "anyone" : std::to_string(f.b);
   if (f.what < Kill)
-    n = snprintf(b + n, left, f.what <= Repeat ? "%u to %u, %lld in 1000" : f.what == Delay ? "%u to %u, up to %lld ns" : "%u to %u", f.a, f.b, (long long)f.amount);
+    n = snprintf(b + n, left, f.what <= Repeat ? "%u to %s, %lld in 1000" : f.what == Delay ? "%u to %s, up to %lld ns" : "%u to %s", f.a, to.c_str(), (long long)f.amount);
   else
     n = snprintf(b + n, left, f.what == Drift ? "node %u, %lld parts per million" : f.what == Slow ? "node %u, %lld ns each" : "node %u", f.a, (long long)f.amount);
   return b;

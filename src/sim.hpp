@@ -41,14 +41,16 @@ inline u64 mix(u64 a, u64 b, u64 c = 0) { return mix(mix(mix(a) ^ b) ^ c); }
 enum Trouble : u8 { Lose, Repeat, Delay, Cut, Split, Kill, Power, Freeze, Slow, Drift, kTroubles };
 inline constexpr std::array<const char*, kTroubles> kTroubleName{"lose messages", "repeat messages", "delay messages", "cut one way",  "cut both ways",
                                                                  "kill program",  "lose machine",    "freeze machine", "slow machine", "drift clock"};
+inline constexpr NodeId kAnyone = ~NodeId(0);
 struct Fault {
   Trouble what;
-  NodeId a, b;    // The node, or the link from a to b.
+  NodeId a, b;    // The node, or the link from a to b. b may be kAnyone: the machine's own cable.
   i64 at, until;  // kNever: it stays that way.
   i64 amount;     // Chance per thousand, nanoseconds, or parts per million.
   u64 luck;       // This fault's own randomness.
   bool touches(NodeId from, NodeId to, i64 t) const {
-    return t >= at && t < until && ((a == from && b == to) || (what == Split && a == to && b == from));
+    auto link = [&](NodeId x, NodeId y) { return a == x && (b == y || b == kAnyone); };
+    return t >= at && t < until && (link(from, to) || (what == Split && link(to, from)));
   }
 };
 
@@ -80,6 +82,7 @@ inline std::vector<Fault> make_faults(u64 seed, const Plan& plan, NodeId nodes) 
     do f.a = NodeId(below(nodes));
     while (f.what >= Kill && !(plan.mortal >> f.a & 1));
     f.b = NodeId((f.a + 1 + below(std::max<u64>(nodes, 2) - 1)) % nodes);
+    bool cable = f.what < Kill && below(3) == 0;
     // Lengths from a tenth of a millisecond up, short ones as likely as long ones.
     i64 most = plan.longest >> below(15);
     f.at = i64(below(u64(plan.active)));
@@ -90,6 +93,7 @@ inline std::vector<Fault> make_faults(u64 seed, const Plan& plan, NodeId nodes) 
     if (pair < 3) f.at = std::min(plan.active - 1, (pair < 2 ? out.back().until : out.back().at) + i64(below(u64(kMs) << below(7))));
     if (pair < 2 && (f.what < Kill || plan.mortal >> out.back().a & 1)) f.a = out.back().a;
     if (f.a == f.b) f.b = (f.a + 1) % nodes;
+    if (cable) f.b = kAnyone;
     f.until = std::min(plan.active, f.at + 100 * kUs + i64(below(u64(most))));
     f.luck = mix(seed, 0x10C4, n++);
     switch (f.what) {
@@ -293,7 +297,7 @@ class Sim : World {
   void begin() {
     begun_ = true;
     for (auto& f : faults_)
-      if (f.a >= m_.size() || f.b >= m_.size()) throw std::logic_error("a fault names a node that was never added");
+      if (f.a >= m_.size() || (f.b >= m_.size() && f.b != kAnyone)) throw std::logic_error("a fault names a node that was never added");
     sent_.resize(m_.size() * m_.size());
     last_.resize(m_.size() * m_.size());
     for (u32 i = 0; i < faults_.size(); i++)

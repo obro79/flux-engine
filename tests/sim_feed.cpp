@@ -21,7 +21,9 @@ using namespace flux::sim;
 
 namespace {
 constexpr NodeId kPacer = 0, kWatch = 5, kTrade = 7, kNodes = 9;
-constexpr u32 kRoom = 1024, kOrders = 40, kLow = 980, kHigh = 1040;
+constexpr u32 kRoom = 1024, kOrders = 100, kLow = 980, kHigh = 1040;
+
+std::atomic<u64> jumps{0}, repairs{0};  // Proof that the hard paths were walked.
 
 // What the log says, worked out from nothing.
 struct Truth {
@@ -59,7 +61,7 @@ struct Pacer : Node {  // Tells a trader when to send, so that orders are spread
   u64 n = 0;
   void start(World& w, std::string_view) override { w.wake_at(w.now()); }
   void receive(World&, NodeId, std::string_view) override {}
-  void wake(World& w) override { w.send(kTrade + u32(n++ % 2), "go"), w.wake_at(w.now() + 30 * kMs); }
+  void wake(World& w) override { w.send(kTrade + u32(n++ % 2), "go"), w.wake_at(w.now() + 12 * kMs); }
 };
 // Reads the exchange's file, being on the same machine.
 struct Repair : Node {
@@ -67,7 +69,7 @@ struct Repair : Node {
   Truth& truth;
   std::unique_ptr<RepairNode> node = fresh();
   size_t used = 0;
-  static std::unique_ptr<RepairNode> fresh() { return std::make_unique<RepairNode>(64, kRoom); }  // So small that some receivers need a snapshot.
+  static std::unique_ptr<RepairNode> fresh() { return std::make_unique<RepairNode>(8, kRoom); }  // So small that some receivers need a snapshot.
   void start(World& w, std::string_view) override { wake(w); }
   void receive(World& w, NodeId from, std::string_view m) override { node->receive(w, from, m); }
   void wake(World& w) override {  // Up to 2 ms behind.
@@ -92,8 +94,10 @@ struct Watcher : FeedNode {
     truth.catch_up();
     truth.sim.check(n + 1 >= expect && n <= truth.md.size(), "a snapshot went backwards or past the log");
     if (n <= truth.md.size()) compare(n);
+    if (expect) jumps++;
     expect = n + 1;
   }
+  ~Watcher() override { repairs += counts.asked; }
   void compare(u64 n) {
     std::array<std::array<u64, kHigh>, 2> at{};
     for (u64 i = 0; i < n; i++)
@@ -223,7 +227,10 @@ int main(int n, char** a) {
   bool power = mode == "power", late = mode == "late";
   Options o(n - (power || late), a + (power || late));
   std::atomic<i64> worst{0};
-  auto show = [&](const char* when) { printf("  oldest prices called good, %s: %.1f ms\n\n", when, double(worst.exchange(0)) / 1e6); };
+  auto show = [&](const char* when) {
+    printf("  receivers asked for %llu repairs and jumped by snapshot %llu times\n  oldest prices called good, %s: %.1f ms\n\n", (unsigned long long)repairs.exchange(0),
+           (unsigned long long)jumps.exchange(0), when, double(worst.exchange(0)) / 1e6);
+  };
   constexpr u32 kAll = (1u << kTroubles) - 1, kLate = 1u << Delay | 1u << Freeze | 1u << Slow | 1u << Drift;
   if (power) return explore(scenario("feed, machines lost", kAll, true, false, worst), o);
   if (late) return explore(scenario("feed, old prices when messages are late", kLate, false, true, worst), o);
