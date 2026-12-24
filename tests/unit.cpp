@@ -1,6 +1,7 @@
 // Small tests with no processes: torn files, damaged messages, saved state.
 #include <map>
 #include <random>
+#include <set>
 #include <thread>
 
 #include "shared.hpp"
@@ -387,6 +388,92 @@ int the_right_copy_is_used() {
   i64 cost, filled;
   State::route(only, 1, 100, cost, filled);
   CHECK(filled == 10);
+  return 0;
+}
+
+// Three coins, and the exchange with the best price is not the cheapest once it took its share.
+int fees_decide() {
+  auto s = std::make_unique<State>();
+  for (size_t v = 0; v < 2; v++) {
+    Book& b = s->side[0].book[v * kAssets];
+    b.valid = true;
+    b.side[0] = {{i64(v ? 990 : 991) * kOne, 9 * kOne}}, b.side[1] = {{i64(v ? 1001 : 1000) * kOne, 9 * kOne}};
+  }
+  Quote q = s->quote(0);  // One coin.
+  CHECK(q.buy_cost == 1000 * kOne && q.sell_cost == 991 * kOne && q.fee == Fees{});
+  q = s->quote(0, {6000, 2600, 0, 0});
+  CHECK(q.buy_cost == 100'360'260'000 && q.sell_cost == 98'742'600'000);  // 1001 * 1.0026 and 990 * 0.9974: both at the second one.
+  CHECK(q.ask == 1000 * kOne && q.ask_venue == 0 && q.bid == 991 * kOne && q.bid_venue == 0);  // The best prices have no fees in them.
+  // A price that no market has, and the fee takes its cost past 63 bits.
+  s->side[0].book[0].side[1] = s->side[0].book[kAssets].side[1] = {{90'000'000'000 * kOne, kOne}};
+  CHECK(s->quote(0, {600'000, 600'000, 0, 0}).buy_cost == LLONG_MAX);
+
+  CHECK((read_fees("6000,2600,0,999999") == Fees{6000, 2600, 0, 999'999}));
+  for (auto wrong : {"", "1", "1,2,3", "1,2,3,", "1,2,3,4,", "1,2,3,4,5", "1,2,3,4x", "1,2,3,0.26", "-1,2,3,4", "1,2,3,1000000", "1,2,3,4294967296", "a,b,c,d"}) {
+    bool refused = false;
+    try {
+      read_fees(wrong);
+    } catch (const std::exception&) {
+      refused = true;
+    }
+    if (!refused) return fprintf(stderr, "the fees \"%s\" were taken\n", wrong), 1;
+  }
+  return 0;
+}
+
+// Every way to fill an order from small books, against the way route() takes. It may
+// even skip a venue's better price for a worse one, which no exchange allows.
+struct EveryWay {
+  struct Row {
+    __int128 price;  // With the fee, in millionths.
+    i64 size;
+  };
+  std::vector<Row> rows;
+  i64 step, want;
+  int s;
+  i64 filled = 0;
+  __int128 total = 0;
+  bool any = false;
+  void go(size_t i, i64 have, __int128 money) {
+    if (i == rows.size() || have == want) {
+      if (!any || have > filled || (have == filled && (s ? money < total : money > total))) filled = have, total = money, any = true;
+      return;
+    }
+    for (i64 take = 0; take <= rows[i].size && have + take <= want; take += step) go(i + 1, have + take, money + rows[i].price * take);
+  }
+};
+int no_way_is_cheaper() {
+  std::mt19937_64 rnd(11);
+  auto below = [&](u64 n) { return i64(rnd() % n); };
+  int moved = 0, equal = 0, part = 0;
+  for (int round = 0; round < 40'000; round++) {
+    // Close prices and few different fees, so that fees change the order and two venues often cost the same.
+    const i64 step = round % 3 ? kOne : 1 + below(kOne), base = round % 5 ? 1000 * kOne : 1 + below(1000);
+    const i64 tick = round % 5 ? kOne : 1;
+    Fees fee{};
+    for (u32& f : fee) f = round % 7 ? u32(below(5) * 1000) : u32(below(kMillion));
+    std::array<Book, kVenues> books;
+    std::array<const Book*, kVenues> all{};
+    const int s = int(below(2));
+    EveryWay slow{{}, step, (1 + below(6)) * step, s};
+    std::set<__int128> prices;
+    for (size_t v = 0; v < kVenues; v++) {
+      if (!below(6)) continue;  // This venue has no book.
+      all[v] = &books[v];
+      for (i64 n = below(4); n > 0; n--) books[v].set(s, base + below(8) * tick, (1 + below(3)) * step);
+      for (const Level& l : books[v].side[s]) {
+        slow.rows.push_back({__int128(l.price) * (s ? 1'000'000 + i64(fee[v]) : 1'000'000 - i64(fee[v])), l.size});
+        equal += !prices.insert(slow.rows.back().price).second;
+      }
+    }
+    slow.go(0, 0, 0);
+    i64 cost, filled, before, plain;
+    State::route(all, s, slow.want, cost, filled, kProven, fee);
+    State::route(all, s, slow.want, before, plain);
+    CHECK(filled == slow.filled && plain == filled && cost == i64(slow.total / 100'000'000'000'000));
+    moved += cost != before, part += filled < slow.want;
+  }
+  CHECK(moved > 10'000 && equal > 1000 && part > 1000);  // Or this proved nothing.
   return 0;
 }
 
@@ -843,6 +930,7 @@ int main() {
            {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
            {"lost messages are noticed", lost_messages_are_noticed}, {"the right copy is used", the_right_copy_is_used},
+           {"fees decide", fees_decide}, {"no way is cheaper", no_way_is_cheaper},
            {"no half written answers", no_half_written_answers},
            {"saved state", saved_state}, {"split is the same", split_is_the_same},
            {"damage stops its owner", damage_stops_its_owner}, {"damaged headers stop everyone", damaged_headers},

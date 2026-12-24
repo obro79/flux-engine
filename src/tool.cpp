@@ -7,6 +7,10 @@
 using namespace flux;
 
 namespace {
+std::string text(const Fees& f) {
+  return std::to_string(f[0]) + "," + std::to_string(f[1]) + "," + std::to_string(f[2]) + "," + std::to_string(f[3]);
+}
+
 // Deleting files is how a full disk is saved, but even that first needs room to
 // write down where the logs then begin. So some is kept back. With real books that
 // takes 4 MB.
@@ -239,7 +243,8 @@ void print_books(const State& state) {
 
 // Reads the whole run again from the start, or from the base left by a prune.
 // Checks that every audited answer comes out identical, and that no message is
-// missing from both logs.
+// missing from both logs. An answer is replayed with the fees it says it counted.
+// With --fees-ppm, one that counted any others is refused before anything is replayed.
 int run_verify(const Args& args) {
   const std::string dir = args.str("dir");
   Lock reading(dir, "", "a prune or a mend is running", LOCK_SH | LOCK_NB);
@@ -247,6 +252,16 @@ int run_verify(const Args& args) {
   if (FILE* f = fopen((dir + "/audit").c_str(), "rb")) {
     for (Quote q; fread(&q, sizeof q, 1, f) == 1;) audit.push_back(q);
     fclose(f);
+  }
+  const std::string expected = args.str("fees-ppm");
+  const Fees fee = expected.empty() ? Fees{} : read_fees(expected);
+  errno = 0;
+  for (size_t i = 0; i < audit.size(); i++) {
+    const Quote& q = audit[i];
+    if (q.asset >= kAssets || *std::max_element(q.fee.begin(), q.fee.end()) >= kMillion)
+      fail("number " + std::to_string(i + 1) + " in the audit file is not an answer. The file is damaged, or from before answers named their fees");
+    if (!expected.empty() && q.fee != fee)
+      fail("nothing was checked: answer " + std::to_string(i + 1) + " was made with the fees " + text(q.fee) + ", not " + text(fee));
   }
   State base;
   std::array<Place, 2> at{};
@@ -290,7 +305,7 @@ int run_verify(const Args& args) {
         continue;
       }
       answers++;
-      wrong += now->state.quote(q.asset) != q;
+      wrong += now->state.quote(q.asset, q.fee) != q;
     }
   }
   auto state = std::make_unique<State>(base);
@@ -352,6 +367,7 @@ int run_verify(const Args& args) {
 // of threads must give the same `check`, which covers every answer.
 int run_bench(const Args& args) {
   const auto mine = split(size_t(std::clamp<i64>(args.num("threads"), 1, kAssets)));
+  const Fees fee = args.str("fees-ppm").empty() ? Fees{} : read_fees(args.str("fees-ppm"));
   for (int round = 0; round < 5; round++) {
     for (bool answer : {false, true}) {
       struct Part {
@@ -366,7 +382,7 @@ int run_bench(const Args& args) {
         while (log.next(r, payload, assets)) {
           int asset = state->apply(0, r, payload);
           if (answer && asset >= 0 && asset < kAssets) {
-            Quote q = state->quote(asset);
+            Quote q = state->quote(asset, fee);
             p.check += crc32(&q, sizeof q);  // Every byte of an answer. Adding does not depend on whose turn it was.
           }
           p.records++;
@@ -435,9 +451,9 @@ int run_view(const Args& args) {
       printf("\"unreadable\":true,\"venues\":0}");
       continue;
     }
-    printf("\"bid\":%.8f,\"ask\":%.8f,\"buy_cost\":%.8f,\"buy_filled\":%.8f,\"venues\":%d,\"from\":[%d,%d,%d,%d]}", double(q.bid) / 1e8, double(q.ask) / 1e8, double(q.buy_cost) / 1e8,
+    printf("\"bid\":%.8f,\"ask\":%.8f,\"buy_cost\":%.8f,\"buy_filled\":%.8f,\"venues\":%d,\"from\":[%d,%d,%d,%d],\"fees_ppm\":[%s]}", double(q.bid) / 1e8, double(q.ask) / 1e8, double(q.buy_cost) / 1e8,
            double(q.buy_filled) / 1e8, q.venues, q.from[0],
-           q.from[1], q.from[2], q.from[3]);
+           q.from[1], q.from[2], q.from[3], text(q.fee).c_str());
   }
   printf("]}\n");
   return 0;
@@ -446,7 +462,7 @@ int run_view(const Args& args) {
 
 int main(int argc, char** argv) try {
   std::string what = argc > 1 ? argv[1] : "";
-  Args args(argc - 1, argv + 1, {{"dir", ""}, {"every-ms", "1000"}, {"over-us", "100"}, {"threads", "1"}, {"name", ""}});
+  Args args(argc - 1, argv + 1, {{"dir", ""}, {"every-ms", "1000"}, {"over-us", "100"}, {"threads", "1"}, {"name", ""}, {"fees-ppm", ""}});
   stop_on_signals();
   if (what == "checkpoint") return run_checkpoints(args);
   if (what == "prune") return run_prune(args);
