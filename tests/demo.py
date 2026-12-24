@@ -729,7 +729,7 @@ def unreadable_status(v, change):
     age = programs.now_ns() / 1e6 + 1e6  # Older than the clock, which is how a time never written reads.
     edits = [
         f's/_age_ms":[0-9.]*/_age_ms":{age:.3f}/g; s/"ready":1/"ready":0/',  # Nothing could be read.
-        's/"published"/"unreadable_workers":1,"published"/; s/"ready":1/"ready":0/',  # One worker of two.
+        's/"unreadable_workers":0/"unreadable_workers":1/; s/"ready":1/"ready":0/',  # One worker of two.
         's/{"asset":"BTC"[^}]*}/{"asset":"BTC","unreadable":true,"venues":0}/',  # Only the bitcoin price.
     ]
     edits = [f""""$real" "$@" | sed '{e}'; exit""" for e in edits]
