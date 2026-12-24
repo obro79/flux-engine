@@ -19,8 +19,8 @@
 //                     what time it is even without this.
 // Not pretended: altered messages, storage that forgets what was flushed or
 // keeps the end of a flush that was cut short, full disks, threads inside a
-// node, and two nodes sharing one machine. In one piece of work with more than
-// 127 World calls, a fault never lands past the 127th.
+// node, and two nodes sharing one machine. In one very long piece of work a
+// fault never lands later than just before the 128th call to the World.
 #pragma once
 #include <algorithm>
 #include <deque>
