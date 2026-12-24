@@ -11,12 +11,14 @@ struct Entry {
   u64 term, n;
   NodeId client;
   std::string data;
+  size_t upto;  // Bytes of memory that this record and all before it take.
 };
 
 class MemoryLog {
  public:
   u64 last() const { return log_.size(); }
-  size_t bytes() const { return bytes_; }
+  size_t bytes() const { return bytes(0, last()); }
+  size_t bytes(u64 after, u64 end) const { return (end ? at(end).upto : 0) - (after ? at(after).upto : 0); }
   const Entry& at(u64 seq) const { return log_[seq - 1]; }
   u64 term_at(u64 seq) const { return seq ? at(seq).term : 0; }
   u64 newest_from(NodeId client) const {
@@ -24,16 +26,12 @@ class MemoryLog {
     return i == newest_.end() ? 0 : i->second;
   }
   void add(const EntryHead& h, std::string_view data) {
-    log_.push_back({h.term, h.n, h.client, std::string(data)});
-    bytes_ += sizeof(Entry) + data.size();
+    log_.push_back({h.term, h.n, h.client, std::string(data), bytes() + sizeof(Entry) + data.size()});
     newest_[h.client] = h.n;
   }
   // Drops record `seq` and everything after it.
   void cut(u64 seq) {
-    for (; last() >= seq; log_.pop_back()) {
-      newest_[log_.back().client] = log_.back().n - 1;  // It must be able to come again.
-      bytes_ -= sizeof(Entry) + log_.back().data.size();
-    }
+    for (; last() >= seq; log_.pop_back()) newest_[log_.back().client] = log_.back().n - 1;  // It must be able to come again.
   }
   // The last record, up to `seq`, that is not newer than `term`. Terms never go
   // down along a log, so it can be searched for. Past it, two logs cannot agree.
@@ -54,6 +52,5 @@ class MemoryLog {
  private:
   std::deque<Entry> log_;
   std::map<NodeId, u64> newest_;
-  size_t bytes_ = 0;
 };
 }  // namespace flux::pair

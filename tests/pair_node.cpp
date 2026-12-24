@@ -733,6 +733,83 @@ void refusals_are_reported() {
   expect(submit(2, pair::kMaxRecord + 1).find("too big") != std::string::npos, "a record was refused without a word");
   expect(submit(2, pair::kMaxRecord).find("memory") != std::string::npos && p.last() == 1, "a full memory was not reported");
 }
+// Copy b was away for a moment and comes back over a 100 Mbit/s line. It lacks 300
+// records of 1 MB. That is less than 4096 records, but 24 seconds of line time. The
+// leader and the witness are well all along, and could go on releasing alone.
+void coming_back_stops_nobody() {
+  Town t(5);
+  NodeId a = wait_leader(t), b = a ^ 1;
+  t.go(500 * kMs);
+  t.crash(3, false);
+  t.crash(b, false);
+  t.go(1000 * kMs);
+  t.per_byte = 80;
+  Pair& p = *t.copy(a);
+  for (u64 n = 1; n <= 300; n++) p.put_forward(t.m[a], 77, n, std::string(1'000'000, 'x'));
+  t.go(200 * kMs);
+  expect(p.alone() && p.released() == p.last(), "the story needs a leader that releases alone");
+  auto delay = [&](u64 n) {
+    const i64 from = t.time();
+    expect(p.put_forward(t.m[a], 78, n, "small"), "the story needs the same leader");
+    while (p.released() < p.last() && t.time() < from + 60'000 * kMs) t.go(kMs);
+    return (t.time() - from) / kMs;
+  };
+  const i64 before = delay(1);
+  t.boot(b);
+  t.go(200 * kMs);
+  const i64 after = delay(2);
+  printf("     a small record was released after %lld ms while b was away, and after %lld ms once b came back\n", (long long)before, (long long)after);
+  expect(after < 1000, "a copy that comes back stops the service until it has everything");
+}
+// One copy dies, and the witness stores "only me" for the other. Then the witness dies
+// too. The last one goes on: nobody else can win. Once it restarts it stops.
+void last_one_goes_on() {
+  Town t(2);
+  NodeId a = wait_leader(t);
+  t.go(500 * kMs);
+  t.crash(a ^ 1, false);
+  t.go(1000 * kMs);
+  t.crash(pair::kWitness, false);
+  t.go(1000 * kMs);
+  u64 done = t.copy(a)->released();
+  t.go(5000 * kMs);
+  expect(t.copy(a)->released() > done + 100, "the last one stopped, though the witness had agreed");
+  t.crash(a, false);
+  t.boot(a);
+  t.go(5000 * kMs);
+  expect(t.copy(a)->role() != Pair::Leader, "one machine alone was elected");
+}
+// One reader asks for everything from record 1. How much work is that for the leader before
+// it may do anything else, such as saying that it is alive?
+void one_question_is_little_work() {
+  struct Counts : World {
+    size_t bytes = 0;
+    i64 time = 0;
+    i64 now() override { return time; }
+    void send(NodeId to, std::string_view m) override { bytes += to == 9 ? m.size() : 0; }
+    void wake_at(i64) override {}
+    void append(std::string_view) override {}
+    void flush() override {}
+  } w;
+  Pair p(0, {});
+  p.start(w, "");
+  w.time = pair::Config{}.quiet;
+  p.wake(w);
+  auto hear = [&](NodeId from, pair::Say kind) {
+    pair::Msg m{};
+    m.kind = kind, m.yes = 1, m.term = p.term(), m.note = p.note(), m.seq = kind == pair::Say::Follow ? 0 : 1;
+    p.receive(w, from, pair::bytes_of(m));
+  };
+  hear(pair::kWitness, pair::Say::Would), hear(pair::kWitness, pair::Say::Vote);
+  for (u64 n = 1; n <= 600; n++) p.put_forward(w, 77, n, std::string(1'000'000, 'x'));
+  p.wake(w);
+  hear(pair::kWitness, pair::Say::Confirm);
+  expect(p.released() == 600, "the story needs a leader that released everything");
+  const i64 from = now_ns();
+  hear(9, pair::Say::Follow);
+  printf("     one question from a reader: %zu MB copied before the leader does anything else, %lld ms\n", w.bytes / 1'000'000, (long long)(now_ns() - from) / kMs);
+  expect(w.bytes < 70'000'000, "one question from a reader makes the leader copy the whole log at once");
+}
 // A leader that is frozen, replaced and thawed must give way without harm.
 void frozen_leader_gives_way() {
   Town t(6);
@@ -784,6 +861,9 @@ int main(int argc, char** argv) {
            {"vote survives", vote_survives},
            {"two pasts", two_pasts},
            {"torn end", torn_end},
+           {"coming back stops nobody", coming_back_stops_nobody},
+           {"last one goes on", last_one_goes_on},
+           {"one question is little work", one_question_is_little_work},
            {"frozen leader gives way", frozen_leader_gives_way}}) try {
       story();
       printf("ok   %s\n", name);

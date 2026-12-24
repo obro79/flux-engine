@@ -47,16 +47,16 @@
 // or a frozen machine can cost time but never a record.
 //
 // What it cannot do. It goes on when any one of the three is gone. With two gone
-// it stops. It also stops if the only copy the newest note allows is gone, even
-// for a moment too short to have released anything: the other copy refuses to lead
-// rather than pretend. The program prints which of these it is.
+// it stops, unless the witness stored "only me" for the last one before it went. It
+// also stops if the only copy the newest note allows is gone, even for a moment too
+// short to have released anything: the other copy refuses to lead rather than
+// pretend. The program prints which of these it is.
 //
 // This file only decides. It has no sockets, files, threads or clocks.
 #pragma once
 #include "pair_log.hpp"
 
 namespace flux::pair {
-inline constexpr u64 kClose = 4096;         // This near the end, the leader waits for a returning partner.
 inline constexpr u64 kReaderWindow = 8192;  // Records sent to a reader that it has not yet acknowledged.
 
 struct Config {
@@ -256,17 +256,19 @@ class Pair : public Node {
       write_note(w, kNobody);
     }
   }
-  // Rule 4, then rule 5. A returning partner that is nearly level is waited for.
-  // Rule 5 does not ask for that. Without it the partner might never catch up.
+  // Rule 4, then rule 5. A returning partner that lacks only one more message is
+  // waited for. Rule 5 does not ask for that. Without it the partner might never
+  // catch up under load. Counted in bytes, because records can be large.
   void release(World& w) {
-    const bool nearly = here(w) && last() - match_ <= kClose;
+    const bool nearly = here(w) && log_.bytes(match_, last()) <= kBatch;
     if (partner_counts()) released_ = std::max(released_, std::min(durable_, match_));
     if (alone() && agreed_ && !nearly) released_ = std::max(released_, durable_);
   }
   bool partner_counts() const { return !blank_ || agreed_; }  // Rule 7.
   void serve_readers(World& w) {
     for (auto& [id, r] : readers_) {
-      while (!r.greeted || (r.sent < released_ && r.sent - r.have < kReaderWindow)) {
+      // One message for each at a time. The leader has to say that it is alive as well.
+      if (!r.greeted || (r.sent < released_ && r.sent - r.have < kReaderWindow)) {
         r.greeted = true;
         Msg m{};
         m.kind = Say::Release;

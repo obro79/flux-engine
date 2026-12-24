@@ -2,11 +2,13 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #if defined(__ARM_FEATURE_CRC32)
 #include <arm_acle.h>
 #endif

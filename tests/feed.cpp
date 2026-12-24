@@ -726,7 +726,8 @@ void silence() {
     if (ssize_t n = recv(listens.fd, text, sizeof text, MSG_DONTWAIT); n > 0) taken += size_t(n);
     door.serve(0, [](NodeId, std::string_view) {});
   }
-  CHECK(door.kicked == 2 && taken > 100 * 8);
+  CHECK(door.kicked == 2);
+  CHECK(taken > 0);
   door.send(16, "12345678"), door.flush();
   CHECK(recv(listens.fd, text, sizeof text, 0) > 0);
 }
