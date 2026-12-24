@@ -80,7 +80,7 @@ is about 44 of the exchange's 106. <!-- RECHECK --> The rest was not taken apart
 The slowest one in a thousand is not listed, because one pause by macOS decides it.
 
 To measure again: `python3 tests/speed.py delay` or `recovery`, `build/match speed`, `python3 tests/pair.py measure` or `takeovers`, and
-`build/venue_client --role react` against a running exchange. The replay is `build/tool bench --dir DIR`, on any recorder's folder.
+`build/venue_client --role react` against a running `build/venue`, with a second one in `--role move`. The replay is `build/tool bench --dir DIR`, on any recorder's folder.
 
 ## Run it
 
