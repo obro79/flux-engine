@@ -1,13 +1,18 @@
 // The numbered log. A recorder appends records; any number of readers follow.
 //
-// Each file is created, sized and touched ahead of time, then mapped into
-// memory. Writing is a copy into that memory, so the live path makes no file
-// calls. The operating system owns the pages, so they survive the death of any
-// program. Surviving a power cut also needs an occasional sync.
+// Each file is made ahead of time and mapped into memory. Writing is a copy into
+// that memory, so the live path makes no file calls. The operating system owns
+// the pages, so they survive the death of any program. Surviving a power cut
+// also needs an occasional sync.
+//
+// A new file is written full of zeros and forced onto the disk before it gets its
+// name. So a file is in use exactly when its first word is not zero, and a page
+// lost in a power cut reads as zeros, never as something that was deleted.
 //
 // A record is a 48-byte header, the payload, and padding to 8 bytes. Its first
 // eight bytes (length and CRC) are written last, in one step. Zero there means
-// "not finished yet". All ones means "carry on in the next file".
+// "not finished yet". All ones means "carry on in the next file". There is always
+// room for that mark, and the next file is there before it is written.
 //
 // The header has a CRC of its own, because a reader uses the time, length and
 // number of every record, even one whose payload it does not check.
@@ -56,13 +61,20 @@ inline std::vector<u64> log_files(const std::string& dir, char name) {
   std::sort(all.begin(), all.end());
   return all;
 }
-// A log file for reading, or nothing if it is not there yet.
-inline Map map_log(const std::string& path) {
-  int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+// A free name to keep a damaged file under, or the one it already has.
+inline std::string damaged_name(const std::string& path) {
+  std::string name = path + ".damaged";
+  for (int n = 2; std::filesystem::exists(name) && !std::filesystem::equivalent(name, path); n++) name = path + ".damaged-" + std::to_string(n);
+  return name;
+}
+// A log file, or nothing if it is missing, empty or cannot be opened. Those three
+// always mean the same, because a file never has a name before it is whole.
+inline Map map_log(const std::string& path, bool write = false) {
+  int fd = ::open(path.c_str(), (write ? O_RDWR : O_RDONLY) | O_CLOEXEC);
   if (fd < 0) return {};
   struct stat s;
   if (fstat(fd, &s) || s.st_size < 8) return close(fd), Map();
-  return Map(fd, size_t(s.st_size), false);
+  return Map(fd, size_t(s.st_size), write);
 }
 // Reads a header, if a whole and undamaged one is there.
 inline bool good_head(const Map& m, size_t at, Rec& r) {
@@ -70,14 +82,30 @@ inline bool good_head(const Map& m, size_t at, Rec& r) {
   memcpy(&r, m.data() + at, sizeof r);
   return head_crc(r) == r.head && r.len <= kMaxPayload;
 }
-// Is there a finished record anywhere from here on? A writer that was killed
-// never leaves one after an empty place. A power cut can: pages reach the disk in
-// any order, and one that never did reads as zeros, just like the end of the log.
-inline bool more_after(const Map& m, size_t at, u64 seq) {
+// Is there a finished record anywhere after an empty place? A writer that was
+// killed never leaves one. A power cut can: pages reach the disk in any order, and
+// one that never did reads as zeros, just like the end of the log.
+inline bool more_after(const Map& m, size_t at, u64 next) {
   Rec r;
   for (; at + sizeof r <= m.size(); at += 8)
-    if (m.word(at) && good_head(m, at, r) && r.seq > seq) return true;
+    if (m.word(at) && good_head(m, at, r) && r.seq >= next) return true;
   return false;
+}
+
+// Reads one file from its first record on: to its end, to the mark that says go
+// on in the next one, or to the first thing wrong with it. `next` is the number
+// the next record must have. Zero means not known yet, so any will do.
+enum class Stop { End, NextFile, Damage };
+template <class F = void (*)(const Rec&, size_t)>
+Stop walk(const Map& m, size_t& at, u64& next, F each = [](const Rec&, size_t) {}) {
+  for (Rec r;; next = r.seq + 1, at += record_size(r.len)) {
+    const u64 w = at + 8 <= m.size() ? m.word(at) : kNextFile;
+    if (w == kNextFile) return Stop::NextFile;
+    if (!w) return more_after(m, at, next) ? Stop::Damage : Stop::End;
+    if (!good_head(m, at, r) || at + record_size(r.len) > m.size() || (next && r.seq != next)) return Stop::Damage;
+    if (crc32(m.data() + at + sizeof r, r.len, kSeed) != r.crc) return Stop::Damage;
+    each(r, at);
+  }
 }
 
 // How far a reader has got: the last record it read, and that record's header
@@ -87,6 +115,7 @@ struct Place {
   u64 file = 1, offset = 0;
   u64 seq = 0;  // Zero means nothing was read yet.
   u64 head = 0;
+  bool operator==(const Place&) const = default;
 };
 
 class LogReader {
@@ -102,34 +131,34 @@ class LogReader {
   bool next(Rec& r, const char*& payload, u32 mine = ~0u) {
     if (!map_ && !resume()) return false;
     u64 w;
-    while ((w = fits(at_ + 8) ? map_.word(at_) : kNextFile) == kNextFile)
-      if (!change_file()) return false;
+    while ((w = at_ + 8 <= map_.size() ? map_.word(at_) : kNextFile) == kNextFile) next_file();
     if (!w) return wait(), false;
-    bool good = fits(at_ + sizeof r) && good_head(map_, at_, r) && fits(at_ + record_size(r.len));
+    bool good = good_head(map_, at_, r) && at_ + record_size(r.len) <= map_.size();
     bool ours = r.stream >= kStreams || (mine >> (r.stream % kAssets) & 1);
     payload = good && ours ? map_.data() + at_ + sizeof r : nullptr;
     if (payload) good = crc32(payload, r.len, kSeed) == r.crc;
-    if (!good) return damaged(), next(r, payload, mine);
+    if (!good) return damaged("damaged after here"), next(r, payload, mine);
     if (r.seq != last_.seq + 1) wrong("numbers are not continuous");
     last_ = {index_, at_, r.seq, r.head};
     at_ += record_size(r.len);
     return true;
   }
   // Goes to the record after the last one read. False if there is no log yet.
+  // Only this throws away the files held open, so none is kept from before a repair.
   bool resume() {
+    if (!last_.seq && log_files(dir_, name_).empty()) return false;
     Map m = map_log(log_path(dir_, name_, last_.file));
-    if (!m) missing(last_.file);
-    if (!m && !last_.seq) return false;
+    if (!m) wrong("file " + std::to_string(last_.file) + " is missing or cannot be read");
     Rec r{};
-    if (last_.seq && (!m || !good_head(m, last_.offset, r) || r.head != last_.head)) wrong("was cut or replaced. The last record read is gone");
-    map_ = std::move(m);
+    if (last_.seq && (!good_head(m, last_.offset, r) || r.head != last_.head)) wrong("was cut or replaced. The last record read is gone");
+    map_ = std::move(m), ahead_ = Map();
     index_ = last_.file;
     at_ = last_.seq ? last_.offset + record_size(r.len) : 0;
     return true;
   }
   // Is the end of the log really the end? Too slow to ask while following it.
   void check_end() const {
-    if (map_ && more_after(map_, at_, seq()) && !map_.word(at_)) wrong("finished records follow an empty place");
+    if (map_ && more_after(map_, at_, seq() + 1) && !map_.word(at_)) wrong("finished records follow an empty place");
   }
 
  private:
@@ -138,21 +167,9 @@ class LogReader {
   }
   // Only finished records are ever visible, so a bad one is never "still on
   // its way". Stop rather than step over it, unless the log was repaired since.
-  void damaged() {
-    if (!replaced()) wrong("damaged after here");
+  void damaged(const std::string& what) {
+    if (!replaced()) wrong(what);
     resume();
-  }
-  // Files are made in order, so if a later one is there this one was lost.
-  void missing(u64 index) const {
-    auto all = log_files(dir_, name_);
-    if (!all.empty() && all.back() > index && !std::binary_search(all.begin(), all.end(), index))
-      wrong("file " + std::to_string(index) + " is missing, but later ones exist");
-  }
-  // A file can grow after we mapped it. If the end looks too near, look again.
-  bool fits(size_t end) {
-    if (end > map_.size())
-      if (Map m = map_log(log_path(dir_, name_, index_)); m && inode(m) == inode(map_)) map_ = std::move(m);
-    return end <= map_.size();
   }
   static ino_t inode(const Map& m) {
     struct stat s;
@@ -174,20 +191,19 @@ class LogReader {
     if (!ahead_ && tried_ != seq()) tried_ = seq(), ahead_ = map_log(log_path(dir_, name_, index_ + 1));
     // A writer closes a file before it uses the next one. If the next one is in
     // use and this place is still empty, a page was lost here.
-    if (ahead_ && ahead_.word(0) && !map_.word(at_)) damaged();
+    if (ahead_ && ahead_.word(0) && !map_.word(at_)) return damaged("damaged after here");
     if (i64 now = now_ns(); now - looked_ > 100'000'000) {
       looked_ = now;
-      if (replaced()) map_ = Map(), ahead_ = Map();
+      if (replaced()) resume();
     }
   }
-  bool change_file() {
-    if (replaced()) return resume();
+  void next_file() {
+    if (replaced()) return void(resume());
     Map m = inode(ahead_) == inode(index_ + 1) ? std::move(ahead_) : map_log(log_path(dir_, name_, index_ + 1));
     ahead_ = Map();
-    if (!m) return missing(index_ + 1), false;
+    if (!m) return damaged("file " + std::to_string(index_ + 1) + " is missing or cannot be read");
     old_ = std::exchange(map_, std::move(m));
     index_++, at_ = 0, tried_ = ~u64(0);
-    return true;
   }
   std::string dir_;
   char name_;
@@ -205,13 +221,13 @@ class LogWriter {
     recover();
     tidy();
   }
-  u64 seq() const { return seq_; }
+  u64 seq() const { return next_ - 1; }
   const std::string& damage() const { return damage_; }  // Where a damaged file was kept, if one was.
 
   void add(Rec r, const char* payload) {
     size_t size = record_size(r.len);
-    if (at_ + size > map_.size()) roll(size);
-    r.seq = ++seq_;
+    if (at_ + size + 8 > map_.size()) roll(size + 8);  // The 8 are for the mark.
+    r.seq = next_++;
     r.crc = crc32(payload, r.len, kSeed);
     r.head = head_crc(r);
     u64 word;
@@ -223,14 +239,14 @@ class LogWriter {
     at_ += size;
   }
   // Starts the slow work on other threads: saving the file just finished, and
-  // making the next ones. Call it often. Errors are printed at once, and tried
-  // again a second later: there are three files' worth of time to make room.
+  // making the next ones. Call it often. Errors are printed at once. Making a file
+  // is tried again a second later: there are three files' worth of time for it.
   void tidy() {
     std::erase_if(retiring_, [&](auto& f) { return ready(f) && (finish(f), true); });
-    if (old_) retiring_.push_back(aside([old = std::move(old_)] { sync_disk(old.fd()); }));
+    retire();
     if (making_.valid() && ready(making_)) take_made();
     if (!making_.valid() && made_.size() < kAhead && now_ns() > retry_)
-      making_ = aside([path = log_path(dir_, name_, index_ + 1 + made_.size()), bytes = bytes_] { return prepare(path, bytes); });
+      making_ = aside([path = path(index_ + 1 + made_.size()), bytes = bytes_] { return make_file(path, bytes); });
   }
   // Forces what is written so far onto the disk, on another thread. A page
   // being saved cannot be written to, so the page in use is left for next time:
@@ -239,15 +255,13 @@ class LogWriter {
   void sync(bool all = false) {
     if (all) tidy();  // A file just finished may still be waiting its turn.
     if (syncing_.valid() && !all && !ready(syncing_)) return;
-    if (syncing_.valid() && !finish(syncing_)) synced_ = 0;  // Try the whole file again.
+    if (syncing_.valid()) finish(syncing_);
     size_t from = synced_, page = size_t(getpagesize()), end = at_ / page * page;
     if (all || end == from) end = at_;
     if (end != from) {
       synced_ = end / page * page;
-      syncing_ = aside([fd = dup(map_.fd()), lock = lock_.fd(), size = map_.size(), from, end] {
-        Map map(fd, size, false);  // Its own, because the live one may be closed meanwhile.
-        if (msync(map.data() + from, end - from, MS_SYNC)) fail("sync log");
-        sync_disk(lock);  // Empties the drive's cache through a file nobody writes. Through ours it would freeze the page in use.
+      syncing_ = aside([fd = dup(map_.fd()), through = lock_.fd(), size = map_.size(), from, end] {
+        Map(fd, size, false).save(from, end, through);  // Its own, because the live one may be closed meanwhile.
       });
     }
     if (!all) return;
@@ -257,121 +271,114 @@ class LogWriter {
   }
 
  private:
-  // One new file usually takes 2 ms to prepare, but 180 ms has been seen when
-  // the disk is busy. Having several ready means the live path never waits.
+  // Making a 64 MB file takes about 50 ms, or more when the disk is busy. Having
+  // several ready means the live path never waits for one.
   static constexpr size_t kAhead = 3;
+  std::string path(u64 index) const { return log_path(dir_, name_, index); }
   template <class T>
   static bool ready(const std::future<T>& f) {
     return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
   }
-  bool finish(std::future<void>& f) {
+  void retire() {
+    if (old_) retiring_.push_back(aside([old = std::move(old_)] { old.save(0, old.size(), old.fd()); }));
+  }
+  // Saving is not tried again. After a failure a system may forget what it could
+  // not write, and then a second try that says "saved" proves nothing.
+  void finish(std::future<void>& f) {
     try {
-      return f.get(), true;
+      f.get();
     } catch (const std::exception& e) {
-      return complain(e.what()), false;
+      complain(e.what(), "Some of this log may not survive a power cut");
     }
   }
-  void complain(const std::string& what) {
-    if (what != said_) fprintf(stderr, "log %c: %s. Will keep trying\n", name_, what.c_str());
+  void complain(const std::string& what, const char* so) {
+    if (what != said_) fprintf(stderr, "log %c: %s. %s\n", name_, what.c_str(), so);
     said_ = what;
   }
   void take_made() {
     try {
       made_.push_back(making_.get());
-      if (!said_.empty()) fprintf(stderr, "log %c: made the next file at last\n", name_);
-      said_.clear();
+      if (retry_) fprintf(stderr, "log %c: made the next file at last\n", name_), said_.clear();
+      retry_ = 0;
     } catch (const std::exception& e) {
-      complain(e.what());
+      complain(e.what(), "Will keep trying");
       retry_ = now_ns() + 1'000'000'000;
     }
   }
 
-  // Creates a file with its space really reserved and its pages in memory, so
-  // neither a full disk nor a slow one can surprise the live path later.
-  static Map prepare(const std::string& path, u64 bytes) {
-    int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    struct stat s;
-    if (fd < 0 || fstat(fd, &s)) fail("create log");
-    bytes = std::max(bytes, u64(s.st_size) & ~u64(7));
-    try {
-      reserve(fd, u64(s.st_size), bytes);
-    } catch (...) {
-      close(fd);
-      throw;
-    }
-    Map m(fd, bytes, true);
-    for (size_t at = 0; at < bytes; at += 4096) {
-      auto p = reinterpret_cast<u64*>(m.data() + at);
-      __atomic_fetch_or(p, 0, __ATOMIC_RELAXED);  // Touch the page for writing without changing it.
-    }
-    return m;
-  }
-  // Gets the next file before it closes this one, so a failure changes nothing.
+  // Goes on in the next file. Gets it before closing this one, so a failure
+  // changes nothing. An empty file is only left because one huge message does not
+  // fit in it. Then it is made again, larger, and so is the next one.
   void roll(size_t need) {
+    const u64 next = at_ ? index_ + 1 : index_;
+    Map m;
+    if (at_ && made_.empty() && making_.valid()) take_made();
+    if (at_ && !made_.empty()) m = std::move(made_.front()), made_.pop_front();
+    if (m.size() < need) m = make_file(path(next), std::max<u64>(bytes_, need));  // Old errors do not matter. Can it be done now?
     if (at_) {
-      if (made_.empty() && making_.valid()) take_made();
-      Map next;
-      if (made_.empty())
-        next = prepare(log_path(dir_, name_, index_ + 1), bytes_);  // Old errors do not matter. Can it be done now?
-      else
-        next = std::move(made_.front()), made_.pop_front();
-      if (at_ + 8 <= map_.size()) map_.commit(at_, kNextFile);
-      index_++;
+      map_.commit(at_, kNextFile);
       // Old files reach the disk in their own time. Never wait for one here: a
       // slow disk would hold up the feed.
-      if (old_) tidy();
-      old_ = std::exchange(map_, std::move(next));
-      at_ = synced_ = 0;
+      retire();
+      old_ = std::move(map_);
     }
-    if (need > map_.size()) map_ = prepare(log_path(dir_, name_, index_), need);  // One huge message. Rare.
+    map_ = std::move(m);
+    index_ = next, at_ = synced_ = 0;
   }
-  // Finds the end of the log by reading its last two files in use. A killed
-  // recorder leaves an unfinished record, which is wiped. Anything else wrong
-  // means something worse, such as a power cut. Then the log is cut there, and
-  // says so. Older files were on the disk long ago. Readers check those.
+
+  // Finds where to go on after a crash. A killed recorder leaves an unfinished
+  // record, which is wiped. Anything else wrong means something worse, such as a
+  // power cut. Then the log is cut there, and says so. Only the last two files in
+  // use are read. Older ones were on the disk long ago, and readers check those.
   void recover() {
-    auto files = log_files(dir_, name_);
-    const u64 oldest = files.empty() ? 1 : files.front();
-    u64 newest = files.empty() ? 1 : files.back();
-    while (newest > oldest && !more_after(map_log(log_path(dir_, name_, newest)), 0, 0)) newest--;
-    index_ = newest > oldest && std::binary_search(files.begin(), files.end(), newest - 1) ? newest - 1 : newest;
-    bool known = index_ == 1, good = true;  // Do we know which number comes next?
-    for (u64 w = kNextFile; good && w == kNextFile;) {
-      auto path = log_path(dir_, name_, index_);
-      map_ = prepare(path, index_ <= newest && std::filesystem::exists(path) && std::filesystem::file_size(path) ? 0 : bytes_);
-      at_ = 0;
-      while (good && (w = at_ + 8 <= map_.size() ? map_.word(at_) : kNextFile) && w != kNextFile) {
-        Rec r;
-        good = good_head(map_, at_, r) && at_ + record_size(r.len) <= map_.size() && (!known || r.seq == seq_ + 1) &&
-               crc32(map_.data() + at_ + sizeof r, r.len, kSeed) == r.crc;
-        if (good) seq_ = r.seq, at_ += record_size(r.len), known = true;
-      }
-      if (!w) good = index_ >= newest && !more_after(map_, at_, seq_);  // An empty place, then finished records.
-      if (good && w == kNextFile) old_ = std::move(map_), index_++;  // It may not be on the disk yet. tidy() sees to it.
+    const auto files = log_files(dir_, name_);
+    if (files.empty()) return void(map_ = make_file(path(1), bytes_));
+    const u64 last = last_in_use(files);
+    u64 from = last > files.front() ? last - 1 : last;
+    while (from > files.front() && !map_log(path(from))) from--;
+    next_ = from == 1;  // Any other file may begin with any number.
+    Stop stop = Stop::NextFile;
+    for (u64 i = from; stop == Stop::NextFile; i++) {
+      Map m = map_log(path(i), true);
+      if (!m) break;
+      retire();
+      old_ = std::exchange(map_, std::move(m));  // It may not be on the disk yet. tidy() sees to it.
+      index_ = i, at_ = 0;
+      stop = walk(map_, at_, next_);
     }
     // Guessing the number could use one twice. Someone has to look.
-    if (!known) throw std::runtime_error("log file " + log_path(dir_, name_, index_) + " is damaged from its first byte");
-    if (!good) cut();
-    memset(map_.data() + at_, 0, map_.size() - at_);
+    if (!map_ || !next_) throw std::runtime_error("log file " + path(from) + " is damaged from its first byte. See flux-tool mend");
+    if (stop != Stop::End || index_ < last)
+      cut();
+    else
+      memset(map_.data() + at_, 0, map_.size() - at_);
+    // Spare files are made again. Files in use after a cut are kept to one side.
+    for (auto i = files.rbegin(); i != files.rend() && *i > index_; i++)
+      in_use(*i) ? std::filesystem::rename(path(*i), damaged_name(path(*i))) : void(std::filesystem::remove(path(*i)));
   }
-  // Nothing is thrown away: the damaged file and all after it are renamed. What
-  // was good goes on in a new file, which is how a reader of the old one can tell.
+  // Spare files are all zeros. One that cannot be read counts as in use, and so
+  // does one that is missing while a later one is there.
+  bool in_use(u64 index) const {
+    Map m = map_log(path(index));
+    return !m || m.word(0);
+  }
+  u64 last_in_use(const std::vector<u64>& files) const {
+    u64 last = files.back();
+    while (last > files.front() && !in_use(last)) last--;
+    return last;
+  }
+  // Nothing is thrown away: the damaged file is kept under another name. What was
+  // good goes on in a new file, which is how a reader of the old one can tell.
   void cut() {
-    auto path = log_path(dir_, name_, index_);
-    damage_ = path + ".damaged";
-    for (auto files = log_files(dir_, name_); files.back() > index_; files.pop_back())
-      std::filesystem::rename(log_path(dir_, name_, files.back()), log_path(dir_, name_, files.back()) + ".damaged");
-    std::filesystem::remove(damage_);
-    std::filesystem::create_hard_link(path, damage_);
-    Map repaired = prepare(path + ".new", map_.size());
-    memcpy(repaired.data(), map_.data(), at_);
-    sync_disk(repaired.fd());
-    std::filesystem::rename(path + ".new", path);
-    map_ = std::move(repaired);
+    damage_ = damaged_name(path(index_));
+    if (!std::filesystem::exists(damage_)) std::filesystem::create_hard_link(path(index_), damage_);
+    map_ = make_file(path(index_), map_.size(), {map_.data(), at_});
   }
   std::string dir_, damage_, said_;
   char name_;
-  u64 bytes_, index_ = 1, at_ = 0, seq_ = 0;
+  u64 bytes_, index_ = 1;
+  size_t at_ = 0;
+  u64 next_ = 1;       // The number of the next record.
   size_t synced_ = 0;  // Every page before this one has been sent to the disk.
   i64 retry_ = 0;
   Lock lock_;

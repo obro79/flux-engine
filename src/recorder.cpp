@@ -9,10 +9,12 @@ int main(int argc, char** argv) try {
   Args args(argc, argv,
             {{"dir", ""}, {"name", ""}, {"port", ""}, {"file-mb", "64"}, {"sync-ms", "1000"}, {"spin", "no"}, {"cpu", "-1"}});
   stop_on_signals();
-  const char name = args.str("name").at(0);
+  if (args.str("name") != "A" && args.str("name") != "B") errno = 0, fail("--name is A or B. Nobody would read any other log");
+  const char name = args.str("name")[0];
   const bool spin = args.yes("spin");  // Costs a whole core, and removes the wait to be woken.
   if (!spin && args.num("cpu") >= 0) fprintf(stderr, "--cpu is only used with --spin yes\n");
   const i64 sync_ns = args.num("sync-ms") * 1'000'000;
+  const i64 boot = boot_number(args.str("dir"));  // Before there is a log, so that a log without a number means it was lost.
   LogWriter log(args.str("dir"), name, u64(args.num("file-mb")) << 20);
   Shared<Requests> requests(args.str("dir") + "/" + name + ".requests", true);
   std::array<u32, kStreams> asked{};
@@ -24,7 +26,6 @@ int main(int argc, char** argv) try {
   size_t have = 0;
   std::vector<char> buf(4 << 20);
   i64 heard = 0, ticked = 0, synced = now_ns(), retry = 0, wait = 20'000'000, looked = 0;
-  const i64 boot = boot_number(args.str("dir"));
   auto mark = [&](Kind kind) {
     Rec r{};
     r.kind = kind;

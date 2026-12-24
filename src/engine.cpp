@@ -53,16 +53,14 @@ struct Job {
   i64 boot;
   size_t me, workers;
   u32 mine;
-  std::array<Place, 2> at;
-  std::array<std::string, 2> wrong;  // Why a log cannot be read.
-  std::string note;  // How the start went, for the log line.
+  const Start& start;
   i64 started;
 };
 
 Totals work(const Job& job, std::unique_ptr<State> state) {
   const std::string dir = job.args.str("dir");
   const u64 audit_every = u64(job.args.num("audit-every")), stall_at = u64(job.args.num("stall-at"));
-  std::array<std::unique_ptr<LogReader>, 2> log;
+  std::array<Checked, 2> log{Checked(dir, 0, job.start.at[0]), Checked(dir, 1, job.start.at[1])};
   Worker& self = job.board.worker[job.me];
   std::array<std::array<i64, kStreams>, 2> asked{};
   Totals total;
@@ -81,29 +79,7 @@ Totals work(const Job& job, std::unique_ptr<State> state) {
   const int cpu = int(job.args.num("cpu"));
   if (spin) own_core(cpu < 0 ? cpu : cpu + int(job.me));  // Each worker takes the next core.
 
-  // There are two logs so that one can fail. Go on with the other, exactly as if
-  // this one had never been read: the answers then say they used none of it, and
-  // a replay does the same. It stays that way until the engine is restarted.
-  auto give_up = [&](size_t s, const std::string& why) {
-    fprintf(stderr, "engine: worker %zu goes on without log %c. %s\n", job.me, char('A' + s), why.c_str());
-    log[s].reset();
-    state->side[s] = Side{};
-    status.gone[s] = 1;
-    dirty = job.mine;
-    if (status.gone[0] && status.gone[1]) throw std::runtime_error("both logs are damaged");
-  };
-  for (size_t s = 0; s < 2; s++)
-    if (job.wrong[s].empty())
-      log[s] = std::make_unique<LogReader>(dir, char('A' + s), job.at[s]);
-    else
-      give_up(s, job.wrong[s]);
-  auto next = [&](size_t s, Rec& r, const char*& payload) {
-    try {
-      return log[s] && log[s]->next(r, payload, job.mine);
-    } catch (const std::exception& e) {
-      return give_up(s, e.what()), false;
-    }
-  };
+  for (size_t s = 0; s < 2; s++) log[s].wrong = job.start.wrong[s];
 
   while (!stop.load(std::memory_order_relaxed)) {
     size_t did = 0;
@@ -114,7 +90,7 @@ Totals work(const Job& job, std::unique_ptr<State> state) {
     for (size_t s = 0; s < 2; s++) {
       Rec r;
       const char* payload;
-      for (int n = 0; n < 512 && next(s, r, payload); n++, did++) {
+      for (int n = 0; n < 512 && log[s].next(r, payload, job.mine); n++, did++) {
         if (!payload) {  // Another worker's. Only the position moves.
           state->apply(int(s), r, payload);
           continue;
@@ -140,11 +116,21 @@ Totals work(const Job& job, std::unique_ptr<State> state) {
         dirty |= 1u << asset;
         if (!all && r.kind == Frame) waiting.push_back({r.t, r.sent});
       }
+      if (log[s].wrong.empty() || status.gone[s]) continue;
+      // Go on without this log, exactly as if it had never been read: the answers
+      // then say they used none of it, and a replay does the same. It stays that way
+      // until the engine is restarted.
+      fprintf(stderr, "engine: worker %zu goes on without log %c. %s\n", job.me, char('A' + s), log[s].wrong.c_str());
+      state->side[s] = Side{};
+      status.gone[s] = 1;
+      dirty = job.mine;
+      if (status.gone[0] && status.gone[1]) throw std::runtime_error("both logs are damaged");
     }
     i64 now = now_ns();
     for (size_t s = 0; s < 2; s++) {
       auto& x = state->side[s];
       status.seq[s] = x.seq;
+      status.file[s] = status.gone[s] ? ~u64(0) : log[s].log.place().file;
       status.updates[s] = x.updates;
       status.bad[s] = x.bad;
       status.last[s] = x.boot == job.boot ? x.last : 0;  // A time from before the machine restarted says nothing.
@@ -175,8 +161,8 @@ Totals work(const Job& job, std::unique_ptr<State> state) {
       // Staleness depends on both clocks, so refresh everything once on catching up.
       dirty = job.mine;
       if (ready.fetch_add(1) + 1 == job.workers)
-        fprintf(stderr, "engine: caught up in %.1f ms with %zu workers, %s\n", double(now - job.started) / 1e6, job.workers,
-                job.note.c_str());
+        fprintf(stderr, "engine: caught up in %.1f ms with %zu workers, after reading %llu records%s\n", double(now - job.started) / 1e6,
+                job.workers, (unsigned long long)job.start.records, job.start.checkpoint ? " past a checkpoint" : "");
     }
     // Old prices still look like prices. If both recorders stopped, say so.
     status.ready = !all && !dirty && now - std::max(status.last[0], status.last[1]) <= kStale;
@@ -209,6 +195,9 @@ int main(int argc, char** argv) try {
   const std::string dir = args.str("dir");
   const size_t workers = size_t(std::clamp<i64>(args.num("threads"), 1, kAssets));
   if (!args.yes("spin") && args.num("cpu") >= 0) fprintf(stderr, "--cpu is only used with --spin yes\n");
+  // Prune looks at the board to see which files are still needed. So it may not run
+  // between taking the engine's lock and saying here that all of them are.
+  auto reading = std::make_unique<Lock>(dir, "", "", LOCK_SH);
   Lock only(dir, "engine", "another engine owns this directory");  // A board is only safe with one writer.
   Shared<Board> board(dir + "/board", true);
   // Say "not ready" before anything slow. The board may be a dead engine's.
@@ -219,27 +208,22 @@ int main(int argc, char** argv) try {
     w.busy = 0;
   }
   board->workers = workers;
+  reading.reset();
   board->boot = boot_number(dir);
   std::array<std::unique_ptr<Shared<Requests>>, 2> ask;
   for (size_t s = 0; s < 2; s++) ask[s] = std::make_unique<Shared<Requests>>(dir + "/" + char('A' + s) + ".requests", true);
   Audit audit(dir + "/audit");
 
-  auto state = std::make_unique<State>();
-  std::array<Place, 2> at{};
-  const bool restored = checkpoint::restore(dir, *state, at, args.yes("checkpoint"));
-  const u64 from = state->side[0].seq + state->side[1].seq;
   // Two threads a log leave cores for the recorders. Four rebuild 1.5 times as
   // fast, but made them up to 2 ms late.
-  const auto wrong = rebuild(dir, *state, at, size_t(std::clamp<i64>(args.num("rebuild-threads"), 1, kAssets)));
-  const std::string note = "after reading " + std::to_string(std::max(state->side[0].seq + state->side[1].seq, from) - from) + " records" +
-                           (restored ? " past a checkpoint" : "");
+  const auto start = rebuild(dir, args.yes("checkpoint"), size_t(std::clamp<i64>(args.num("rebuild-threads"), 1, kAssets)));
 
   std::vector<std::future<Totals>> running;
   auto mine = split(workers);
   for (size_t me = 0; me < workers; me++) {
     auto own = std::make_unique<State>();
-    for (size_t s = 0; s < 2; s++) own->take(*state, s, mine[me]);
-    Job job{args, *board, {&**ask[0], &**ask[1]}, audit, board->boot, me, workers, mine[me], at, wrong, note, started};
+    for (size_t s = 0; s < 2; s++) own->take(start->state, s, mine[me]);
+    Job job{args, *board, {&**ask[0], &**ask[1]}, audit, board->boot, me, workers, mine[me], *start, started};
     running.push_back(std::async(std::launch::async, [job, own = std::move(own)]() mutable {
       try {
         return work(job, std::move(own));

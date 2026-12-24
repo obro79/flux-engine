@@ -141,17 +141,20 @@ int holes_are_noticed() {
   auto s = slurp(path);
   s.erase(2 * record_size(7), record_size(7));
   write_file(path, s);
+  bool told = false;
   try {
     read_all(d.path);
   } catch (const std::runtime_error&) {
-    return 0;
+    told = true;
   }
-  fprintf(stderr, "a missing record went unnoticed\n");
-  return 1;
+  CHECK(told);
+  LogWriter w(d.path, 'A', 4096);  // The recorder cuts there, and so uses no number twice.
+  CHECK(w.seq() == 2 && !w.damage().empty());
+  return 0;
 }
 
-// A reader maps the next file early. If a repair then moves that file away and
-// makes a new one, the reader must follow the new one, not wait on the old.
+// A reader maps the next file early. A repair then deletes it, as every start of
+// a recorder does, and makes a new one. The reader must follow the new one.
 int reader_survives_a_repair() {
   Dir d;
   std::string text(200, 'y');
@@ -175,7 +178,7 @@ int reader_survives_a_repair() {
   fwrite(s.data(), 1, s.size(), f);
   fclose(f);
   LogWriter w(d.path, 'A', 4096);
-  CHECK(w.seq() == 4 && !w.damage().empty() && std::filesystem::exists(log_path(d.path, 'A', 2) + ".damaged"));
+  CHECK(w.seq() == 4 && !w.damage().empty() && std::filesystem::exists(log_path(d.path, 'A', 1) + ".damaged"));
   for (int i = 5; i <= 100; i++) w.add(rec(text), text.data());
   // It looks for a repair ten times a second, once it has nothing to read.
   for (i64 until = now_ns() + 5'000'000'000; r.seq() < 100 && now_ns() < until;) r.next(x, p);
@@ -657,17 +660,17 @@ int split_is_the_same() {
   checkpoint::save(d.path + "/checkpoint", *half, middle);
   for (size_t per_log : {1, 2, 5})
     for (bool restored : {false, true}) {
-      auto state = std::make_unique<State>();
-      std::array<Place, 2> where{};
-      CHECK(checkpoint::restore(d.path, *state, where, restored) == restored);
-      CHECK(rebuild(d.path, *state, where, per_log)[0].empty());
+      auto start = rebuild(d.path, restored, per_log);
+      CHECK(start->wrong[0].empty() && start->wrong[1].empty() && start->checkpoint == restored);
+      State* state = &start->state;
+      CHECK(start->records == whole->side[0].seq + whole->side[1].seq - (restored ? 4000 : 0));
       for (size_t s = 0; s < 2; s++) {
         CHECK(state->side[s].seq == whole->side[s].seq && state->side[s].last == whole->side[s].last);
         CHECK(state->side[s].bad == whole->side[s].bad && state->side[s].bad > 0);
         CHECK(state->side[s].updates == whole->side[s].updates);
       }
       for (int asset = 0; asset < kAssets; asset++) CHECK(state->quote(asset) == whole->quote(asset));
-      LogReader next(d.path, 'A', where[0]);
+      LogReader next(d.path, 'A', start->at[0]);
       CHECK(!next.next(r, p));
     }
   return 0;
@@ -704,11 +707,10 @@ int damage_stops_its_owner() {
   };
   CHECK(damaged([&] { read(owner); }) && !damaged([&] { read(kEveryAsset & ~owner); }));
   for (size_t per_log : {1, 4}) {
-    State state;
-    std::array<Place, 2> where{};
-    auto wrong = rebuild(d.path, state, where, per_log);
-    CHECK(!wrong[0].empty() && wrong[1].empty());  // Half of a damaged log is not used. The other is.
-    CHECK(state.side[0].seq == 0 && where[0].seq == 0 && state.side[1].seq > 200 && where[1].seq == state.side[1].seq);
+    auto start = rebuild(d.path, false, per_log);
+    CHECK(!start->wrong[0].empty() && start->wrong[1].empty());  // Half of a damaged log is not used. The other is.
+    auto& side = start->state.side;
+    CHECK(side[0].seq == 0 && start->at[0].seq == 0 && side[1].seq > 200 && start->at[1].seq == side[1].seq);
   }
   return 0;
 }
@@ -771,15 +773,14 @@ int rebuild_while_growing() {
   auto truth = std::make_unique<State>();
   int bad = 0;
   for (size_t n = 0; n < 24; n++) {
-    auto state = std::make_unique<State>();
-    std::array<Place, 2> at{};
-    auto wrong = rebuild(d.path, *state, at, 1 + n % 6);
-    bad += !wrong[0].empty() || !wrong[1].empty();
+    auto start = rebuild(d.path, false, 1 + n % 6);
+    bad += !start->wrong[0].empty() || !start->wrong[1].empty();
+    State* state = &start->state;
     Rec r;
     const char* p;
     for (size_t s = 0; s < 2; s++) {
       while (truth->side[s].seq < state->side[s].seq && plain[s].next(r, p)) truth->apply(int(s), r, p);
-      bad += truth->side[s].updates != state->side[s].updates || at[s].seq != state->side[s].seq;
+      bad += truth->side[s].updates != state->side[s].updates || start->at[s].seq != state->side[s].seq;
     }
     for (int k = 0; k < kAssets; k++) bad += state->quote(k) != truth->quote(k);
   }
