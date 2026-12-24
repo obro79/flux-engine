@@ -31,9 +31,14 @@ import venue
 from safe_rig import CONT, KILL, STOP, Rig, Trader
 
 
-def first_answer(rig, since, seconds=20):
-    """How long after `since` a trader heard of something that a new leader did."""
-    sessions = set(Trader.heard)
+def now():
+    """Taken before anything is broken: a large program takes longer to die than the other one to take over."""
+    return time.monotonic(), set(Trader.heard)
+
+
+def first_answer(rig, before, seconds=20):
+    """How long after that moment a trader heard of something that a new leader did."""
+    since, sessions = before
 
     def new():
         rig.look()
@@ -66,8 +71,9 @@ def kill(rig, rnd, times=100):
     for n in range(1, times + 1):
         rig.rest(rnd.uniform(0.05, 0.6))
         old = rig.leader()
+        before = now()
         rig.signal(old, KILL)
-        gaps.append(first_answer(rig, time.monotonic()))
+        gaps.append(first_answer(rig, before))
         rig.rest(rnd.uniform(0, 0.3))
         rig.start(old, *(rig.lose(old, rnd) if n % 5 == 0 else []))
         rig.whole()
@@ -80,8 +86,9 @@ def freeze(rig, rnd, times=10):
     for _ in range(times):
         rig.rest(rnd.uniform(0.1, 0.6))
         old = rig.leader()
+        before = now()
         rig.signal(old, STOP)
-        first_answer(rig, time.monotonic())
+        first_answer(rig, before)
         rig.rest(rnd.uniform(0, 0.6))
         rig.signal(old, CONT)
         rig.whole()
@@ -95,11 +102,11 @@ def cut(rig, rnd, times=10):
     manners(rig)
     for _ in range(times):
         rig.rest(rnd.uniform(0.1, 0.6))
-        old, mode = rig.leader(), rnd.choice(["hold", "close"])
+        old, mode, before = rig.leader(), rnd.choice(["hold", "close"]), now()
         for link, proxy in rig.proxy.items():
             if old in link:
                 proxy.mode = mode
-        first_answer(rig, time.monotonic())
+        first_answer(rig, before)
         rig.rest(rnd.uniform(0, 0.6))
         rig.heal()
         rig.whole()
@@ -121,8 +128,9 @@ def witness(rig, rnd):
     heard = len(Trader.heard)
     rig.rest(1)
     assert len(Trader.heard) == heard, "it went on without a second vote"
+    before = now()
     rig.start(2)
-    ms = first_answer(rig, time.monotonic())
+    ms = first_answer(rig, before)
     rig.start(old)
     rig.whole()
     return {"back_after_ms": round(ms), **rig.finish()}
@@ -135,10 +143,11 @@ def together(rig, rnd, times=5):
         rig.rest(rnd.uniform(0.2, 0.8))
         for i in range(3):
             rig.signal(i, KILL)
+        before = now()
         for i in rnd.sample(range(3), 3):
             rig.start(i)
             time.sleep(rnd.uniform(0, 0.05))
-        first_answer(rig, time.monotonic())
+        first_answer(rig, before)
         rig.whole()
     return {"times": times, **rig.finish()}
 
@@ -150,9 +159,10 @@ def power(rig, rnd, times=3):
         rig.rest(rnd.uniform(0.5, 1))
         for i in range(3):
             pair.power_cut(rig, i)  # Kills it, and takes away what the disk was never told to keep.
+        before = now()
         for i in range(3):
             rig.start(i)
-        first_answer(rig, time.monotonic())
+        first_answer(rig, before)
         rig.whole()
     return {"times": times, **rig.finish()}
 
