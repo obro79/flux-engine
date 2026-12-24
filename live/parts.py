@@ -167,6 +167,11 @@ class Parts(programs.Run):
         """Reads that machine's log from its beginning. One that starts again may have to write it anew."""
         self.released[name] = Released(self.dir / str(MACHINES.index(name)), "R")
 
+    def bring_back(self, name):
+        if name in MACHINES:
+            self.follow_again(name)
+        self.start(name)
+
     def read_machines(self):
         with self.reading:
             for log in self.released.values():
