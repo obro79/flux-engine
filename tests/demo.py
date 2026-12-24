@@ -220,7 +220,7 @@ def one_part(v):
         assert f["proof"]["lost_here"] == 0, f
         if what == "rate":
             assert f["fastest"] > 0.7 * int(to), f
-            v.until("the usual rate", lambda s: s["rate"] == programs.NORMAL, 5)
+            v.until("the usual rate", lambda s: s.get("rate") == programs.NORMAL, 5)
         else:
             key = "noticed_ms" if what == "drop" else "recovered_ms"
             assert 0 < f[key] < 2000, f"{f}"
@@ -243,21 +243,23 @@ def real_loss(v):
 
 def late_copy(v):
     """A drop on one feed loses nothing, however long the other recorder takes to catch up."""
-    real, looks = stage.catch_up, []
+    run, real, looks = v.stage.run, stage.catch_up, []
 
     def counted(run):
         looks.append(run)
         real(run)
 
-    v.stage.run.signal("B", signal.SIGSTOP)
+    run.signal("B", signal.SIGSTOP)
     stage.catch_up = counted
     try:
         number = v.hit("drop", "A")
-        # The first wait gives up after 5 seconds. That must not count as caught up. A second one shows that it did not.
+        faults.wait(run, lambda: run.read()["A"].skipped >= faults.DROP)
+        looks.clear()  # From here on the holes stay as they are.
+        # Each look waits 5 seconds for recorder B, then gives up. A second one shows that the first claimed nothing.
         v.until("a second look", lambda s: len(looks) >= 2 or s["total"]["lost"])
     finally:
         stage.catch_up = real
-        v.stage.run.signal("B", signal.SIGCONT)
+        run.signal("B", signal.SIGCONT)
     v.until("the proof", all_done)
     assert v.fault(number)["proof"]["lost_here"] == 0, v.fault(number)
     assert not any(s["total"]["lost"] for s in v.states if "total" in s), "called lost when it was only late"
