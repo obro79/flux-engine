@@ -828,8 +828,9 @@ def power(rig, rnd):
     # except from a snapshot, which has no need of that file.
     first = log / "V-00000001.log"
     first.chmod(0)
-    rig.venue = rig.run("venue", "--dir", log, "--file-mb", 1, "--snapshots", "no")
-    assert rig.venue.wait(10) == 1, "it started without the beginning of its log"
+    if not os.access(first, os.R_OK):  # Root may read anything.
+        rig.venue = rig.run("venue", "--dir", log, "--file-mb", 1, "--snapshots", "no")
+        assert rig.venue.wait(10) == 1, "it started without the beginning of its log"
     first.chmod(0o644)
     first.write_bytes(first.read_bytes()[:500_000].ljust(first.stat().st_size, b"\0"))
     rig.venue = rig.run("venue", "--dir", log, "--file-mb", 1, "--snapshots", "no")

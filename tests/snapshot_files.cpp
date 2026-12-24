@@ -202,7 +202,7 @@ struct Machine {
   void damage() {
     auto there = snapshot::all(dir, 'V');
     if (there.empty()) return;
-    if (!all_logs()) there = {there.back()};
+    if (!all_logs()) there.erase(there.begin(), there.end() - 1);
     for (u64 seq : there) {
       const std::string path = snapshot::path_of(dir, 'V', seq);
       std::string text = read_file(path);
