@@ -242,9 +242,10 @@ class Rig:
         self.follower.over = True
         self.follower.join()
         self.look()
-        for i in range(3):
+        for i in range(3):  # All at one moment, or the last one would take over and write that down.
             self.signal(i, signal.SIGTERM)
-            assert self.up[i].wait(20) == 0, self.log()
+        for p in self.up.values():
+            assert p.wait(20) == 0, self.log()
         truths = [self.audit(i) for i in range(2)]
         for what in ("commands", "md", "reports", "book"):
             a, b = ((t.dir / f"truth.{what}").read_bytes() for t in truths)
