@@ -14,10 +14,15 @@
 //   4  snapshots are deleted, all but this one and the one before
 //   5  log files are deleted that the one BEFORE this does not need
 //
-// A kill or a power cut between any two steps leaves enough to start from. After 1 a
-// snapshot never knows more than the log on the disk. Because of 5 there are always
+// If 4 or 5 could not be done they are done before the next 1.
+//
+// A kill or a power cut between any two steps leaves enough to start from. After 1 the
+// log goes on where the snapshot ends, also on the disk. Because of 5 there are always
 // two ways to start: if the newest snapshot turns out to be damaged, the one before
 // it and the rest of the log give the same.
+//
+// What the disk lost of the log before a good snapshot costs nothing: a restart does not
+// read it. Nor does it find out. Only a replay of the whole log does (--audit).
 #pragma once
 #include <functional>
 #include <memory>
@@ -123,11 +128,7 @@ inline void save(const std::string& dir, char name, const Saved& s, const Step& 
     for (std::string_view part : {std::string_view(head.out), std::string_view(s.venue), std::string_view(s.repair), bytes(sum)})
       while (!part.empty()) {
         const ssize_t n = write(file.fd, part.data(), std::min<size_t>(part.size(), 1 << 30));  // macOS takes less than 2 GB at once.
-        if (n < 0 && errno != EINTR) {
-          const int why = errno;
-          if (!ftruncate(file.fd, 0)) errno = why;  // Perhaps the disk is full. The log needs the room more.
-          fail("write " + unnamed);
-        }
+        if (n < 0 && errno != EINTR) fail("write " + unnamed);
         part.remove_prefix(size_t(std::max<ssize_t>(n, 0)));
       }
     step("written");
@@ -140,13 +141,20 @@ inline void save(const std::string& dir, char name, const Saved& s, const Step& 
 
 // Reads one. Throws if it is not whole.
 inline Saved load(const std::string& path) {
-  const Map m = map_log(path);
-  if (!m) throw std::runtime_error("it can not be read");
-  Reader r{{m.data(), m.size()}};
+  // Not mapped into memory. A page that the disk can not read would kill us there. Here
+  // it is only an error, and then the snapshot before this one is used.
+  const File file(path, O_RDONLY);
+  std::string all(size_t(std::filesystem::file_size(path)), 0);
+  for (size_t at = 0; at < all.size();) {
+    const ssize_t n = read(file.fd, all.data() + at, std::min<size_t>(all.size() - at, 1 << 30));
+    if (n <= 0) fail("read it");
+    at += size_t(n);
+  }
+  Reader r{all};
   Saved s;
   u32 sum;
-  if (m.size() < sizeof sum) throw std::runtime_error("it is damaged");
-  memcpy(&sum, m.data() + m.size() - sizeof sum, sizeof sum);
+  if (all.size() < sizeof sum) throw std::runtime_error("it is damaged");
+  memcpy(&sum, all.data() + all.size() - sizeof sum, sizeof sum);
   r.in.remove_suffix(sizeof sum);
   if (crc32(r.in.data(), r.in.size()) != sum) throw std::runtime_error("it is damaged");
   u64 magic, venue, repair;
@@ -158,10 +166,12 @@ inline Saved load(const std::string& path) {
 }
 // The newest one that is whole and belongs to this log, or nothing. The rest are
 // complained about. A log is only ever added to or cut, so if the last record that
-// the snapshot includes is still there, then so is everything before it.
-inline std::shared_ptr<const Saved> newest(const std::string& dir, char name) {
+// the snapshot includes is still there, then so is everything before it. `before`:
+// only those older than that record count.
+inline std::shared_ptr<const Saved> newest(const std::string& dir, char name, u64 before = ~u64(0)) {
   const auto found = all(dir, name);
   for (auto seq = found.rbegin(); seq != found.rend(); ++seq) {
+    if (*seq >= before) continue;
     const std::string path = path_of(dir, name, *seq);
     try {
       auto s = std::make_shared<Saved>(load(path));
@@ -195,7 +205,7 @@ inline void delete_old(const std::string& dir, char name, const std::array<Place
 struct Choice {
   u64 reports;     // How many of its reports each trader can ask for.
   size_t changes;  // How many price changes followers can ask for.
-  i64 every;       // No two snapshots begin within this many ns.
+  i64 every;       // No two snapshots begin within this many ns. 0: one for each log file, for tests.
   bool delete_logs;
   u32 orders = kMaxOrders;  // Room in the book. The tests need less.
 };
@@ -208,13 +218,16 @@ class Taker {
   VenueNode venue_{choice_.orders, choice_.reports};
   RepairNode repair_{choice_.changes, choice_.orders};
   Place saved_;  // Of the last good snapshot. A start from there gives what we have.
+  Place older_;  // Of the good one before that. Or the start of the log.
   LogReader log_;
   i64 due_ = 0;
 
  public:
   Taker(const std::string& dir, char name, std::shared_ptr<const Saved> from, const Choice& choice, const Step& step)
       : dir_(dir), name_(name), choice_(choice), step_(step), saved_(from ? from->at : Place{}), log_(dir, name, saved_) {
-    if (from) put_into(venue_, from->venue), put_into(repair_, from->repair);
+    if (!from) return;
+    put_into(venue_, from->venue), put_into(repair_, from->repair);
+    if (const auto s = newest(dir, name, saved_.seq)) older_ = s->at;
   }
   // Takes in the next record, or returns false if there is none yet.
   bool next(u64 repair_reads) {
@@ -224,11 +237,21 @@ class Taker {
     if (!log_.next(r, p)) return false;
     // Is this the first record of another file? The nodes have not seen it yet.
     if (log_.place().file != before.file && before.seq > saved_.seq && now_ns() >= due_) try {
-        due_ = now_ns() + choice_.every;
+        // Perhaps we could not delete last time: somebody was reading, or we were killed. On
+        // a full disk there is no room for a new snapshot before the old files are gone.
+        if (older_.seq) delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, step_);
+        const i64 began = now_ns();
+        due_ = began + choice_.every;
         save(dir_, name_, {before, state_of(venue_), state_of(repair_)}, step_);
-        const Place older = std::exchange(saved_, before);
-        delete_old(dir_, name_, {older, before}, repair_reads, choice_.delete_logs, step_);
+        older_ = std::exchange(saved_, before);
+        delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, step_);
+        // Then reads on for as long as that took. If saving takes longer than filling a file,
+        // and we did it after each one, we would fall behind for ever.
+        const i64 now = now_ns();
+        if (choice_.every) due_ = std::max(due_, now + (now - began));
       } catch (const std::exception& e) {  // Perhaps a full disk. The last one is still good.
+        std::error_code none;
+        std::filesystem::remove(path_of(dir_, name_, 0) + ".new", none);  // The log needs the room more.
         fprintf(stderr, "snapshot: %s. Will try again after another log file\n", e.what());
       }
     const Command c = command_in(r, p);
