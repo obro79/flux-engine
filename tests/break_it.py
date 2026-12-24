@@ -28,13 +28,14 @@ BUILD = Path(__file__).parent.parent / "build"
 
 class Rig:
     def __init__(
-        self, count, rate, seed, build=BUILD, engine=(), checkpoints=True, spin=False, tcp=False, file_mb=8, pad=0
+        self, count, rate, seed, build=BUILD, engine=(), checkpoints=True, spin=False, tcp=False, file_mb=8, pad=0, cores={}
     ):
         self.dir = Path(tempfile.mkdtemp(prefix="flux-"))
         self.depth = 25  # How many levels of each final book must be right.
         self.history = self.dir  # Where all the logs are, from the first record on.
         self.build, self.engine, self.count, self.file_mb = build, list(engine), count, file_mb
         self.spin = ["--spin", "yes"] if spin else []
+        self.cores = cores  # Which core each program is pinned to. Only Linux can.
         self.port = str(self.dir / "feed")  # A Unix socket, unless asked for TCP.
         if tcp:
             with socket.socket() as s:
@@ -44,7 +45,7 @@ class Rig:
         self.up = {}
         self.exchange = subprocess.Popen(
             [build / "exchange", "--port", self.port, "--seed", str(seed), "--rate", str(rate)]
-            + ["--count", str(count), "--truth", self.dir / "truth", "--pad", str(pad), *self.spin],
+            + ["--count", str(count), "--truth", self.dir / "truth", "--pad", str(pad), *self.spin, *self.core("exchange")],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, text=True,
         )  # fmt: skip
         for name in ("A", "B", "engine", *(["checkpoint"] if checkpoints else [])):
@@ -60,7 +61,10 @@ class Rig:
             command += self.engine + self.spin
         else:
             command = [self.build / "tool", "checkpoint", "--every-ms", "200"]
-        self.up[name] = subprocess.Popen([*command, "--dir", self.dir], stderr=self.errors)
+        self.up[name] = subprocess.Popen([*command, "--dir", self.dir, *self.core(name)], stderr=self.errors)
+
+    def core(self, name):
+        return ["--cpu", str(self.cores[name])] if name in self.cores else []
 
     def kill(self, name):
         self.up[name].send_signal(signal.SIGKILL)
