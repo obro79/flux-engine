@@ -91,17 +91,40 @@ struct Book {
   }
 };
 
+// The way out, with other addresses on the envelopes.
+struct Via : World {
+  World* real = nullptr;
+  std::function<void(World&, NodeId, std::string_view)> forward;
+  explicit Via(decltype(forward) f) : forward(std::move(f)) {}
+  Via& to(World& w) { return real = &w, *this; }
+  i64 now() override { return real->now(); }
+  void send(NodeId n, std::string_view m) override { forward(*real, n, m); }
+  void wake_at(i64 t) override { real->wake_at(t); }
+  void append(std::string_view r) override { real->append(r); }
+  void flush() override { real->flush(); }
+};
+// As with TCP, each life of a trader's program has a connection of its own, so a
+// late answer to the program before it does not reach it. A message starts with
+// the number of that life. The exchange sees connection 16 + 4 * life + trader.
+u32 life_in(std::string_view m) {
+  u32 n;
+  return memcpy(&n, m.data(), sizeof n), n;
+}
+std::string in_life(u32 life, std::string_view m) { return std::string(bytes(life)).append(m); }
+
 // One machine: the thread that takes orders, and the one that answers for missing
 // changes. That one reads the released log a little later.
 struct Machine : Node {
   SafeVenue venue;
   RepairNode repair{8, kRoom};  // It keeps so few changes that a follower sometimes needs a snapshot.
   u64 read = 0;
+  Via out{[](World& w, NodeId to, std::string_view m) { to < 16 ? w.send(to, m) : w.send(kTrade + to % 4, in_life((to - 16) / 4, m)); }};
   Machine(NodeId id, pair::Config c) : venue(id, c, kRoom) {}
-  void start(World& w, std::string_view stored) override { venue.start(w, stored); }
-  void wake(World& w) override { venue.wake(w); }
+  void start(World& w, std::string_view stored) override { venue.start(out.to(w), stored); }
+  void wake(World& w) override { venue.wake(out.to(w)); }
   void receive(World& w, NodeId from, std::string_view m) override {
-    if (from != kRepair) return venue.receive(w, from, m);
+    if (from >= kTrade) return venue.receive(out.to(w), 16 + 4 * life_in(m) + from - kTrade, m.substr(4));
+    if (from != kRepair) return venue.receive(out.to(w), from, m);
     repair.receive(w, kRepair, m);
     while (read < venue.applied()) {
       Command c = venue.command(++read);
@@ -109,17 +132,12 @@ struct Machine : Node {
     }
   }
 };
-struct Witness : Node, World {  // The pair counts its nodes from 0.
+struct Witness : Node {  // The pair counts its nodes from 0.
   Pair node{pair::kWitness, {}};
-  World* real = nullptr;
-  void start(World& w, std::string_view stored) override { real = &w, node.start(*this, stored); }
-  void wake(World& w) override { real = &w, node.wake(*this); }
-  void receive(World& w, NodeId from, std::string_view m) override { real = &w, node.receive(*this, from - kExchange, m); }
-  i64 now() override { return real->now(); }
-  void send(NodeId to, std::string_view m) override { real->send(to + kExchange, m); }
-  void wake_at(i64 t) override { real->wake_at(t); }
-  void append(std::string_view r) override { real->append(r); }
-  void flush() override { real->flush(); }
+  Via out{[](World& w, NodeId to, std::string_view m) { w.send(to + kExchange, m); }};
+  void start(World& w, std::string_view stored) override { node.start(out.to(w), stored); }
+  void wake(World& w) override { node.wake(out.to(w)); }
+  void receive(World& w, NodeId from, std::string_view m) override { node.receive(out.to(w), from - kExchange, m); }
 };
 struct Relay : Node {  // One feed line, or the way to both repair services.
   void start(World&, std::string_view) override {}
@@ -248,16 +266,18 @@ struct Watcher : FeedNode {
   }
 };
 struct Clicker : TraderNode {
-  Clicker(Truth& t, u16 w, u64 s, u32 b) : TraderNode(w, 2), truth(t), who(w), luck(s), begins(b) {}
+  Clicker(Truth& t, u16 w, u32 l, u64 s, u32 b) : TraderNode(w, 2), truth(t), who(w), life(l), luck(s), begins(b) {}
   Truth& truth;
   const u16 who;
+  const u32 life;
+  Via out{[this](World& w, NodeId to, std::string_view m) { w.send(to, in_life(life, m)); }};
   u64 luck, last = 0;
   u32 begins;
   i64 program = 0;
   bool over = false;
   void start(World&, std::string_view) override {}
   void wake(World& w) override {
-    if (program && !over) TraderNode::wake(w);
+    if (program && !over) TraderNode::wake(out.to(w));
   }
   void on_report(World&, const Report& r) override {
     auto& all = truth.reports[who];
@@ -265,10 +285,10 @@ struct Clicker : TraderNode {
     last = std::max(last, r.request);
   }
   void receive(World& w, NodeId from, std::string_view m) override {
-    if (from == kPacer) return go(w, m);
-    if (!program || over) return;
+    if (from == kPacer) return go(out.to(w), m);
+    if (!program || over || life_in(m) != life) return;
     try {
-      TraderNode::receive(w, from, m);
+      TraderNode::receive(out.to(w), from, m.substr(4));
     } catch (const TakenOver&) {
       truth.sim.check(truth.gone.contains(program), "a program was told that it was replaced, and was not");
       over = true, replaced++;
@@ -276,8 +296,7 @@ struct Clicker : TraderNode {
     if (ready()) truth.sim.check(program == truth.program[who] || truth.gone.contains(program), "a program was let in, but its login is not in the final log");
   }
   void go(World& w, std::string_view m) {
-    u32 n;
-    memcpy(&n, m.data(), sizeof n);
+    const u32 n = life_in(m);
     if (n < begins || over) return;
     if (!program) return program = w.now(), TraderNode::start(w, "");
     if (!ready() || last >= kOrders) return;
@@ -332,6 +351,7 @@ void finish(Sim& sim, Truth& truth, bool lost_one) {
 }
 
 std::string words(std::string_view m) {
+  if (m.size() > 4 && m.size() % 8 == 4) m.remove_prefix(4);
   Packet h;
   std::string_view body;
   if (read_packet(m, h, body)) {
@@ -381,7 +401,7 @@ Scenario scenario(std::string name, u32 mortal, int blank_in_10 = 0, int stays_d
     sim.add("witness", [] { return std::make_unique<Witness>(); }, [&](std::string_view stored) { return mend(2, stored); });
     sim.add("follower", [&] { return std::make_unique<Watcher>(truth); });
     for (NodeId i = 0; i < 4; i++)
-      sim.add("trader " + std::to_string(kWho[i]) + "ab"[i == 3], [&, i] { return std::make_unique<Clicker>(truth, kWho[i], sim.seed() * 4 + i, i == 3 ? u32(mix(sim.seed(), 0xB) % 300) : 0); });
+      sim.add("trader " + std::to_string(kWho[i]) + "ab"[i == 3], [&, i] { return std::make_unique<Clicker>(truth, kWho[i], u32(sim.lives(kTrade + i)), sim.seed() * 4 + i, i == 3 ? u32(mix(sim.seed(), 0xB) % 300) : 0); });
     while (sim.step(plan.active + plan.calm)) truth.look();
     if (sim.failure().empty()) finish(sim, truth, disks);
   };

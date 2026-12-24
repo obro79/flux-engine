@@ -208,7 +208,6 @@ class Pair : public Node {
     heard_[from] = w.now();
     floor_ = last();
     blank_ = sent_ = 0;
-    asked_at_ = 0;
     for (auto& [id, r] : readers_) r = {r.have, r.have, false};
     lose_place();
     write_note(w, me_);
