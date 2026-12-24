@@ -243,11 +243,20 @@ def real_loss(v):
 
 def late_copy(v):
     """A drop on one feed loses nothing, however long the other recorder takes to catch up."""
+    real, looks = stage.catch_up, []
+
+    def counted(run):
+        looks.append(run)
+        real(run)
+
     v.stage.run.signal("B", signal.SIGSTOP)
+    stage.catch_up = counted
     try:
         number = v.hit("drop", "A")
-        time.sleep(10)  # Longer than catch_up() waits. Giving up must not count as caught up.
+        # The first wait gives up after 5 seconds. That must not count as caught up. A second one shows that it did not.
+        v.until("a second look", lambda s: len(looks) >= 2 or s["total"]["lost"])
     finally:
+        stage.catch_up = real
         v.stage.run.signal("B", signal.SIGCONT)
     v.until("the proof", all_done)
     assert v.fault(number)["proof"]["lost_here"] == 0, v.fault(number)
