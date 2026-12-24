@@ -72,8 +72,9 @@ class Pipe {
   int fd() const { return fd_; }
   size_t held() const { return out_.size(); }  // 0 once everything is sent.
   void put(std::string_view m) {
-    if (out_.empty()) owed = now_ns();
+    const bool first = out_.empty();
     out_.append(m);
+    if (first) owed = now_ns();
   }
   // Both return false when the connection is finished.
   bool flush() {

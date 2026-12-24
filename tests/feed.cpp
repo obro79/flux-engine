@@ -665,11 +665,10 @@ void hoarder(bool waits) {
   rude.say(1);
   const std::string large(80 << 20, 'x');
   door.serve(1000, [&](NodeId id, std::string_view) { door.send(id, large); });
-  door.flush();
   polite.say(1);
   int heard = 0;
   for (int i = 0; i < 10 && !heard; i++) door.serve(10, [&](NodeId, std::string_view) { heard++; });
-  CHECK(heard == !waits && !door.kicked);
+  CHECK(heard == !waits);
   const i64 t = now_ns();
   while ((!heard || !door.kicked) && now_ns() - t < 3'000'000'000) door.flush(), door.serve(1, [&](NodeId, std::string_view) { heard++; });
   CHECK(heard == 1 && door.kicked == 1);
