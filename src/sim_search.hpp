@@ -10,6 +10,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <thread>
 
 #include "sim.hpp"
@@ -49,19 +50,29 @@ inline Outcome run_once(const Scenario& s, u64 seed, const std::vector<Fault>& f
   s.body(sim);
   return {sim.failure(), sim.time(), sim.digest(), sim.counts()};
 }
+// The same twice, to catch a node that is not repeatable: it read a real clock,
+// or a pointer's value. Without `always` only a failure is worth the second run.
+inline Outcome run_twice(const Scenario& s, u64 seed, const std::vector<Fault>& faults, bool always = true, std::string* trace = nullptr) {
+  Outcome one = run_once(s, seed, faults, trace);
+  if (!always && one.failure.empty()) return one;
+  Outcome two = run_once(s, seed, faults);
+  if (one.digest != two.digest || one.failure != two.failure) one.failure = "the same seed gave two different runs";
+  return one;
+}
 inline std::vector<Fault> faults_of(const Scenario& s, u64 seed) { return s.aim ? s.aim(seed) : make_faults(seed, s.plan, s.nodes); }
 
 struct Shrunk {
   std::vector<Fault> faults;
-  u64 runs = 0;
-  bool shortest = false;  // Every shorter list was tried and passed.
+  u64 tries = 0;
+  bool shortest = false;  // This one fails, and every shorter choice from the original list was tried and does not.
 };
 // First drop faults one at a time while the same check still fails. Then try
 // every smaller choice from the original list, smallest first, because dropping
 // one at a time can stop at a list that is only locally shortest.
 inline Shrunk shrink(const Scenario& s, u64 seed, const std::vector<Fault>& all, const std::string& failure, u64 budget = 20'000) {
   Shrunk out{all};
-  auto fails = [&](const std::vector<Fault>& f) { return out.runs++, run_once(s, seed, f).failure == failure; };
+  auto fails = [&](const std::vector<Fault>& f) { return out.tries++, run_twice(s, seed, f).failure == failure; };
+  if (!fails(all)) return out;
   for (bool changed = true; changed;) {
     changed = false;
     for (size_t i = out.faults.size(); i--;) {
@@ -74,7 +85,7 @@ inline Shrunk shrink(const Scenario& s, u64 seed, const std::vector<Fault>& all,
   for (int size = 0; out.shortest && size < int(out.faults.size()); size++) {
     for (u32 pick = 0; pick < 1u << all.size(); pick++) {
       if (std::popcount(pick) != size) continue;
-      if (out.runs >= budget) {
+      if (out.tries >= budget) {
         out.shortest = false;
         break;
       }
@@ -106,20 +117,21 @@ inline std::string describe_fault(const Fault& f) {
   std::string to = f.b == kAnyone ? "anyone" : std::to_string(f.b);
   if (f.what < Kill)
     n = snprintf(b + n, left, f.what <= Repeat ? "%u to %s, %lld in 1000" : f.what == Delay ? "%u to %s, up to %lld ns" : "%u to %s", f.a, to.c_str(), (long long)f.amount);
+  else if (f.what >= Slow)
+    n = snprintf(b + n, left, f.what == Drift ? "node %u, %lld parts per million" : "node %u, %lld ns each", f.a, (long long)f.amount);
   else
-    n = snprintf(b + n, left, f.what == Drift ? "node %u, %lld parts per million" : f.what == Slow ? "node %u, %lld ns each" : "node %u", f.a, (long long)f.amount);
+    n = snprintf(b + n, left, "node %u, after %u %s", f.a, f.calls_later, f.at_flush ? "flushes" : "calls");
   return b;
 }
 
 struct Tally {
-  u64 runs = 0, failed_seed = 0, crooked = 0;
-  std::string failure;
+  u64 runs = 0, failed_seed = 0;
+  std::string failure;  // Empty if every run passed.
   double pretend_hours = 0, seconds = 0;
   Counts counts;
 };
 // Seeds first, first+1, ... Stops at the first failing seed, which is the same
-// one however many threads there are. One run in 64 is done twice, to catch a
-// node that is not repeatable (it read a real clock, or a pointer's value).
+// one however many threads there are. One run in 64 is done twice.
 inline Tally search(const Scenario& s, u64 first, u64 runs, int threads) {
   std::atomic<u64> next{first}, bad{~u64(0)};
   std::vector<Tally> part(static_cast<size_t>(threads));
@@ -128,13 +140,12 @@ inline Tally search(const Scenario& s, u64 first, u64 runs, int threads) {
   for (auto& mine : part) pool.emplace_back([&] {
     for (u64 seed; (seed = next++) < first + runs && seed < bad.load();) {
       auto faults = faults_of(s, seed);
-      Outcome o = run_once(s, seed, faults);
+      Outcome o = run_twice(s, seed, faults, seed % 64 == 0);
       mine.runs++;
       mine.pretend_hours += double(o.length) / 3.6e12;
       mine.counts += o.counts;
-      if (seed % 64 == 0 && run_once(s, seed, faults).digest != o.digest) o.failure = "the same seed gave two different runs";
       if (o.failure.empty()) continue;
-      if (!mine.failed_seed) mine.failed_seed = seed, mine.failure = o.failure;
+      if (mine.failure.empty()) mine.failed_seed = seed, mine.failure = o.failure;
       for (u64 b = bad.load(); seed < b && !bad.compare_exchange_weak(b, seed);) {}
     }
   });
@@ -142,7 +153,7 @@ inline Tally search(const Scenario& s, u64 first, u64 runs, int threads) {
   Tally all;
   for (auto& p : part) {
     all.runs += p.runs, all.pretend_hours += p.pretend_hours, all.counts += p.counts;
-    if (p.failed_seed && p.failed_seed == bad.load()) all.failed_seed = p.failed_seed, all.failure = p.failure;
+    if (!p.failure.empty() && p.failed_seed == bad.load()) all.failed_seed = p.failed_seed, all.failure = p.failure;
   }
   all.seconds = double(now_ns() - t0) / 1e9;
   return all;
@@ -158,10 +169,17 @@ inline void print_tally(const Scenario& s, const Tally& t) {
   printf("  %llu messages: %llu lost, %llu repeated, %llu late\n", (unsigned long long)c.messages, (unsigned long long)c.lost,
          (unsigned long long)c.repeated, (unsigned long long)c.late);
 }
-// The lines of a trace near something going wrong, and its last few.
-inline void print_story(const std::string& trace, size_t most) {
+// A machine frozen in the middle of its work finishes that work before the
+// others move, so the trace is written slightly out of order. Sort it by time.
+inline std::vector<std::string_view> lines_by_time(const std::string& trace) {
   std::vector<std::string_view> line;
   for (size_t at = 0, end; (end = trace.find('\n', at)) != std::string::npos; at = end + 1) line.push_back(std::string_view(trace).substr(at, end - at));
+  std::stable_sort(line.begin(), line.end(), [](auto x, auto y) { return x.substr(0, 11) < y.substr(0, 11); });
+  return line;
+}
+// The lines of a trace near something going wrong, and its last few.
+inline void print_story(const std::string& trace, size_t most) {
+  auto line = lines_by_time(trace);
   std::vector<char> show(line.size());
   for (size_t i = 0; i < line.size(); i++) {
     bool odd = i + 1 == line.size();
@@ -182,7 +200,7 @@ inline Shrunk print_failure(const Scenario& s, u64 seed, const std::string& fail
   auto all = faults_of(s, seed);
   printf("%s: seed %llu FAILS: %s\n", s.name.c_str(), (unsigned long long)seed, failure.c_str());
   Shrunk k = shrink(s, seed, all, failure);
-  printf("  %zu faults cut to %zu in %llu runs%s\n", all.size(), k.faults.size(), (unsigned long long)k.runs, k.shortest ? " (no shorter list fails)" : "");
+  printf("  %zu faults cut to %zu in %llu tries%s\n", all.size(), k.faults.size(), (unsigned long long)k.tries, k.shortest ? " (no shorter list fails)" : "");
   for (auto& f : k.faults) printf("    %s\n", describe_fault(f).c_str());
   std::string trace;
   run_once(s, seed, k.faults, &trace);
@@ -194,10 +212,12 @@ inline Shrunk print_failure(const Scenario& s, u64 seed, const std::string& fail
 //   --runs N --first SEED --threads N   look for failures
 //   --seed SEED                         repeat one run and show everything
 struct Options {
-  u64 runs = 20'000, first = 1, seed = 0;
+  u64 runs = 20'000, first = 1;
+  std::optional<u64> seed;
   int threads = int(std::max(1u, std::thread::hardware_concurrency()));
   Options(int n, char** a) {
-    for (int i = 1; i + 1 < n; i += 2) {
+    for (int i = 1; i < n; i += 2) {
+      if (i + 1 == n) fprintf(stderr, "%s needs a number\n", a[i]), exit(2);
       std::string k = a[i];
       u64 v = std::stoull(a[i + 1]);
       if (k == "--runs") runs = v;
@@ -206,24 +226,26 @@ struct Options {
       else if (k == "--threads") threads = int(v);
       else fprintf(stderr, "bad option %s\n", a[i]), exit(2);
     }
+    // Looking at nothing must not count as finding nothing.
+    if (!runs || threads < 1) fprintf(stderr, "needs at least one run and one thread\n"), exit(2);
   }
 };
 // Returns the number of failures found: 0 or 1.
 inline int explore(const Scenario& s, const Options& o) {
   if (o.seed) {
     std::string trace;
-    auto faults = faults_of(s, o.seed);
+    auto faults = faults_of(s, *o.seed);
     for (auto& f : faults) printf("  %s\n", describe_fault(f).c_str());
-    Outcome r = run_once(s, o.seed, faults, &trace);
-    fwrite(trace.data(), 1, trace.size(), stdout);
+    Outcome r = run_twice(s, *o.seed, faults, true, &trace);
+    for (auto line : lines_by_time(trace)) printf("%.*s\n", int(line.size()), line.data());
     printf("%s\n", r.failure.empty() ? "passed" : r.failure.c_str());
-    if (!r.failure.empty()) print_failure(s, o.seed, r.failure);
+    if (!r.failure.empty()) print_failure(s, *o.seed, r.failure);
     return !r.failure.empty();
   }
   Tally t = search(s, o.first, o.runs, o.threads);
   print_tally(s, t);
-  if (t.failed_seed) print_failure(s, t.failed_seed, t.failure);
+  if (!t.failure.empty()) print_failure(s, t.failed_seed, t.failure);
   fflush(stdout);
-  return t.failed_seed != 0;
+  return !t.failure.empty();
 }
 }  // namespace flux::sim

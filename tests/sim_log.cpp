@@ -169,7 +169,7 @@ int hunt(u64 most) {
     for (u64 i = 0; i < 25; i++) {
       u64 first = 1 + i * 1'000'000'000;
       Tally t = search(scenario(Bug(b)), first, most, 8);
-      if (t.failed_seed) took.push_back(t.failed_seed - first + 1);
+      if (!t.failure.empty()) took.push_back(t.failed_seed - first + 1);
     }
     std::sort(took.begin(), took.end());
     if (took.size() < 25) bad++, printf("  only %zu of 25 tries found it: %s\n", took.size(), kBugName[size_t(b)]);
@@ -188,7 +188,7 @@ int main(int n, char** a) {
   int bad = explore(scenario(None), o);
   for (int b = 1; b < kBugs; b++) {
     Tally t = search(scenario(Bug(b)), o.first, o.runs, o.threads);
-    if (!t.failed_seed) printf("bug %d was NOT found in %llu runs: %s\n", b, (unsigned long long)t.runs, kBugName[size_t(b)]), bad++;
+    if (t.failure.empty()) printf("bug %d was NOT found in %llu runs: %s\n", b, (unsigned long long)t.runs, kBugName[size_t(b)]), bad++;
     else print_failure(scenario(Bug(b)), t.failed_seed, t.failure, 16);
   }
   return bad != 0;
