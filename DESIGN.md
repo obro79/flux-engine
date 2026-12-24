@@ -142,5 +142,6 @@ The price: the recorder and the market data engine are not built this way, so th
 - With two copies, only one batch is on its way at a time. If they wait for the disk, full speed depends on how many orders are waiting ([speed](TESTS-AND-SPEED.md#speed)).
 - A trader's program that hangs before its first login looks new when it wakes up, and wins over its replacement.
 - The live tests use a fake exchange that speaks only Kraken's format. The other three formats rest on unit tests and one recording.
+- `venue.py flood` failed in 1 of 9 runs on one Linux machine: the exchange grew by 319 MB, and the test allows 200. The cause was not found.
 - Core pinning for Linux is written, and nothing tests it. No speed was measured on Linux.
 - Power cuts were imitated. A drive that lies about what it saved was not tested.
