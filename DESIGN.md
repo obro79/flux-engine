@@ -4,7 +4,7 @@ Each entry says what the problem was, what was chosen, what was rejected and why
 What is marked (tried) was built first and dropped. Everything else was rejected by argument, without building or timing it.
 File names are in `src/`. How to run the tests is in [README.md](README.md).
 
-Contents: [the log](#the-log) · [coming back](#coming-back-after-a-crash) · [books and answers](#books-and-answers) · [threads](#threads-and-delay) · [the exchange](#the-exchange) · [the pair](#the-pair) · [testing](#testing)
+Contents: [the log](#the-log) · [coming back](#coming-back-after-a-crash) · [books and answers](#books-and-answers) · [threads](#threads-and-delay) · [the exchange](#the-exchange) · [the pair](#the-pair) · [the exchange on two machines](#the-exchange-on-two-machines) · [testing](#testing)
 
 ## The log
 
@@ -35,8 +35,8 @@ Contents: [the log](#the-log) · [coming back](#coming-back-after-a-crash) · [b
 ### 5. The disk is asked once a second, not for each record
 **Problem.** Forcing data to the disk takes about 5 ms on this laptop.
 **Choice.** Another thread does it once a second (`--sync-ms`), and at once for a finished file. The page in use is left for the next time, because a page that is being saved cannot be written to.
-**Rejected.** A sync for each record: at 5 ms each that is 200 records a second. A sync for each group before anybody hears of it: safe on one machine, and every answer waits those 5 ms. The pair pays that, the exchange does not. None at all: then nobody can say how much a power cut takes.
-**Cost.** A power cut loses about the last second. A killed program loses nothing. Losing nothing takes waiting for the disk before each answer. Losing nothing with the machine itself gone takes a second one (the pair).
+**Rejected.** A sync for each record: at 5 ms each that is 200 records a second. A sync for each group before anybody hears of it: safe on one machine, and every answer waits those 5 ms. The exchange on two machines pays that if you choose `--store disk`. None at all: then nobody can say how much a power cut takes.
+**Cost.** A power cut loses about the last second. A killed program loses nothing. Losing nothing takes waiting for the disk before each answer. Losing nothing with the machine itself gone takes a second one (25, 28).
 
 ## Coming back after a crash
 
@@ -76,7 +76,7 @@ Contents: [the log](#the-log) · [coming back](#coming-back-after-a-crash) · [b
 **Problem.** After a lost change, later changes cannot repair a book.
 **Choice.** Any surprise (a wrong checksum, a hole in the numbers, a digit too many, crossed prices) makes the book unusable until the next full list. The engine asks the recorder for one.
 **Rejected.** A tolerant reader that skips what it does not know.
-**Cost.** A harmless change in an exchange's format makes its books disappear. That is loud, and it is meant to be.
+**Cost.** A harmless change in an exchange's format makes its books disappear. That is loud, and it is meant to be. And the surprise need not be ours: in 844,707 real messages two were refused because the exchange itself sent a best bid above its best ask. Both were whole books, so nothing was lost on the way, and the next message brought a good one.
 Kraken's checksum covers ten levels, so only ten are used for prices there.
 
 ### 12. Whole numbers, no floating point
@@ -129,13 +129,13 @@ Kraken's checksum covers ten levels, so only ten are used for prices there.
 **Problem.** The exchange can die between matching and answering.
 **Choice.** Log, match, then answer. Each trader's commands are numbered 1, 2, 3. Only the next number is taken. After any break the trader logs in, says which report it has last, and sends again under the same number.
 **Rejected.** Remembering answers for a while and comparing contents: "a while" is a guess. Answering first and logging later: quicker, and wrong after a crash.
-**Cost.** A trader has one line of commands. A restart reads the whole log.
+**Cost.** A trader has one line of commands. A restart reads the whole log. On two machines, "logged" means that both have it, so the answer waits for the second one (28).
 
 ### 20. Every start is a new session with a name
 **Problem.** After a power cut the log may lack its end. The same change numbers were given to other changes, and followers kept wrong prices and called them good.
-**Choice.** Each start writes a mark in the log and names the session before it. Followers and traders who know more than the log are told so. A follower that knew the session before, and is not past the start of the new one, keeps its book.
+**Choice.** Each start writes a mark in the log and names the session before it. A later name is always higher, so a late packet from an old session is ignored. For that the mark must be on the disk before the exchange speaks. Followers and traders who know more than the log are told so. A follower that knew the session before, and is not past the start of the new one, keeps its book.
 **Rejected.** A session only when damage is found: the loss may not show. A list of old sessions to ignore (tried): a late packet could put the live one on it.
-**Cost.** The exchange admits a loss. It does not prevent it.
+**Cost.** One disk sync at each start. And on one machine the exchange admits a loss, it does not prevent it. On two, a takeover is a new session as well (29).
 
 ### 21. Prices on two multicast lines, with a repair service beside them (`feed.hpp`)
 **Problem.** One slow listener must not hold up the others, and packets get lost.
@@ -167,7 +167,7 @@ Kraken's checksum covers ten levels, so only ten are used for prices there.
 **Problem.** Losing the machine must not lose a record that somebody has seen. And silence looks the same whether the partner died or the cable was cut.
 **Choice.** A record is released once both copies have it on disk, or one copy alone after it has written that down (26). To lead takes two votes of three. The third is a witness that keeps no records. The shape is old: two copies and a witness, with Raft's elections.
 **Rejected.** Two machines alone: both may act, and then there are two logs. Three full copies (plain Raft): the better known way, and it needs a third machine with all the data. A lease: it needs clocks that can be trusted, and a program can freeze between the check and the act.
-**Cost.** One rule that Raft does not need (26). It stops when two of three are gone.
+**Cost.** One rule that Raft does not need (26). When two of three are gone it stops, unless the last one had written "only me" and the witness had stored it.
 
 ### 26. A note says who may lead
 **Problem.** The witness has no log, so it cannot tell whether a candidate has everything.
@@ -179,27 +179,49 @@ Kraken's checksum covers ten levels, so only ten are used for prices there.
 **Problem.** A killed witness read back a note that was never synced, and confirmed it. Then the power went.
 **Choice.** Nothing is said that rests on bytes that are not synced. A restarted node syncs what it found before it says anything. A replaced disk gets a random name and counts for nothing until a leader has filled it and the witness has confirmed the leader's note anew.
 **Rejected.** Letting an empty disk join like a slow follower (tried): it had forgotten its votes, and once it was elected and all released records were lost.
-**Cost.** Each batch waits for two disks. `--flush os` leaves that out and then does not survive a power cut.
+**Cost.** Each batch waits for two disks. The exchange can leave that out with `--store memory`. Then a machine that was restarted cannot know what it forgot, so it counts as a replaced disk. No new rule was needed. If both lose power, the exchange stays down.
+
+## The exchange on two machines
+
+### 28. Copy the orders, not the results, and apply only what is final (`safe.hpp`)
+**Problem.** A trader was told "you traded", and then the machine that said it is destroyed.
+**Choice.** The leader puts each order at the end of the pair's log. When the pair releases it, both machines match it, to books that were equal before. Only then is anybody told. The same log gives the same results, so the other machine needs no step to rebuild the book when it takes over. `SafeVenue` is one Node made of `Pair` and `VenueNode`, and the simulator runs it as it is.
+**Rejected.** Copying results: there is more to copy, and then two things have to agree. Answering first and copying later: quicker, and untrue if the machine dies in between.
+**Cost.** An answer waits for the other machine. Measured with both on one laptop: 111 µs and not 50 if both only have it in memory, 16 ms if both have it on the disk. Both must run the same version of the matching code, and nothing checks that.
+
+### 29. A takeover is a new session, although the design first said no
+**Problem.** The first design said: released orders are the same on both machines, so change numbers carry on, and nobody has to know that the machine changed. The numbers do carry on. Two other things do not. The new machine has another clock, and followers judge the age of a price by the clock of whoever sent it. And a winner has every released order in its log, but does not know yet which of the last ones were released. A trader could hold a report about one of them, and be told that it does not exist.
+**Choice.** The winner writes a session mark into the pair's log and says nothing before that mark is released. Then everything before it is released too. Raft's leaders do the same with an entry of their own term. Followers see the new name, compare clocks again, and keep their book.
+**Rejected.** Followers that go on with the old machine's clock. Planted as a bug, it made old prices pass for good, but only after thousands of random runs (32). Speaking as soon as the vote is won: planted too, and found within hundreds.
+**Cost.** The mark has to be stored as safely as an order before the first answer can leave. A follower that missed two takeovers in a row starts again from a snapshot.
+
+### 30. An old leader may talk, but its prices say when it surely led
+**Problem.** A leader that is cut off does not know it. All it can say is true, because it was released. But it may be old, and a price called good must not be old.
+**Choice.** Each message of a leader carries its time. When another node confirms it in the same term, no later leader existed at that moment. Prices carry that time and not the time now, so after 100 ms without a confirmation followers stop calling them good. Raft calls this a read index.
+**Rejected.** A lease, "I lead for the next 100 ms": the program can freeze between looking at the clock and speaking. This is a statement about the past, so a freeze cannot make it false. Forbidding it to talk: it cannot know when.
+**Cost.** A confirmation from a replaced disk must not count, because that machine may have led and forgotten it. The first version missed that, and a reviewer showed old prices called good. And the clock has to go on while a computer sleeps. On Linux the usual one does not, so another is used there. A virtual machine that is paused could still break it.
 
 ## Testing
 
-### 28. Decisions are Nodes, and Nodes run in a pretend world (`node.hpp`, `sim*.hpp`)
+### 31. Decisions are Nodes, and Nodes run in a pretend world (`node.hpp`, `sim*.hpp`)
 **Problem.** The worst bugs need several accidents in the right order, and real programs cannot repeat them.
 **Choice.** Code that decides gets a `World` with `now`, `send`, `wake_at`, `append` and `flush`. The simulator gives it a pretend one where time, loss, kills and power cuts follow a seed. A failing run is cut down to the shortest list of faults.
 **Rejected.** Only killing real programs: that is done as well, but it is slow and never the same twice. A model checker such as TLA+: it checks the design and not this code. It would be a good next step for the pair.
 **Cost.** The recorder and the market data engine are not Nodes. They are tested only with real programs. What the pretend world leaves out it cannot find: full disks, changed messages, slow lines, threads.
 
-### 29. A guarantee needs a test that fails when it is broken
+### 32. A guarantee needs a test that fails when it is broken
 **Problem.** Tests that pass prove little. In the first version 19 of 40 planted bugs went unnoticed.
-**Choice.** Plant bugs one at a time and look at what catches them. `tests/pair_bugs.py` and `tests/sim_planted.py` keep the lists. The clean code has to pass first, or every plant would seem to be caught. `sim_planted.py` checks that by itself. Before `pair_bugs.py`, run `make sim` and `tests/pair.py`.
+**Choice.** Plant bugs one at a time and look at what catches them: 107 in the simulator, 64 in the pair and 41 in the exchange on two machines. All were noticed but one, a follower that keeps the old machine's clock after a takeover (29). That takes 13,217 random runs, and the script allows 5,000. `tests/pair_bugs.py`, `tests/safe_bugs.py` and `tests/sim_planted.py` keep the lists. The clean code has to pass first, or every plant would seem to be caught. `sim_planted.py` checks that by itself. Before the other two, run `make sim`, `tests/pair.py` and `tests/safe.py`.
 **Rejected.** Counting covered lines: a line can run without anybody checking what it did.
-**Cost.** Machine time: ten minutes for the simulator's 107 bugs, and well over an hour for the pair's 63 on a busy laptop. And somebody has to think of the bugs.
+**Cost.** Machine time: about ten minutes for the simulator's 107 bugs, about as long or longer for the 41 of the exchange on two machines, and well over an hour for the pair's 64 on a busy laptop. And somebody has to think of the bugs.
 
 ## Known weak places
 
-- The pair holds its whole log in memory and never trims its journal. One batch is on its way at a time.
-- The exchange has no checkpoint, no passwords and one instrument, and it does not use the pair yet.
+- On two machines the exchange holds its whole log in memory and never trims its journal. Copying 18 million records to a replaced machine took more than 20 seconds in one test. In another, on a very busy laptop, a machine that only came back with 4.5 million was not level after 20 seconds. One batch is on its way at a time, so on disk the full speed depends on how many orders wait: 57,000 a second with 1,024 of them, 122,000 with 16,384. What limits the second number was not found out.
+- The exchange has no checkpoint, no passwords and one instrument. It keeps every report to every trader in memory, 80 bytes each, so a restart gets slower and the program larger all day.
+- The cost of a whole order leaves out exchange fees. With fees another exchange can be the cheapest. The browser part of Flux has them.
+- If one of the two machines is down and the other is then destroyed, what it told meanwhile is gone.
 - A change deep in a large Coinbase book moves up to 128 KB in memory.
 - The live tests use a fake exchange that speaks only Kraken's format. The other three formats rest on unit tests and one recording.
-- Everything was measured on one macOS laptop. Core pinning for Linux is written and has never been tried.
-- Power cuts were imitated, on a copied disk image and in the simulator.
+- Every number here comes from one macOS laptop, with both machines on it. On Linux the tests run in CI, and no speed was measured there. Core pinning for Linux is written and nothing tests it.
+- Power cuts were imitated, on a copied disk image, in the simulator, and by taking away what was never synced.
