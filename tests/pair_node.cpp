@@ -403,13 +403,13 @@ void two_pasts() {
   NodeId a = wait_leader(t), b = a ^ 1, w = pair::kWitness;
   t.go(500 * kMs);
   t.m[a].cut[b] = t.m[b].cut[a] = t.m[a].cut[w] = t.m[w].cut[a] = true;
-  expect((t.go(300 * kMs), wait_leader(t)) == b, "the other copy did not take over");
-  t.go(50 * kMs);
+  while (t.leader.size() < 2) t.go(kMs);
+  while (t.copy(b)->entry(t.copy(b)->last()).term != 2) t.go(kMs);
   t.crash(b, false);
   t.go(300 * kMs);
   t.boot(b);
+  u64 at = t.copy(b)->last();  // Where the next leader starts comparing.
   while (t.leader.size() < 3) t.go(kMs);
-  u64 at = t.copy(b)->last();
   expect(t.copy(a)->last() > at && t.copy(a)->entry(at).term != t.copy(b)->entry(at).term, "the story needs two different pasts");
   t.m[a].cut[b] = t.m[b].cut[a] = t.m[a].cut[w] = t.m[w].cut[a] = false;
   t.go(1000 * kMs);

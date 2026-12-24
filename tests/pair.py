@@ -198,6 +198,8 @@ class Rig:
             assert p.poll() is None, f"node {i} died by itself: {self.log()}"
             p.terminate()
             assert p.wait(10) == 0
+        slow = [int(ms) for i in range(3) for ms in re.findall(r"disk took (\d+)", (self.dir / f"stderr{i}").read_text())]
+        result["disk_stalls_over_100ms"] = {"count": len(slow), "worst": max(slow, default=0)}
         gaps = result.pop("gaps")
         result["takeover_ms"] = summary([g["ms"] for g in gaps if g["from_term"] != g["to_term"]])
         result["pause_same_leader_ms"] = summary([g["ms"] for g in gaps if g["from_term"] == g["to_term"]])

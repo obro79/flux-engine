@@ -127,7 +127,12 @@ class Outside : public World {
   i64 now() override { return now_ns(); }
   void wake_at(i64 t) override { due_ = t; }
   void append(std::string_view r) override { journal_.add(r); }
-  void flush() override { journal_.flush(); }
+  void flush() override {
+    i64 from = now();
+    journal_.flush();
+    // Nothing can be promised meanwhile, so a slow disk looks like a slow pair. Say which it is.
+    if (i64 took = now() - from; took > 100'000'000) fprintf(stderr, "pair %u: the disk took %lld ms\n", me_, (long long)(took / 1'000'000));
+  }
   // Each node sends on connections it dialed and listens on ones it accepted.
   // Clients only dial, so their answers go back the way they came.
   void send(NodeId to, std::string_view m) override {
@@ -269,7 +274,7 @@ int main(int argc, char** argv) try {
   config.quiet = args.num("quiet-ms") * 1'000'000;
   config.max_bytes = size_t(args.num("max-mb")) << 20;
   config.rejoin = args.str("rejoin") == "yes";
-  if (config.rejoin && me == pair::kWitness) fail("a witness that lost its votes cannot simply rejoin. Read docs in pair.hpp");
+  if (config.rejoin && me == pair::kWitness) fail("a witness that forgot its votes may not vote again. Stop all three, check that both copies agree, and start a new pair");
   std::filesystem::create_directories(args.str("dir"));
   Journal journal(args.str("dir") + "/journal", args.str("new") == "yes" || config.rejoin, args.str("flush") == "disk");
   std::unique_ptr<LogWriter> log;

@@ -20,6 +20,11 @@
 // replaced. No rule uses a clock. Timers only decide when to try something, so a
 // slow clock or a frozen machine can cost time but never a record.
 //
+// If both copies are down, nothing released is lost, but the service stops until
+// the witness and a copy the note allows are back. If the disks are gone too, what
+// they alone held is gone: while the note said "only X", the newest records were
+// on X's disk only. The other copy will refuse to lead rather than pretend.
+//
 // This file only decides. It has no sockets, files, threads or clocks.
 #pragma once
 #include <deque>
