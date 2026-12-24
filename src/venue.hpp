@@ -128,14 +128,9 @@ class VenueNode : public Node {
   // Sends whatever has built up. When busy, many commands share one packet.
   void wake(World& w) override {
     i64 now = w.now();
-    for (size_t at = 0; at < md_.size(); at += kMdPerPacket) {
-      u32 n = u32(std::min<size_t>(kMdPerPacket, md_.size() - at));
-      write_packet(packet_, Pack::Data, session_, now, md_first_ + at, &md_[at], n);
-      w.send(kLineA, packet_), w.send(kLineB, packet_);
-    }
-    md_first_ += md_.size();
-    md_.clear();
-    // A trader far behind gets a slice each time, so the others are not held up.
+    // The traders involved first: an answer is one send, and behind the public
+    // lines it would wait for two. A trader far behind gets a slice each time, so
+    // the others are not held up.
     size_t left = 0;
     for (u16 who : waiting_) {
       Trader& t = trader_[who];
@@ -143,6 +138,13 @@ class VenueNode : public Node {
       if ((t.waiting = t.sent < t.reports.size())) waiting_[left++] = who;
     }
     waiting_.resize(left);
+    for (size_t at = 0; at < md_.size(); at += kMdPerPacket) {
+      u32 n = u32(std::min<size_t>(kMdPerPacket, md_.size() - at));
+      write_packet(packet_, Pack::Data, session_, now, md_first_ + at, &md_[at], n);
+      w.send(kLineA, packet_), w.send(kLineB, packet_);
+    }
+    md_first_ += md_.size();
+    md_.clear();
     if (now >= beat_) {
       write_packet(packet_, Pack::Heartbeat, session_, now, md_first_, nullptr, 0);
       w.send(kLineA, packet_), w.send(kLineB, packet_);
