@@ -254,6 +254,31 @@ def loss(build):
         v.close()
 
 
+def slow(build):
+    """The engine stands still for 0.4 s, again and again. The slowest answers have to be in the 99% of the page.
+    look.cpp also reports the answers that it does not measure, with both times. They say how slow it really was."""
+    v = Visitor(build)
+    try:
+        run, everything, seen = v.run, [], now_ns()
+        run.delays = []
+        for _ in range(10):
+            for sign in (STOP, CONT):
+                run.signal("engine", sign)
+                time.sleep(0.4)
+            new = [a for a in run.answers if a[1] > seen]
+            seen = max(a[1] for a in new)
+            everything += [(a[1] - a[0]) / 1000 for a in new]
+        everything, measured = sorted(everything), sorted(run.delays)
+        ms = [round(all_[len(all_) * 99 // 100] / 1000) for all_ in (everything, measured)]
+        late = [round(100 * sum(d > 100_000 for d in all_) / len(all_)) for all_ in (everything, measured)]
+        assert ms[1] > ms[0] * 0.7 and late[1] > late[0] / 2 > 5, f"all against measured: 99% {ms} ms, slow {late}%"
+        shown = v.until("the figures", lambda s: s["market"])["market"]["delay_us"]["most"]
+        assert shown > ms[0] * 700, f"the page says {shown} us, it was {ms[0]} ms"
+        return {"99%_ms": ms, "over_100ms_%": late}
+    finally:
+        v.close()
+
+
 def unproven(build):
     """While no check covers the kill, the page does not say that nothing is missing, however long that takes."""
     v = Visitor(build)
@@ -337,7 +362,7 @@ def processes():
     return out.stdout.splitlines()
 
 
-TESTS = {test.__name__: test for test in (buttons, outside, loss, unproven, recording, stops)}
+TESTS = {test.__name__: test for test in (buttons, outside, loss, slow, unproven, recording, stops)}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
