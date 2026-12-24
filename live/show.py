@@ -276,7 +276,7 @@ class Show:
             elif quiet(run.logs[name]) > OLD_MS:
                 state = "Coming back" if self.moments["recorder"]["step"] == "returning" else "Saving nothing"
             share = round(100 * used.count(i) / len(used)) if used and state == "Working" else None
-            speed = self.per_second(1 + i)
+            speed = self.per_second(1 + i) if state == "Working" else None
             found.append({"name": f"Recorder {name}", "state": state, "per_second": speed, "share": share})
         return found
 
@@ -324,7 +324,8 @@ class Show:
     def venue(self):
         """The book and the trades of our own exchange, or None if no machine is sending prices right now."""
         run, prices = self.run, self.run.prices
-        if (age := prices.age_ms()) > OLD_MS or not all(prices.book):
+        age = max(prices.age_ms(), prices.behind_ms())
+        if age > OLD_MS or not all(prices.book):
             return None
         bids, asks = (sorted(side.items(), reverse=not i)[:5] for i, side in enumerate(prices.book))
         told = time.monotonic() - run.told_at < OLD_MS / 1000  # The traders are there, and still say what they hear.

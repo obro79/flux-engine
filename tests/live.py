@@ -31,7 +31,8 @@ from zoneinfo import ZoneInfo
 
 ENGINE = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ENGINE / "live"), str(ENGINE / "tests")]
-import show  # noqa: E402
+import show  # noqa: E402  First, because it says where the next ones are.
+import safe_rig  # noqa: E402
 import venue  # noqa: E402
 from faults import catch_up  # noqa: E402
 from programs import HEAD, now_ns  # noqa: E402
@@ -151,6 +152,8 @@ class Visitor:
             assert "Engine" not in dead or s["market"] is None, "prices of a dead engine"
             assert (page["cost"] == "–") == (not s["market"] or s["market"]["cost"] is None), (page["cost"], s["market"])
             assert (page["book"][0][0] == "–") == (s["venue"] is None), (page["book"], s["venue"])
+            silent = all(p["state"] != "Working" for p in s["parts"]["recorder"][:2])
+            assert (page["messages"] == "–") == silent, (page["messages"], s["parts"])
             assert not s["market"] or s["market"]["wrong"] <= wrong, s["market"]
 
     def close(self):
@@ -261,6 +264,18 @@ def outside(build):
     try:
         run = v.run
         shows = lambda name, state: v.until(f"{name}: {state}", lambda _: v.part(name) == state, 5)  # noqa: E731
+
+        # Some changes of the book are lost on both lines, and nobody repairs that. The exchange still says that it lives.
+        f, ask, take = run.prices.follower, run.prices.follower.asked_of, run.prices.follower.take
+        f.asked_of = lambda *_: None
+        f.take = lambda m, live: venue.PACKET.unpack_from(m)[8] == safe_rig.HEARTBEAT and take(m, live)
+        time.sleep(0.3)
+        f.take = take
+        v.until("the book with a hole to go", lambda s: s["venue"] is None, 3)
+        assert v.part(run.leader()) == "Leading", v.state["parts"]
+        f.asked_of = ask
+        v.until("the repaired book", lambda s: s["venue"], 5)
+
         run.signal("B", STOP)
         shows("B", "Saving nothing")
         run.signal("B", CONT)
@@ -484,7 +499,7 @@ def page(build):
     for side in ("recorder", "leader"):
         (_, _, state, _, number), said = none[side]["parts"][0], none[side]["moment"][1:]
         assert (state, number, said) == ("Not known", "–", ["–", "–"]), none
-    assert {none[k] for k in ("cost", "orders", "took-half", "messages")} <= {"–", "0"} and none["book"][0] == ["–"] * 2
+    assert {none[k] for k in ("cost", "orders", "took-half", "messages")} == {"–"} and none["book"][0] == ["–"] * 2
     assert again["cost"] == "$1,234.50" and gone["phase"] == "gone", (again, gone)
     return {}
 

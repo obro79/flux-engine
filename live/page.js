@@ -36,7 +36,7 @@ function showMarket(s) {
   });
   put($("delay-half"), span(m?.delay_us.half));
   put($("delay-most"), span(m?.delay_us.most));
-  put($("messages"), whole(Math.max(...s.parts.recorder.map((r) => r.per_second ?? 0))));
+  put($("messages"), whole(Math.max(...s.parts.recorder.map((r) => r.per_second ?? 0)) || null));
   put($("checked"), whole(m?.checked));
   put($("wrong"), whole(m?.wrong));
   $("wrong").parentNode.dataset.tone = m?.wrong ? "bad" : "";
