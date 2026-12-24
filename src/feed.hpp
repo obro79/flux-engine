@@ -113,7 +113,7 @@ class FeedNode : public Node {
       write_packet(ask_, far ? Pack::AskSnapshot : Pack::AskRange, session_, next_, nullptr, u32(n - next_));
       w.send(kRepair, ask_);
       counts.asked++;
-      asked_at_ = now + kAgain;
+      asked_at_ = now + (far ? 10 * kAgain : kAgain);  // A snapshot is large. Asking twice gets two.
     }
     w.wake_at(asked_at_);
   }
