@@ -144,7 +144,7 @@ Totals work(const Job& job, std::unique_ptr<State> state) {
 
 int main(int argc, char** argv) try {
   Args args(argc, argv,
-            {{"dir", ""}, {"threads", "4"}, {"rebuild-threads", "4"}, {"audit-every", "1000"}, {"checkpoint", "yes"},
+            {{"dir", ""}, {"threads", "2"}, {"rebuild-threads", "4"}, {"audit-every", "1000"}, {"checkpoint", "yes"},
              {"stats", ""}, {"stall-at", "0"}, {"stall-us", "0"}});
   stop_on_signals();
   const i64 started = now_ns();

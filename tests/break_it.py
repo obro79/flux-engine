@@ -27,9 +27,9 @@ BUILD = Path(__file__).parent.parent / "build"
 
 
 class Rig:
-    def __init__(self, count, rate, seed, build=BUILD, engine=(), checkpoints=True, slow=False):
+    def __init__(self, count, rate, seed, build=BUILD, engine=(), checkpoints=True, file_mb=8):
         self.dir = Path(tempfile.mkdtemp(prefix="flux-"))
-        self.build, self.engine, self.count = build, list(engine), count
+        self.build, self.engine, self.file_mb = build, list(engine), file_mb
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = str(s.getsockname()[1])
@@ -46,7 +46,8 @@ class Rig:
 
     def start(self, name):
         if name in "AB":
-            command = [self.build / "recorder", "--name", name, "--port", self.port, "--file-mb", "8"]
+            command = [self.build / "recorder", "--name", name, "--port", self.port]
+            command += ["--file-mb", str(self.file_mb)]
         elif name == "engine":
             command = [self.build / "engine", "--audit-every", "200", "--stats", self.dir / "stats"]
             command += self.engine
