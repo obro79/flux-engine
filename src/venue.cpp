@@ -37,7 +37,7 @@ struct Real : World {
   std::string die_at;
   u64 die_on = 0;
 
-  Real(int port, LogWriter& l, int a, int b) : door(port, command_size, 64 << 20), log(l), port_a(a), port_b(b) {}
+  Real(int port, LogWriter& l, int a, int b) : door(port, command_size, false), log(l), port_a(a), port_b(b) {}
   void die(const char* point) {
     if (die_on && logged >= die_on && die_at == point) kill(getpid(), SIGKILL);
   }
@@ -56,7 +56,7 @@ struct Real : World {
   }
   void send(NodeId to, std::string_view m) override {
     if (to != kLineA && to != kLineB) return door.send(to, m);
-    door.flush();  // Answers to traders are ahead of this in line.
+    if (to == kLineA) door.flush();  // Answers to traders are ahead of this in line.
     auto at = group(int(to - kLineA), to == kLineA ? port_a : port_b);
     // A full buffer loses the packet, exactly as a network would. Repair covers it.
     if (sendto(udp, m.data(), m.size(), 0, reinterpret_cast<sockaddr*>(&at), sizeof at) < 0) unsent++;
@@ -65,7 +65,7 @@ struct Real : World {
 
 struct RepairWorld : World {
   Door door;
-  explicit RepairWorld(int port) : door(port, ask_size, 64 << 20) {}
+  explicit RepairWorld(int port) : door(port, ask_size, true) {}
   i64 now() override { return fine_ns(); }
   void wake_at(i64) override {}
   void flush() override {}
@@ -115,7 +115,7 @@ void audit(const std::string& dir, const std::string& out) {
   while (second.next(r, p)) {
     Command c = command_in(r, p);
     fwrite(&c, sizeof c, 1, all);
-    if (c.act == Act::Begin) continue;
+    if (is_session_mark(c)) continue;
     events.clear(), md.clear();
     again.apply(c, events);
     add_market_data(events, c.t, md);
@@ -138,6 +138,7 @@ int main(int argc, char** argv) try {
   if (dir.empty()) throw std::runtime_error("--dir is needed");
   if (!args.str("audit").empty()) return audit(dir, args.str("audit")), 0;
 
+  need_files(2 * Door::kMost + 64);  // The 64 are for the log and its readers, the price lines and the doors.
   LogWriter log(dir, 'V', u64(args.num("file-mb")) << 20);  // Also cuts off a half-written last record.
   Real world(int(args.num("port")), log, int(args.num("feed-port-a")), int(args.num("feed-port-b")));
   RepairWorld helper(int(args.num("repair-port")));

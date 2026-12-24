@@ -70,7 +70,7 @@ struct Simple {
     return found;
   }
   void run(Order in, u32 limit, bool rests) {
-    u32 at = 0;  // The price being traded at, until it has been reported.
+    u32 at = 0, trades = 0;  // `at`: the price being traded at, until it has been reported.
     Why stop = rests ? Why::None : Why::NoMoreToTrade;
     while (in.open) {
       auto m = match(in.side, limit);
@@ -78,6 +78,10 @@ struct Simple {
       if (m == all.end()) break;
       if (m->trader == in.trader) {
         stop = Why::OwnOrder;
+        break;
+      }
+      if (trades++ == kMaxTrades) {
+        stop = Why::TooManyTrades;
         break;
       }
       u32 n = std::min(in.open, m->open);
@@ -258,7 +262,7 @@ void by_hand() {
   std::vector<Event> e;
   auto go = [&](Act act, u16 who, u64 id, u8 side, u32 price, u32 qty, u64 target = 0) {
     e.clear();
-    m.apply({0, id, target, price, qty, who, act, side, 0}, e);
+    m.apply({0, id, target, 0, price, qty, who, act, side, 0}, e);
   };
   go(Act::Limit, 1, 1, 1, 101, 5);   // First at 101.
   go(Act::Limit, 2, 1, 1, 101, 5);   // Second at 101.
@@ -281,53 +285,129 @@ void by_hand() {
   printf("ok   by hand\n");
 }
 
+// One order against more waiting orders than it may trade with. Both books must
+// stop at the same place, whatever kind of order it is.
+void huge_orders(u64 seed) {
+  Matcher real(4096);
+  Simple simple;
+  simple.room = 4096;
+  Random rnd{seed * 2654435769 + 1};
+  std::vector<Event> out;
+  std::array<u64, 3> id{};
+  u64 capped = 0;
+  auto go = [&](u16 who, Act act, u8 side, u32 price, u32 qty, u64 target = 0) {
+    out.clear();
+    Command c{0, ++id[who], target, 0, price, qty, who, act, side, 0};
+    real.apply(c, out), simple.apply(c), step++;
+    CHECK(out == simple.out);
+    u64 trades = u64(std::count_if(out.begin(), out.end(), [](auto& e) { return e.what == What::Traded && e.maker; }));
+    CHECK(trades <= kMaxTrades && out.size() <= 3 * kMaxTrades + 10);  // What bounds the time one command can take.
+    if (out.back().why != Why::TooManyTrades) return;
+    CHECK(trades == kMaxTrades && out.back().qty == qty - kMaxTrades);
+    capped++;
+  };
+  for (int round = 0; round < 40; round++) {
+    u8 side = u8(rnd.below(2));
+    auto price = [&](u64 away) { return u32(side ? 1000 + away : 1000 - away); };
+    while (real.resting() < 1500) go(1, Act::Limit, side, price(rnd.below(round % 2 ? 3 : 900)), 1);
+    u32 qty = u32(900 + rnd.below(400));
+    switch (round % 4) {
+      case 0: go(2, Act::Market, side ^ 1, 0, qty); break;
+      case 1: go(2, Act::Limit, side ^ 1, price(900), qty); break;
+      case 2: go(2, Act::Ioc, side ^ 1, price(900), qty); break;
+      case 3:  // A waiting order that is moved to where it trades.
+        go(2, Act::Limit, side ^ 1, price(0) + (side ? -1u : 1u), qty);
+        go(2, Act::Replace, side ^ 1, price(900), qty, id[2]);
+    }
+    while (real.best(0) || real.best(1)) go(2, Act::Market, side ^ 1, 0, kMaxTrades);
+  }
+  CHECK(capped > 10);
+  printf("ok   %llu orders were too big for one command\n", (unsigned long long)capped);
+}
+
 void speed() {
   for (auto [depth, width] : {std::pair{10'000u, 200u}, std::pair{500'000u, 20'000u}}) {
-    Matcher m;
-    // Fill the book first, away from the middle, so it has a realistic size.
+    std::vector<Command> commands;
     Random rnd{99};
-    std::vector<Event> out;
-    out.reserve(1 << 16);
-    std::array<u64, kTraders> id{};
+    // Fill the book first, away from the middle, so it has a realistic size.
     for (u32 i = 0; i < depth; i++) {
       u8 side = u8(i & 1);
       u32 away = u32(rnd.below(width));
-      m.apply({0, ++id[200], 0, side ? 100'101 + away : 99'999 - away, 1 + u32(rnd.below(100)), 200, Act::Limit, side, 0}, out);
-      out.clear();
+      commands.push_back({0, i + 1, 0, 0, side ? 100'101 + away : 99'999 - away, 1 + u32(rnd.below(100)), 200, Act::Limit, side, 0});
     }
     Flow flow{{7}, 100, 200, 100, false, {}, {}};
-    constexpr size_t kCount = 4'000'000;
-    std::vector<Command> commands(kCount);
-    for (auto& c : commands) {
-      c = flow.next();
-      c.price = 99'950 + c.price % 200;  // Stay near the middle.
+    for (int i = 0; i < 4'000'000; i++) {
+      commands.push_back(flow.next());
+      commands.back().price = 99'950 + commands.back().price % 200;  // Stay near the middle.
     }
-    u64 events = 0, before = 0;
-    auto run = [&](size_t from, size_t to) {
-      for (size_t i = from; i < to; i++) {
+    // Many of these cancel an order that is already gone. Refusing is quick, so
+    // it would flatter the result. A refused command changes nothing, so leaving
+    // them all out gives the same book and the same trades.
+    auto time = [&, start = depth](const char* name) {
+      Matcher m;
+      std::vector<Event> out;
+      out.reserve(1 << 16);
+      std::array<u64, 8> kind{};
+      std::vector<Command> accepted;
+      accepted.reserve(commands.size());
+      u64 trades = 0, rejected = 0, events = 0;
+      size_t from = start + (commands.size() - start) / 4, slowly = start + (commands.size() - start) * 3 / 4;
+      auto run = [&](size_t a, size_t b) {
+        for (size_t i = a; i < b; i++) {
+          out.clear();
+          m.apply(commands[i], out);
+          events += out.size();
+        }
+      };
+      run(0, from);  // Warm up.
+      u64 before = allocations;
+      events = 0;
+      i64 t = fine_ns();
+      run(from, slowly);
+      double count = double(slowly - from), seconds = double(fine_ns() - t) / 1e9;
+      u64 made = events, asked = allocations - before;
+      Histogram each;
+      for (size_t i = slowly; i < commands.size(); i++) {
+        i64 a = fine_ns();
         out.clear();
         m.apply(commands[i], out);
-        events += out.size();
+        each.add(fine_ns() - a);
       }
+      size_t resting = m.resting();
+      Matcher again;  // Once more, not timed, to say what was in the mix.
+      for (size_t i = 0; i < commands.size(); i++) {
+        out.clear();
+        again.apply(commands[i], out);
+        bool ok = out[0].what != What::Rejected;
+        if (ok) accepted.push_back(commands[i]);
+        if (i < from || i >= slowly) continue;
+        kind[size_t(commands[i].act)]++, rejected += !ok;
+        for (auto& e : out) trades += e.what == What::Traded && e.maker;
+      }
+      auto share = [&](u64 n) { return 100 * double(n) / count; };
+      printf("{\"commands\":\"%s\",\"resting\":%zu,\"per_second\":%.0f,\"ns_each\":%.1f,\"events_each\":%.2f,\"trades_each\":%.2f,\"allocations\":%llu,\"one_command_ns\":%s,", name,
+             resting, count / seconds, seconds * 1e9 / count, double(made) / count, double(trades) / count, (unsigned long long)asked, each.json().c_str());
+      printf("\"mix_percent\":{\"rejected\":%.1f,\"limit\":%.1f,\"market\":%.1f,\"ioc\":%.1f,\"post_only\":%.1f,\"cancel\":%.1f,\"replace\":%.1f}}\n", share(rejected), share(kind[0]),
+             share(kind[1]), share(kind[2]), share(kind[3]), share(kind[4]), share(kind[5]));
+      CHECK(asked == 0);
+      commands = std::move(accepted);
     };
-    run(0, kCount / 4);  // Warm up.
-    before = allocations;
-    events = 0;
-    i64 t = fine_ns();
-    run(kCount / 4, kCount * 3 / 4);
-    double seconds = double(fine_ns() - t) / 1e9;
-    u64 made = events, asked = allocations - before;
-    Histogram each;
-    for (size_t i = kCount * 3 / 4; i < kCount; i++) {
-      i64 a = fine_ns();
-      out.clear();
-      m.apply(commands[i], out);
-      each.add(fine_ns() - a);
-    }
-    printf("{\"resting\":%zu,\"commands_per_second\":%.0f,\"ns_each\":%.1f,\"events_per_command\":%.2f,\"allocations\":%llu,\"one_command_ns\":%s}\n",
-           m.resting(), kCount / 2 / seconds, seconds * 1e9 / (kCount / 2), double(made) / (kCount / 2), (unsigned long long)asked, each.json().c_str());
-    CHECK(asked == 0);
+    time("as sent");
+    time("accepted only");
   }
+  // The slowest single command there can be: as many trades as one may make, each at its own price.
+  Matcher m;
+  std::vector<Event> out;
+  Histogram each;
+  u64 id = 0;
+  for (int round = 0; round < 1000; round++) {
+    for (u32 i = 0; i < kMaxTrades; i++) out.clear(), m.apply({0, ++id, 0, 0, 1000 + i * 100, 1, 1, Act::Limit, 1, 0}, out);
+    out.clear();
+    i64 a = fine_ns();
+    m.apply({0, id, 0, 0, 0, kMaxTrades, 2, Act::Market, 0, 0}, out);
+    each.add(fine_ns() - a);
+  }
+  printf("{\"commands\":\"%u trades each\",\"one_command_ns\":%s}\n", kMaxTrades, each.json().c_str());
 }
 }  // namespace
 
@@ -335,6 +415,7 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::string(argv[1]) == "speed") return speed(), 0;
   u64 millions = argc > 1 ? strtoull(argv[1], nullptr, 10) : 4, seed = argc > 2 ? strtoull(argv[2], nullptr, 10) : 1;
   by_hand();
+  huge_orders(seed);
   compare(millions * 500'000, seed, 1024, 8, 24);          // Busy and tight, few traders: many own-order meetings.
   compare(millions * 300'000, seed + 1, 24, 40, 60);       // A book that is often full.
   compare(millions * 200'000, seed + 2, 1024, 200, 3000);  // Wide: prices far apart, across the bit levels.

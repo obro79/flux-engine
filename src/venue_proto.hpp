@@ -5,6 +5,7 @@
 //   A connection starts with Login. `id` is the last report number the trader
 //   has, and `target` that report's session. Commands are then
 //   numbered 1, 2, 3 for each trader, across connections and restarts.
+//   The newest connection to log in as a trader is the only one that may trade.
 // Prices (UDP, the same bytes on line A and line B): Packet, then `count` Md.
 // Repair (TCP): a bare Packet asks. The answer is a Packet with its Md.
 //
@@ -29,6 +30,7 @@ struct Report {
   i64 t;        // When the exchange took the command that caused this.
   u64 order;    // The trader's id for the order. Welcome and Refused: the last command id taken.
   u64 request;  // The command this answers, or 0. Welcome: the last report number there is.
+  i64 program;  // The program that sent that command, or 0.
   u64 qty;
   i64 session;  // The session this was first said in. With `number` it names one report and no other.
   i64 previous;  // The session of the report numbered one less, or 0. A chain that a stale report can not join.
@@ -39,7 +41,7 @@ struct Report {
   u8 side, maker;
   u16 magic;
 };
-static_assert(sizeof(Report) == 72);
+static_assert(sizeof(Report) == 80);
 
 enum class Pack : u8 { Data, Heartbeat, Snapshot, AskRange, AskSnapshot };
 struct Packet {
@@ -61,7 +63,7 @@ enum class MdKind : u8 { Level, Trade };
 struct Md {  // One numbered change.
   MdKind kind;
   u8 side;    // Trade: the side that arrived last.
-  u8 last;    // 1 on the final change of one command. Before it, the book is half way between two states.
+  u8 last;    // 1 on the final change of one command. Before it, the book is half way between two states and must not be used.
   u8 zero;
   u32 price;
   u64 qty;     // Level: all that is waiting there now, 0 for none. Not a difference, so it cannot drift.
@@ -91,7 +93,7 @@ inline u32 packet_crc(Packet h, std::string_view body) {
 struct Session {
   i64 name = 0, previous = 0;
   u64 since = 0;
-  void begin(i64 t, u64 next) { previous = std::exchange(name, t), since = next; }
+  void begin(i64 t, u64 next) { previous = name, name = t, since = next; }
 };
 inline void write_packet(std::string& out, Pack kind, const Session& s, i64 now, u64 first, const Md* md, u32 count, i64 asked = 0) {
   std::string_view body{reinterpret_cast<const char*>(md), md ? count * sizeof(Md) : 0};

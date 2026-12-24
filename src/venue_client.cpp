@@ -59,7 +59,7 @@ struct Link : World {
   }
   void run(Node& node) {
     if (now() >= alarm) node.wake(*this);
-    if (pipe && !pipe->read(framing, [&](std::string_view m) { node.receive(*this, kRepair, m); })) pipe.reset();
+    if (pipe && !pipe->read(framing, [] { return true; }, [&](std::string_view m) { node.receive(*this, kRepair, m); })) pipe.reset();
     if (pipe && !pipe->flush()) pipe.reset();
   }
 };
@@ -128,7 +128,7 @@ int main(int argc, char** argv) try {
     u64 id;
     i64 cause, sent;
   } asked{};
-  u64 sent = 0, answered = 0, traded = 0, thrown = 0;
+  u64 sent = 0, answered = 0, rejected = 0, traded = 0, thrown = 0;
   feed.rose = [&](u32 price, i64 cause) {
     if (!react || !trader.ready() || asked.id || fine_ns() - cause > 50'000'000) return;  // One at a time.
     Command c{};
@@ -141,6 +141,7 @@ int main(int argc, char** argv) try {
   trader.heard = [&](const Report& r) {
     if (r.what == What::Traded) traded++;
     if (r.request) answered++;
+    if (r.what == What::Rejected) rejected++;
     if (react && asked.id && r.request == asked.id) {
       i64 now = fine_ns();
       decide.add(asked.sent - asked.cause), order.add(now - asked.sent), loop.add(r.t - asked.cause), whole.add(now - asked.cause);
@@ -148,6 +149,7 @@ int main(int argc, char** argv) try {
     }
   };
   if (watch || react) feed.start(repair, "");
+  if (!watch) trader.start(orders, "");
 
   u64 resting = 0;  // move: the id of our waiting bid, if there is one.
   i64 due = fine_ns(), began = 0;
@@ -209,7 +211,10 @@ int main(int argc, char** argv) try {
   if (feed.record) fclose(feed.record);
   auto n = [](u64 x) { return (unsigned long long)x; };
   printf("{\"role\":\"%s\",\"sent\":%llu,\"answered\":%llu,\"traded\":%llu", role.c_str(), n(sent), n(answered), n(traded));
-  if (load) printf(",\"commands_per_second\":%.0f", double(count) * 1e9 / double(fine_ns() - began));
+  if (load) {
+    double seconds = double(fine_ns() - began) / 1e9;
+    printf(",\"rejected\":%llu,\"commands_per_second\":%.0f,\"accepted_per_second\":%.0f", n(rejected), double(count) / seconds, double(count - rejected) / seconds);
+  }
   if (react)
     printf(",\"price_change_to_order_sent_ns\":%s,\"order_to_report_ns\":%s,\"exchange_to_exchange_ns\":%s,\"exchange_to_report_ns\":%s", decide.json().c_str(), order.json().c_str(),
            loop.json().c_str(), whole.json().c_str());
