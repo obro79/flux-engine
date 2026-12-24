@@ -96,8 +96,9 @@ class Book:
 class Copy:
     """Everything known from one recorder's log."""
 
-    def __init__(self, directory, name):
+    def __init__(self, directory, name, asset=None):
         self.records = records(directory, name)
+        self.asset = asset  # Only this one's books are kept. None keeps them all.
         self.books = [Book() for _ in range(48)]
         self.seq = self.last = 0
 
@@ -109,7 +110,7 @@ class Copy:
         if kind in (OPEN, CLOSE):
             for i in range(48) if stream == 0xFFFF else [stream]:
                 self.books[i] = Book()
-        elif kind in (FRAME, SNAPSHOT):
+        elif kind in (FRAME, SNAPSHOT) and self.asset in (None, stream % 12):
             self.books[stream].apply(src, payload)
         return True
 
@@ -149,17 +150,21 @@ def quote(copies, asset):
 
 def check(directory):
     audit = (Path(directory) / "audit").read_bytes()
-    copies, wrong, checked = None, 0, 0
+    # The engine's workers run at their own pace, so only one asset's answers are
+    # in order. Follow each asset by itself.
+    follow, wrong, checked = {}, 0, 0
     for at in range(0, len(audit), QUOTE.size):
         a, b, *answer = QUOTE.unpack_from(audit, at)
+        asset = answer[8]
+        copies = follow.get(asset)
         if copies is None or copies[0].seq > a or copies[1].seq > b:
-            copies = [Copy(directory, "A"), Copy(directory, "B")]
+            copies = follow[asset] = [Copy(directory, "A", asset), Copy(directory, "B", asset)]
         for copy, position in zip(copies, (a, b), strict=True):
             while copy.seq < position and copy.step():
                 pass
         checked += 1
-        wrong += quote(copies, answer[8]) != tuple(answer)
-    copies = copies or [Copy(directory, "A"), Copy(directory, "B")]
+        wrong += quote(copies, asset) != tuple(answer)
+    copies = [Copy(directory, "A"), Copy(directory, "B")]
     for copy in copies:
         while copy.step():
             pass
