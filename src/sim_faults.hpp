@@ -24,24 +24,32 @@ inline constexpr std::array<const char*, kTroubles> kTroubleName{"lose messages"
                                                                  "kill program",  "lose machine",    "freeze machine", "slow machine", "drift clock"};
 inline constexpr NodeId kAnyone = ~NodeId(0);
 
+// The questions a fault's luck answers. Each gets a number of its own, so that one
+// answer says nothing about another: where a machine is lost must not decide what
+// it loses. mix(luck, X) with one X may be used for one thing only.
+enum Question : u64 { AtFlush, HowLong, WhichCall, WhatIsLeft, WhereCut, WhichSectors };
+// What a lost machine still has of the bytes it never flushed.
+enum Left : u8 { Nothing, Everything, CutShort, WithHoles };
+
 // From 0 to 127. First a size, 1, 2, 4 up to 64, then a place inside it. So a
 // place early in a short piece of work is as likely as one deep in a long one.
-inline u32 some_calls(u64 luck) {
-  u32 size = luck % 8 ? 1u << (luck % 8 - 1) : 0;
-  return size ? size + u32(mix(luck) % size) : 0;
+inline u32 some_calls(u64 how_long, u64 which) {
+  u32 size = (1u << how_long % 8) / 2;
+  return size ? size + u32(which % size) : 0;
 }
 struct Fault {
   Trouble what;
   NodeId a, b;    // The node, or the link from a to b. b may be kAnyone: the machine's own cable.
   i64 at, until;  // kNever: it stays that way.
   i64 amount;     // Chance per thousand, nanoseconds, or parts per million.
-  u64 luck;       // This fault's own randomness.
+  u64 luck;       // This fault's own randomness. Also picks the messages it hits.
   // The moment a kill, a lost machine or a freeze strikes: just before the World
   // call that many calls from `at`, or 0 for at once. With at_flush only calls to
   // flush() count, because just before one is where most storage bugs hide.
-  // A fault that does not say leaves it to its luck.
-  bool at_flush = luck / 16 % 4 == 0;
-  u32 calls_later = at_flush ? 0 : some_calls(luck);
+  // A fault that does not say leaves it, and what is left, to its luck.
+  bool at_flush = mix(luck, AtFlush) % 4 == 0;
+  u32 calls_later = at_flush ? 0 : some_calls(mix(luck, HowLong), mix(luck, WhichCall));
+  Left left = Left(mix(luck, WhatIsLeft) % 4);
   bool touches(NodeId from, NodeId to, i64 t) const {
     auto link = [&](NodeId x, NodeId y) { return a == x && (b == y || b == kAnyone); };
     return t >= at && t < until && (link(from, to) || (what == Split && link(to, from)));
@@ -58,17 +66,14 @@ struct Counts {
 
 // What a lost machine leaves behind. Flushed bytes stay. Of the rest: nothing, all,
 // a part cut at any byte, or some of its 512-byte sectors and zeros for the others.
-inline void lose_unflushed(std::string& disk, size_t flushed, u64 luck) {
+inline void lose_unflushed(std::string& disk, size_t flushed, const Fault& f) {
   size_t loose = disk.size() - flushed;
-  if (!loose) return;
-  switch (mix(luck) % 4) {
-    case 0: disk.resize(flushed); break;
-    case 1: break;
-    case 2: disk.resize(flushed + mix(luck, 2) % loose); break;
-    case 3:
-      for (size_t i = flushed; i < disk.size(); i++)
-        if (mix(luck, 3, i / 512) & 1) disk[i] = 0;
-  }
+  if (!loose || f.left == Everything) return;
+  if (f.left == Nothing) disk.resize(flushed);
+  if (f.left == CutShort) disk.resize(flushed + mix(f.luck, WhereCut) % loose);
+  if (f.left == WithHoles)
+    for (size_t i = flushed; i < disk.size(); i++)
+      if (mix(f.luck, WhichSectors, i / 512) & 1) disk[i] = 0;
 }
 
 // What may go wrong, and how badly. A protocol's assumptions are stated here.
@@ -78,7 +83,7 @@ struct Plan {
   int most = 10;           // Faults per run.
   u32 kinds = (1u << kTroubles) - 1;
   u32 mortal = ~0u;        // Bit per node: may it be killed, frozen, slowed or drift?
-  i64 longest = 3 * kSec;  // One fault.
+  i64 longest = 3 * kSec;  // One fault, plus a tenth of a millisecond.
   i64 max_drift = 1000;    // Parts per million, either way.
   int stays_dead = 0;      // Chance per thousand that a killed node never returns.
 };
@@ -91,18 +96,18 @@ inline std::vector<Fault> make_faults(u64 seed, const Plan& plan, NodeId nodes) 
   if (!kinds) kinds = plan.kinds;
   std::vector<Fault> out;
   bool lost_one = false;
-  for (u64 left = below(u64(plan.most) + 1); left; left--) {
-    Fault f{};  // Everything but its moment, which is worked out from its luck at the end.
-    do f.what = Trouble(below(kTroubles));
-    while (!(kinds >> f.what & 1));
-    if (f.what >= Kill && !(plan.mortal & ((1ull << nodes) - 1))) continue;
-    do f.a = NodeId(below(nodes));
-    while (f.what >= Kill && !(plan.mortal >> f.a & 1));
-    f.b = NodeId((f.a + 1 + below(std::max<u64>(nodes, 2) - 1)) % nodes);
-    bool cable = f.what < Kill && below(3) == 0;
-    // Lengths from a tenth of a millisecond up, short ones as likely as long ones.
-    i64 most = plan.longest >> below(15);
-    f.at = i64(below(u64(plan.active)));
+  for (u64 more = below(u64(plan.most) + 1); more; more--) {
+    Trouble what;
+    do what = Trouble(below(kTroubles));
+    while (!(kinds >> what & 1));
+    bool to_node = what >= Kill;  // Not to a link.
+    if (to_node && !(plan.mortal & ((1ull << nodes) - 1))) continue;
+    NodeId a;
+    do a = NodeId(below(nodes));
+    while (to_node && !(plan.mortal >> a & 1));
+    NodeId b = NodeId((a + 1 + below(std::max<u64>(nodes, 2) - 1)) % nodes);
+    bool cable = !to_node && below(3) == 0;
+    i64 at = i64(below(u64(plan.active)));
     // The worst failures come together. One in four hits the machine that was
     // just hit, as it gets back on its feet. One in eight comes at the same
     // moment as the last one, wherever it falls: a shared power supply.
@@ -110,23 +115,20 @@ inline std::vector<Fault> make_faults(u64 seed, const Plan& plan, NodeId nodes) 
       const Fault& last = out.back();
       u64 roll = below(8);
       bool same_machine = roll < 2, same_moment = roll == 2;
-      if (same_machine || same_moment) f.at = std::min(plan.active - 1, (same_machine ? last.until : last.at) + i64(below(u64(kMs) << below(7))));
-      if (same_machine && (f.what < Kill || plan.mortal >> last.a & 1)) f.a = last.a;
+      if (same_machine || same_moment) at = std::min(plan.active - 1, (same_machine ? last.until : last.at) + i64(below(u64(kMs) << below(7))));
+      if (same_machine && (!to_node || plan.mortal >> last.a & 1)) a = last.a;
     }
-    if (f.a == f.b) f.b = (f.a + 1) % nodes;
-    if (cable) f.b = kAnyone;
-    f.until = std::min(plan.active, f.at + 100 * kUs + i64(below(u64(most))));
-    f.luck = mix(seed, 0x10C4, n++);
-    switch (f.what) {
-      case Lose:
-      case Repeat: f.amount = 20 + i64(below(980)); break;
-      case Delay: f.amount = kMs + i64(below(500)) * kMs; break;
-      case Slow: f.amount = 100 * kUs + i64(below(20'000)) * kUs; break;
-      case Drift: f.amount = i64(below(2 * u64(plan.max_drift) + 1)) - plan.max_drift; break;
-      default: break;
-    }
-    if ((f.what == Kill || f.what == Power) && !lost_one && i64(below(1000)) < plan.stays_dead) f.until = kNever, lost_one = true;
-    out.push_back({f.what, f.a, f.b, f.at, f.until, f.amount, f.luck});
+    if (a == b) b = (a + 1) % nodes;
+    if (cable) b = kAnyone;
+    // Lengths from a tenth of a millisecond up, short ones as likely as long ones.
+    i64 most = plan.longest >> below(15), amount = 0;
+    i64 until = std::min(plan.active, at + 100 * kUs + i64(below(u64(most) + 1)));
+    if (what == Lose || what == Repeat) amount = 20 + i64(below(980));
+    if (what == Delay) amount = kMs + i64(below(500)) * kMs;
+    if (what == Slow) amount = 100 * kUs + i64(below(20'000)) * kUs;
+    if (what == Drift) amount = i64(below(2 * u64(plan.max_drift) + 1)) - plan.max_drift;
+    if ((what == Kill || what == Power) && !lost_one && i64(below(1000)) < plan.stays_dead) until = kNever, lost_one = true;
+    out.push_back({what, a, b, at, until, amount, mix(seed, 0x10C4, n++)});
   }
   std::sort(out.begin(), out.end(), [](auto& x, auto& y) { return x.at < y.at; });
   return out;
