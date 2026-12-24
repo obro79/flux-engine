@@ -374,11 +374,12 @@ class LogWriter {
     for (auto i = files.rbegin(); i != files.rend() && *i > index_; i++)
       *i > last ? void(std::filesystem::remove(path(*i))) : std::filesystem::rename(path(*i), damaged_name(path(*i)));
   }
-  // Nothing is thrown away: the damaged file is kept under another name. What was
-  // good goes on in a new file, which is how a reader of the old one can tell.
+  // The damaged file is kept. What was good goes on in a new one, so its readers can tell.
   void cut() {
     damage_ = damaged_name(path(index_));
     if (!std::filesystem::exists(damage_)) std::filesystem::create_hard_link(path(index_), damage_);
+    // Said before it is done: killed after that, nobody would ever know.
+    fprintf(stderr, "log %c: damaged after record %llu, so it is cut there. The whole file is kept at %s\n", name_, (unsigned long long)next_ - 1, damage_.c_str());
     map_ = make_file(path(index_), map_.size(), {map_.data(), at_});
   }
   std::string dir_, damage_, said_;

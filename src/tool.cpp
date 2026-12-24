@@ -103,13 +103,16 @@ int run_prune(const Args& args) {
   bool refused = false;
   for (size_t s = 0; s < 2; s++) {
     const char name = char('A' + s);
-    // The log must be whole from the start of this file up to the checkpoint. After a
-    // power cut it may not be yet, and then the recorder is going to cut it there.
-    const Map m = map_log(log_path(dir, name, at[s].file));
+    // The log must be whole up to the checkpoint, from the start of the file before.
+    // After a power cut it may not be yet, and then the recorder is going to cut it there.
     size_t end = 0;
     u64 next = 0;
+    const Map before = map_log(log_path(dir, name, at[s].file - 1)), m = map_log(log_path(dir, name, at[s].file));
+    bool whole = !before || walk(before, end, next) == Stop::NextFile;
+    end = 0;
     if (m) walk(m, end, next);
-    if (!checkpoint::fits(dir, s, at[s]) || end <= at[s].offset) {
+    whole &= end > at[s].offset;
+    if (!whole || !checkpoint::fits(dir, s, at[s])) {
       refused = true;
       fprintf(stderr, "flux-tool: nothing of log %c was deleted. The checkpoint %s\n", name,
               at[s].seq ? "does not fit it, or it is damaged just before it. Restart its recorder first" : "was made without it, because it is damaged. See flux-tool mend");
