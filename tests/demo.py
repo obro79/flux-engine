@@ -678,11 +678,11 @@ def stop_while(build, press, wait, signals):
         for s in signals:
             p.send_signal(s)
             time.sleep(0.005)
-        try:
+        with contextlib.suppress(subprocess.TimeoutExpired):
             p.wait(30)
-        except subprocess.TimeoutExpired:
-            p.kill()  # The helper then stops the rest.
-            raise
+        stuck = p.poll() is None
+        p.kill()  # The helper then stops the rest.
+        p.wait()
         # A normal stop is clean by the time it is over. Only after kill -9 is there a helper to wait for.
         end = time.monotonic() + (3 if signal.SIGKILL in signals else 0)
         while True:
@@ -693,6 +693,7 @@ def stop_while(build, press, wait, signals):
         for n in left[0]:
             os.kill(n, signal.SIGKILL)
         shutil.rmtree(temp, ignore_errors=True)
+    assert not stuck, f"still there 30 s after {signals}"
     return len(left[0]), len(left[1])
 
 
