@@ -28,50 +28,67 @@ const SPOKEN = { A: "recorder A", B: "recorder B", engine: "the engine" };
 
 // The top line: what is broken at this moment.
 
+const ALONE = {
+  dead: (x) => ["bad", `Recorder ${x} is dead.`],
+  silent: (x) => ["bad", `Recorder ${x} is running but not saving any messages.`],
+  cut: (x) => ["bad", `Feed ${x} is cut.`],
+  damage: (x) => ["bad", `Feed ${x} sent a damaged message, so recorder ${x} is reconnecting.`],
+  drop: (x) => ["mend", `Feed ${x} dropped some messages.`],
+  returning: (x) => ["mend", `Recorder ${x} is coming back.`],
+};
+const TOGETHER = {
+  dead: ["bad", "Both recorders are dead. Messages sent now are lost for good."],
+  silent: ["bad", "No messages are reaching either recorder."],
+  cut: ["bad", "Both feeds are cut. Messages sent now are lost for good."],
+  damage: ["bad", "Both feeds sent a damaged message, so both recorders are reconnecting."],
+  drop: ["bad", "Both feeds dropped some messages. Checking what was lost."],
+  returning: ["mend", "Both recorders are coming back."],
+};
+
 function problems(s) {
-  const out = [];
   const { A, B, engine } = s.parts;
-  const covered = (other) => (other === "ok" ? " is still saving every message." : " has trouble too.");
-  for (const [me, state, twin, other] of [["A", A, "B", B], ["B", B, "A", A]]) {
-    if (state === "ok" || (me === "B" && A === B)) continue;
-    const both = A === B;
-    const who = both ? "Both recorders" : `Recorder ${me}`;
-    const rest = both ? " Messages sent now are lost for good." : ` Recorder ${twin}${covered(other)}`;
-    if (state === "dead") out.push(["bad", `${who} ${both ? "are" : "is"} dead.${rest}`]);
-    else if (state === "returning") out.push(["mend", `${who} ${both ? "are" : "is"} coming back.${both ? "" : rest}`]);
-    else if (state === "cut") out.push(["bad", `Feed ${me} is cut.${rest}`]);
-    else if (state === "damage") out.push(["bad", `Feed ${me} sent a damaged message, so it is reconnecting.${rest}`]);
-    else if (both) out.push(["bad", "Both feeds dropped the same messages. Those are lost for good."]);
-    else out.push(["mend", `Feed ${me} dropped messages. It is asking for a fresh copy.${rest}`]);
+  const out = [];
+  if (s.unread) out.push(["bad", "The checker cannot read the recordings, so the totals are old."]);
+  if (A !== "ok" && A === B) out.push(TOGETHER[A]);
+  else {
+    if (A !== "ok") out.push(ALONE[A]("A"));
+    if (B !== "ok") out.push(ALONE[B]("B"));
+    if (A === "ok" && B !== "ok") out.push(["mend", "Recorder A is still saving messages."]);
+    if (B === "ok" && A !== "ok") out.push(["mend", "Recorder B is still saving messages."]);
   }
-  if (engine === "dead") out.push(["bad", "The engine is dead, so prices have stopped. Both recorders are still running."]);
-  else if (engine === "frozen") out.push(["bad", "The engine is frozen, so prices are old. Both recorders are still running."]);
-  else if (s.busy.includes("engine")) out.push(["mend", "The engine is catching up."]);
-  // Only claim the recorders are fine while the engine is down if they are.
-  if (engine !== "ok" && (A !== "ok" || B !== "ok")) out.at(-1)[1] = `The engine is ${engine}, so prices have stopped.`;
+  if (engine === "dead" || engine === "frozen") {
+    const fine = A === "ok" && B === "ok" ? " Both recorders are still saving messages." : "";
+    out.push(["bad", `The engine is ${engine}, so prices have stopped.${fine}`]);
+  } else if (engine === "returning") out.push(["mend", "The engine is catching up."]);
   return out;
 }
 
+// Every lost message is counted on one line only. When breaks overlap we cannot
+// say which one lost it, so the line names them all.
+let faults = [];
+const near = (f) => f.with.map((id) => faults.find((g) => g.id === id)).filter(Boolean);
+const lostHere = (f) => f.proof?.lost_here ?? 0;
+
 // For a few seconds after the proof arrives, the top line gives the result.
 const ended = new Map(); // fault id -> when this page first saw its proof
-function outcome(faults) {
+function outcome() {
   const f = faults[0];
   if (!f?.proof) return null;
   if (!ended.has(f.id)) ended.set(f.id, open.has(f.id) ? performance.now() : -Infinity);
   if (performance.now() - ended.get(f.id) > 12_000) return null;
-  const { lost_here: lost, answers_wrong: wrong } = f.proof;
+  const lost = [f, ...near(f)].reduce((sum, g) => sum + lostHere(g), 0);
   if (lost > 0) return ["bad", `${whole(lost)} messages were lost for good. Neither recorder got them.`];
-  if (f.failed || wrong) return ["bad", "Something went wrong. The history below has the details."];
-  const back = f.recovered_ms ? `Recovered in ${span(f.recovered_ms)}. ` : "Recovered. ";
-  return ["good", `${back}Every message was checked and none were lost.`];
+  if (f.failed || f.cut_short || f.proof.answers_wrong) return ["bad", "Something went wrong. The history below has the details."];
+  const back = f.recovered_ms ? `Recovered in ${span(f.recovered_ms)}. ` : "";
+  return ["good", `${back}Every message was checked and ${f.proof.missing ? "no more" : "none"} were lost.`];
 }
 // Faults that finished before this page opened are history, not news.
 const open = new Set();
 
 function showNow(s) {
-  for (const f of s.faults) if (f.step !== "done") open.add(f.id);
+  for (const f of faults) if (f.step !== "done") open.add(f.id);
   const wrong = problems(s);
-  const checking = s.faults.find((f) => f.step === "checking");
+  const checking = faults.find((f) => f.step === "checking");
   let tone = "good";
   let text = "Nothing is broken right now.";
   if (wrong.length) {
@@ -81,17 +98,16 @@ function showNow(s) {
     tone = "mend";
     text = `Sending ${whole(s.rate)} messages a second.`;
   } else if (checking) {
-    text = "Working again. Checking every message to see if any were lost.";
+    text = "Checking every message to see if any were lost.";
   } else {
-    const end = outcome(s.faults);
+    const end = outcome();
     if (end) [tone, text] = end;
   }
   $("now").dataset.tone = tone;
   put($("now"), text);
-  const tones = { ok: ["Working", ""], dead: ["Dead", "bad"], cut: ["Feed cut", "bad"], damage: ["Reconnecting", "bad"], drop: ["Repairing", "mend"], returning: ["Coming back", "mend"], frozen: ["Frozen", "bad"] }; // prettier-ignore
+  const tones = { ok: ["Working", ""], dead: ["Dead", "bad"], silent: ["Not saving", "bad"], cut: ["Feed cut", "bad"], damage: ["Reconnecting", "bad"], drop: ["Missing some", "mend"], returning: ["Coming back", "mend"], frozen: ["Frozen", "bad"] }; // prettier-ignore
   for (const [id, key] of [["partA", "A"], ["partB", "B"], ["partEngine", "engine"]]) {
-    const mending = key === "engine" && s.parts.engine === "ok" && s.busy.includes("engine") && !checking;
-    const [label, color] = mending ? ["Catching up", "mend"] : tones[s.parts[key]];
+    const [label, color] = tones[s.parts[key]];
     $(id).dataset.tone = color;
     put($(id).querySelector(".state"), label);
   }
@@ -99,11 +115,18 @@ function showNow(s) {
 
 // The history.
 
+const WHY = {
+  exchange: "The pretend exchange stopped by itself, so a fresh run was started",
+  saver: "A helper program stopped by itself, so a fresh run was started",
+  reader: "This page could not read a recording, so a fresh run was started",
+};
 function title(f) {
   const feeds = f.to === "both" ? "both feeds" : `feed ${f.to}`;
   return {
     kill: `Killed ${SPOKEN[f.to]}`,
     crash: `${NAME[f.to]} stopped by itself. Nobody pressed a button.`,
+    lost: "Messages went missing. Nobody pressed a button.",
+    ended: WHY[f.to],
     freeze: "Froze the engine",
     cut: `Cut ${feeds}`,
     drop: `Dropped 100 messages on ${feeds}`,
@@ -113,53 +136,58 @@ function title(f) {
 }
 
 function recovery(f) {
+  if (f.what === "ended" || f.what === "lost") return "";
   if (f.failed) return "It did not recover within 15 seconds.";
+  if (f.cut_short) return "The run ended before this was over.";
   const time = f.recovered_ms;
   if (f.what === "rate")
-    return f.step === "broken" || !f.fastest
+    return f.step === "broken"
       ? "Running now."
       : `Ran for 10 seconds. The most a recorder saved in a second was ${whole(f.fastest)}. The furthest behind we saw the engine was ${span(f.worst_ms)}.`;
-  const fed = ["cut", "drop", "damage"].includes(f.what);
-  if (f.what === "drop" || (fed && f.within_ms)) {
-    if (!f.within_ms) return "Repairing.";
-    const noticed = f.noticed_ms ? `Noticed the gap after ${span(f.noticed_ms)}. ` : "";
-    const its = f.to === "both" ? "each copy" : "its copy";
-    return `${noticed}The next full reading of ${its}, done ${span(f.within_ms)} after the fault, found every price list good again.`;
+  if (f.what === "drop") {
+    if (f.noticed_ms) return `Noticed after ${span(f.noticed_ms)}.`;
+    return f.step === "broken" ? "Waiting for the engine to notice." : "The engine had not noticed after 3 seconds.";
   }
-  if (fed)
+  if (f.what === "cut" || f.what === "damage")
     return time ? `Reconnected and saving again after ${span(time)}.` : "Reconnecting.";
   if (!f.down_ms) return f.what === "freeze" ? "Frozen for 2 seconds." : "Restarting in 2 seconds.";
-  const held = f.what === "freeze" ? "Held still" : "Left dead";
-  const back = f.what === "freeze" ? "Caught up" : f.to === "engine" ? "Giving prices again" : "Saving again";
-  const from = f.what === "freeze" ? "being released" : "restarting";
-  if (time) return `${held} for ${span(f.down_ms)} on purpose. ${back} ${span(time)} after ${from}.`;
-  // The engine is what we time a recorder with. If it was not answering, the time is only a limit.
-  if (f.within_ms) return `${held} for ${span(f.down_ms)} on purpose. ${back} within ${span(f.within_ms)} of ${from}.`;
-  return "Coming back.";
+  const held = `${f.what === "freeze" ? "Held still" : "Left dead"} for ${span(f.down_ms)} on purpose.`;
+  if (!time) return `${held} Coming back.`;
+  if (f.what === "freeze") return `${held} Caught up ${span(time)} after being released.`;
+  return `${held} ${f.to === "engine" ? "Giving prices again" : "Saving again"} ${span(time)} after restarting.`;
 }
 
 function proof(f) {
   const p = f.proof;
-  if (!p) return f.step === "done" ? ["wait", "No check finished, so there is no proof for this one."] : null;
-  const answers = `${whole(p.answers_checked)} answers worked out again, ${p.answers_wrong ? whole(p.answers_wrong) : "none"} wrong.`;
-  if (p.lost_here > 0)
-    return ["bad", `${whole(p.lost_here)} messages lost. Neither recorder got them, so no copy exists, and the check says so instead of hiding it. ${answers}`]; // prettier-ignore
+  if (!p) return f.step === "done" ? ["bad", "The check did not finish, so we cannot say if anything was lost."] : null;
+  const answers = `${whole(p.answers_checked)} answers from this run worked out again, ${p.answers_wrong ? whole(p.answers_wrong) : "none"} wrong.`;
+  const others = near(f);
+  const names = others.map((g) => `“${title(g)}”`).join(" and ");
+  if (p.lost_here > 0) {
+    const during = others.length ? ` It overlapped with ${names}, so the loss may come from any of these. It is counted only here.` : "";
+    return ["bad", `${whole(p.lost_here)} messages lost. Neither recorder got them, so no copy exists.${during} ${answers}`];
+  }
+  const elsewhere = others.filter((g) => lostHere(g) > 0);
+  if (elsewhere.length)
+    return ["bad", `Messages were lost while this was going on. They are counted under ${elsewhere.map((g) => `“${title(g)}”`).join(" and ")}. ${answers}`];
   const missed = { A: p.only_b, B: p.only_a }[f.to];
-  const spare = missed && f.what !== "rate" ? ` Recorder ${f.to} has missed ${about(missed)} in this run and recorder ${f.to === "A" ? "B" : "A"} had every one.` : ""; // prettier-ignore
-  return [p.answers_wrong ? "bad" : "good", `Checked ${whole(p.messages)} messages. None were lost by this.${spare} ${answers}`];
+  const spare = missed ? ` Recorder ${f.to} has missed ${about(missed)} in this run. Recorder ${f.to === "A" ? "B" : "A"} saved those.` : "";
+  return [p.answers_wrong ? "bad" : "good", `Checked ${whole(p.messages)} messages. ${p.missing ? "No more" : "None"} were lost.${spare} ${answers}`];
 }
 
 const drawn = new Map(); // id -> what is on the page, so finished lines are left alone.
-function showFaults(faults) {
+function showFaults() {
   const list = $("faults");
   $("empty").hidden = faults.length > 0;
   for (const f of faults.toReversed()) {
-    const key = JSON.stringify(f);
+    const key = JSON.stringify([f, near(f).map(lostHere)]);
     if (drawn.get(f.id)?.key === key) continue;
     const item = document.createElement("li");
     const time = tag("time", WHEN.format(f.at * 1000));
     time.dateTime = new Date(f.at * 1000).toISOString();
-    item.append(time, tag("h3", title(f)), tag("p", recovery(f)));
+    const news = recovery(f);
+    item.append(time, tag("h3", title(f)));
+    if (news) item.append(tag("p", news));
     const [tone, words] = proof(f) ?? ["wait", f.step === "checking" ? "Checking every message." : ""];
     if (words) item.append(tag("p", words, `proof ${tone}`));
     const old = drawn.get(f.id)?.item;
@@ -173,16 +201,18 @@ function showFaults(faults) {
 
 // Numbers, prices and the delay chart.
 
-function showTally(s) {
+function showTally(s, old = s.unread) {
   const t = s.total;
-  if (!t || (!s.check && !t.sent)) return;
+  if (!t || (s.age_s === undefined && !t.sent)) return;
   put($("sent"), whole(t.sent));
   put($("lost"), whole(t.lost));
   put($("wrong"), whole(t.wrong));
-  $("lost").dataset.tone = t.lost ? "bad" : "good";
-  $("wrong").dataset.tone = t.wrong ? "bad" : "good";
-  const age = s.check ? `Last checked ${s.check.age_s.toFixed(0)} s ago. ` : "";
-  put($("checked"), `${age}${whole(t.answers)} answers worked out again so far.`);
+  // A green zero must be a fresh one.
+  $("lost").dataset.tone = t.lost ? "bad" : old ? "old" : "good";
+  $("wrong").dataset.tone = t.wrong ? "bad" : old ? "old" : "good";
+  const age = s.age_s === undefined ? "" : `Last checked ${s.age_s.toFixed(0)} s ago. `;
+  const gap = t.unread ? ` The end of ${t.unread === 1 ? "one earlier run" : `${t.unread} earlier runs`} could not be checked.` : "";
+  put($("checked"), `${age}${whole(t.answers)} answers worked out again so far.${gap}`);
 }
 
 function rows(body, levels) {
@@ -196,10 +226,11 @@ function rows(body, levels) {
 function showBook(s) {
   // Zero sources means neither copy can be trusted. The engine then gives no price at all.
   put($("cost"), s.cost ? `$${s.cost.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "No price");
-  const old = s.parts?.engine !== "ok";
-  put($("costNote"), !s.cost ? "It will not guess when it has no copy it can trust." : old ? "Old price. The engine is not running." : "Cheapest way across four pretend exchanges."); // prettier-ignore
-  if (!s.check) return;
-  put($("bookAge"), `Buyers and sellers on one exchange, rebuilt from the recordings ${s.check.age_s.toFixed(1)} s ago.`);
+  const why = s.parts.engine === "ok" ? `The newest message it has is ${span(s.behind_ms)} old.` : "The engine is not answering.";
+  const from = `Cheapest way across ${["", "one", "two", "three", "four"][s.sources]} pretend exchange${s.sources > 1 ? "s" : ""}.`;
+  $("cost").dataset.tone = s.price_old ? "old" : "";
+  put($("costNote"), !s.cost ? "It will not guess when it has no copy it can trust." : s.price_old ? `Old price. ${why}` : from);
+  put($("bookAge"), `Buyers and sellers on one exchange, rebuilt from the recordings ${s.age_s.toFixed(1)} s ago.`);
   const { bids = [], asks = [] } = s.book ?? {};
   rows($("asks"), asks.toReversed());
   rows($("bids"), bids);
@@ -245,11 +276,12 @@ function refuse(text) {
   hush = setTimeout(() => ($("refused").textContent = ""), 5000);
 }
 function blocked(button) {
-  if (latest?.phase !== "running") return "Still starting. Try again in a moment.";
+  if (!latest) return "This page has no live connection yet. Try again in a moment.";
+  if (latest.phase !== "running") return "Still starting. Try again in a moment.";
+  if (latest.closing) return "A fresh run is about to start. Try again in a moment.";
   const { what, to } = button.dataset;
   const parts = what === "rate" ? ["speed"] : to === "both" ? ["A", "B"] : [to];
   if (parts.some((p) => latest.busy.includes(p))) return "That part is still recovering. Try again in a moment.";
-  if (["cut", "drop", "damage"].includes(what) && latest.busy.includes("engine")) return "The engine is down. Wait for it to come back.";
   return "";
 }
 for (const button of document.querySelectorAll("[data-what]"))
@@ -264,24 +296,30 @@ for (const button of document.querySelectorAll("[data-what]"))
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ what, to }),
+        signal: AbortSignal.timeout(3000), // A browser allows six connections, and every open tab holds one.
       });
       if (!reply.ok) refuse((await reply.json()).error);
     } catch {
-      refuse("The server did not answer.");
+      refuse("No answer yet. Close other tabs showing this page, then try again.");
     }
   });
 
+function setNow(tone, text) {
+  $("now").dataset.tone = tone;
+  put($("now"), text);
+}
+function showBlocked() {
+  for (const b of document.querySelectorAll("[data-what]")) b.setAttribute("aria-disabled", String(Boolean(blocked(b))));
+}
 function show(s) {
   latest = s;
+  faults = s.faults ?? [];
   document.body.dataset.phase = s.phase;
   showTally(s);
-  showFaults(s.faults ?? []);
-  for (const b of document.querySelectorAll("[data-what]")) b.setAttribute("aria-disabled", String(Boolean(blocked(b))));
-  if (s.phase !== "running") {
-    $("now").dataset.tone = "wait";
-    put($("now"), s.phase === "full" ? "This computer is low on disk space, so nothing can start." : "Starting a fresh run.");
-    return;
-  }
+  showFaults();
+  showBlocked();
+  if (s.phase !== "running")
+    return setNow("wait", s.phase === "full" ? "This computer is low on disk space, so nothing can start." : "Starting a fresh run.");
   showNow(s);
   showBook(s);
   showDelay(s);
@@ -289,11 +327,36 @@ function show(s) {
   for (const b of document.querySelectorAll("[data-saving]")) put(b, s.saving ? whole(s.saving[b.dataset.saving]) : "–");
 }
 
-const live = new EventSource("/live");
-live.onmessage = (event) => show(JSON.parse(event.data));
-live.onerror = () => {
-  latest = null;
-  $("now").dataset.tone = "bad";
-  put($("now"), "This page lost touch with the server, so the numbers below are old. Trying again.");
-  for (const b of document.querySelectorAll("[data-what]")) b.setAttribute("aria-disabled", "true");
-};
+let live;
+let heard = performance.now();
+function lostTouch(why) {
+  if (latest) showTally(latest, true);
+  document.body.dataset.phase = "old";
+  latest = null; // No button works until we hear from the server again.
+  showBlocked();
+  const old = $("sent").textContent === "–" ? "" : " The numbers below are old.";
+  setNow("bad", `${why}${old} Trying again.`);
+}
+function connect() {
+  live?.close();
+  live = new EventSource("/live");
+  live.onmessage = (event) => {
+    heard = performance.now();
+    show(JSON.parse(event.data));
+  };
+  live.onerror = () => {
+    // The browser tries again by itself, unless the server turned us away.
+    const refused = live.readyState === EventSource.CLOSED;
+    lostTouch(refused ? "Too many people are watching." : "This page lost touch with the server.");
+    if (refused) setTimeout(() => document.hidden || connect(), 5000);
+  };
+}
+setInterval(() => {
+  if (latest && performance.now() - heard > 3000) lostTouch("The server has gone quiet.");
+}, 1000);
+// A hidden tab gives its connection back, so six open tabs cannot block the buttons.
+document.addEventListener("visibilitychange", () => {
+  live?.close();
+  if (!document.hidden) connect();
+});
+if (!document.hidden) connect();

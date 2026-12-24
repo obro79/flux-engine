@@ -116,6 +116,11 @@ h3 {
 .tally dd[data-tone="bad"] {
   color: var(--down);
 }
+.tally dd[data-tone="old"],
+#cost[data-tone="old"],
+body[data-phase="old"] :is(.figure b, #cost, td) {
+  color: var(--muted);
+}
 .tally p {
   grid-column: 1 / -1;
   margin: 0;
