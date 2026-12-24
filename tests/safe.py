@@ -222,6 +222,7 @@ def speed(rounds, build):
         return subprocess.Popen([str(x) for x in command], stdout=subprocess.PIPE, text=True)
 
     def measure(ports, loops, orders, window):
+        time.sleep(3)  # At first each program makes spare log files, and that keeps the disk busy.
         move = client(ports, "move", "--trader", 1, "--rate", 1000)
         react = json.loads(client(ports, "react", "--trader", 2, "--count", loops).communicate(timeout=300)[0])
         move.terminate()
