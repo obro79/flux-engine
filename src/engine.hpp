@@ -3,7 +3,11 @@
 // Everything here is a pure function of how far each log has been read. That is
 // what makes a replay able to check any answer the live engine ever gave.
 #pragma once
+#include <atomic>
+#include <barrier>
+#include <future>
 #include <memory>
+#include <numeric>
 
 #include "book.hpp"
 
@@ -31,15 +35,40 @@ struct Side {
 inline constexpr std::array<size_t, kVenues> kProven{25, 10, 25, 25};
 inline constexpr i64 kStale = 1'000'000'000;
 
+// Work is shared out by whole assets, because one answer needs all four of an
+// asset's venues. These are percentages of the engine's time, measured on an
+// hour of real messages. BTC alone is 22, so no split can beat 100 / 22 = 4.5x.
+inline constexpr std::array<int, kAssets> kLoad{22, 14, 9, 10, 8, 6, 8, 3, 6, 5, 7, 3};
+inline constexpr u32 kEveryAsset = (1u << kAssets) - 1;
+
+// One bit per asset for each worker. Heaviest asset first, always to whoever
+// has the least so far. The split never changes an answer, only who gives it.
+inline std::vector<u32> split(size_t workers) {
+  std::vector<u32> mine(workers);
+  std::vector<int> load(workers);
+  std::array<size_t, kAssets> order;
+  std::iota(order.begin(), order.end(), size_t(0));
+  std::stable_sort(order.begin(), order.end(), [](size_t a, size_t b) { return kLoad[a] > kLoad[b]; });
+  for (size_t asset : order) {
+    size_t w = size_t(std::min_element(load.begin(), load.end()) - load.begin());
+    mine[w] |= 1u << asset;
+    load[w] += kLoad[asset];
+  }
+  return mine;
+}
+
 class State {
  public:
   std::array<Side, 2> side;
 
   // Returns the asset that changed, or -1. `bad` reports a book that just broke.
+  // A null payload is another worker's. It moves the position and the clock, so
+  // every worker's answers name the same positions, and changes no book.
   int apply(int s, const Rec& r, const char* payload, bool* bad = nullptr) {
     Side& x = side[size_t(s)];
     x.seq = r.seq;
     x.last = r.t;
+    if (!payload) return -1;
     if (r.kind == Open || r.kind == Close) {
       if (r.stream == kAll) {
         for (auto& b : x.book) reset(b);
@@ -61,6 +90,16 @@ class State {
       x.updates++;
     }
     return r.stream % kAssets;
+  }
+
+  // Moves some assets' books here from another state, with the position they are
+  // at. Counts move too, so adding up every worker's never counts one twice.
+  void take(State& from, size_t s, u32 mine) {
+    Side &x = side[s], &y = from.side[s];
+    for (size_t i = 0; i < kStreams; i++)
+      if (mine >> (i % kAssets) & 1) x.book[i] = std::move(y.book[i]);
+    x.seq = y.seq, x.last = y.last, x.ended = y.ended;
+    x.bad += std::exchange(y.bad, 0), x.updates += std::exchange(y.updates, 0);
   }
 
   // Both recorders carry the same feed. Use whichever copy is further along by
@@ -202,4 +241,54 @@ inline bool load(const std::string& path, State& s, std::array<Where, 2>& where)
   return true;
 }
 }  // namespace checkpoint
+
+// Brings a state from a checkpoint, or from nothing, up to the end of both logs
+// on many cores. A book depends on one market in one log and nothing else, so
+// here the two logs are split up as well as the assets. The result is what one
+// thread reading everything would have, and the live workers start from it.
+inline void rebuild(const std::string& dir, State& state, std::array<checkpoint::Where, 2>& where, size_t per_log) {
+  struct Part {
+    size_t s;
+    u32 mine;
+    State state;
+    checkpoint::Where where;
+    std::future<void> done;
+  };
+  // The logs may still be growing, so parts stop at different records. They
+  // wait for each other, then all go on to the furthest one anybody reached.
+  struct Meeting {
+    std::atomic<u64> end = 0;
+    std::barrier<> all;
+    explicit Meeting(size_t n) : all(ptrdiff_t(n)) {}
+  };
+  std::array<Meeting, 2> meeting{Meeting(per_log), Meeting(per_log)};
+  std::vector<std::unique_ptr<Part>> parts;
+  for (size_t s = 0; s < 2; s++)
+    for (u32 mine : split(per_log)) {
+      parts.push_back(std::make_unique<Part>());
+      parts.back()->s = s, parts.back()->mine = mine, parts.back()->where = where[s];
+      parts.back()->state.take(state, s, mine);
+    }
+  for (auto& part : parts)
+    part->done = std::async(std::launch::async, [&dir, &p = *part, &m = meeting[part->s]] {
+      LogReader log(dir, char('A' + p.s), p.where.index, p.where.offset, p.state.side[p.s].seq);
+      Rec r;
+      const char* payload;
+      bool met = false;
+      try {
+        while (log.next(r, payload, p.mine)) p.state.apply(int(p.s), r, payload);
+        for (u64 end = m.end; end < log.seq() && !m.end.compare_exchange_weak(end, log.seq());) {
+        }
+        met = true;
+        m.all.arrive_and_wait();
+        while (log.seq() < m.end && log.next(r, payload, p.mine)) p.state.apply(int(p.s), r, payload);
+      } catch (...) {
+        if (!met) m.all.arrive_and_drop();  // Damage. Do not leave the others waiting.
+        throw;
+      }
+      p.where = {log.index(), log.offset()};
+    });
+  for (auto& p : parts) p->done.get();
+  for (auto& p : parts) state.take(p->state, p->s, p->mine), where[p->s] = p->where;
+}
 }  // namespace flux

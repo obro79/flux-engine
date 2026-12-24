@@ -72,20 +72,27 @@ class alignas(128) Slot {
   }
 };
 
+// What one worker has done. Each sees every record, so `seq` and `last` cover the
+// whole log, while the counts are for its own assets only.
 struct Status {
   u64 seq[2], updates[2], bad[2];
   i64 last[2];
   u64 published, merged;  // `merged` counts changes folded into a later answer.
-  i64 at;                 // The engine's own heartbeat.
+  i64 at;                 // This worker's own heartbeat.
   u64 ready;
 };
-struct Board {
-  Slot<Quote> quote[kAssets];
+struct Worker {
   Slot<Status> status;
-  // For the freeze catcher: what the engine is working on, and since when.
+  // For the freeze catcher: what this worker is working on, and since when.
   alignas(128) std::atomic<i64> busy;
   std::atomic<u64> busy_seq;
   std::atomic<u64> busy_side;
+};
+// Every quote has one writer, the worker that owns its asset.
+struct Board {
+  Slot<Quote> quote[kAssets];
+  Worker worker[kAssets];  // Only the first `workers` are in use.
+  std::atomic<u64> workers;
 };
 // The engine asks a recorder for a fresh snapshot by raising a counter.
 struct Requests {
@@ -106,6 +113,11 @@ class Histogram {
     n_[size_t(e) * 32 + size_t(v >> e)]++;
     total_++;
     max_ = std::max(max_, v);
+  }
+  void add(const Histogram& o) {
+    for (size_t i = 0; i < n_.size(); i++) n_[i] += o.n_[i];
+    total_ += o.total_;
+    max_ = std::max(max_, o.max_);
   }
   i64 at(double q) const {
     u64 left = u64(double(total_) * q);

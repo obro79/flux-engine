@@ -1,37 +1,49 @@
 // Follows both logs, keeps every book and publishes the answers.
+//
+// Each worker owns some of the assets. All of them walk every record in both
+// logs, but check and apply only the payloads for their own. Nothing is handed
+// from one worker to another, so there is no queue to fill and no lock to wait
+// for, and each worker alone is a complete engine for its assets.
 #include "shared.hpp"
 #include "wire.hpp"
 using namespace flux;
 
-static void append(int fd, const std::vector<Quote>& batch) {
+namespace {
+std::atomic<bool> stop = false;  // One worker failing stops them all.
+std::atomic<size_t> ready = 0;
+
+void append(int fd, const std::vector<Quote>& batch) {
   size_t n = batch.size() * sizeof(Quote);
   if (write(fd, batch.data(), n) != ssize_t(n)) fail("write audit");
 }
 
-int main(int argc, char** argv) try {
-  Args args(argc, argv,
-            {{"dir", ""}, {"audit-every", "1000"}, {"checkpoint", "yes"}, {"stats", ""}, {"stall-at", "0"}, {"stall-us", "0"}});
-  stop_on_signals();
-  const std::string dir = args.str("dir");
-  const u64 audit_every = u64(args.num("audit-every")), stall_at = u64(args.num("stall-at"));
-  const i64 started = now_ns();
-  auto state = std::make_unique<State>();
-  std::array<checkpoint::Where, 2> where{};
-  bool restored = args.str("checkpoint") == "yes" && checkpoint::load(dir + "/checkpoint", *state, where);
-  if (!restored) *state = State{}, where = {};
-  LogReader a(dir, 'A', where[0].index, where[0].offset, state->side[0].seq);
-  LogReader b(dir, 'B', where[1].index, where[1].offset, state->side[1].seq);
-  const u64 from = a.seq() + b.seq();
-  std::array<LogReader*, 2> log{&a, &b};
-  Shared<Board> board(dir + "/board", true);
-  std::array<std::unique_ptr<Shared<Requests>>, 2> ask;
-  for (size_t s = 0; s < 2; s++) ask[s] = std::make_unique<Shared<Requests>>(dir + "/" + char('A' + s) + ".requests", true);
-  std::array<std::array<i64, kStreams>, 2> asked{};
-  int audit = ::open((dir + "/audit").c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-  if (audit < 0) fail("open audit");
-
-  Status status{};
+struct Totals {
+  u64 published = 0, merged = 0;
   Histogram arrival, sent;  // From the recorder's clock, and from the sender's schedule.
+};
+
+struct Job {
+  const Args& args;
+  Board& board;
+  std::array<Requests*, 2> ask;
+  int audit;
+  size_t me, workers;
+  u32 mine;
+  std::array<checkpoint::Where, 2> where;
+  std::string note;  // How the start went, for the log line.
+  i64 started;
+};
+
+Totals work(const Job& job, std::unique_ptr<State> state) {
+  const std::string dir = job.args.str("dir");
+  const u64 audit_every = u64(job.args.num("audit-every")), stall_at = u64(job.args.num("stall-at"));
+  LogReader a(dir, 'A', job.where[0].index, job.where[0].offset, state->side[0].seq);
+  LogReader b(dir, 'B', job.where[1].index, job.where[1].offset, state->side[1].seq);
+  std::array<LogReader*, 2> log{&a, &b};
+  Worker& self = job.board.worker[job.me];
+  std::array<std::array<i64, kStreams>, 2> asked{};
+  Totals total;
+  Status status{};
   struct Waiting {
     i64 t, sent;
   };
@@ -42,7 +54,7 @@ int main(int argc, char** argv) try {
   u32 dirty = 0;
   int idle = 0;
 
-  while (!stopping) {
+  while (!stop.load(std::memory_order_relaxed)) {
     size_t did = 0;
     waiting.clear();
     // Apply every waiting message before answering, up to a limit. When the
@@ -51,19 +63,22 @@ int main(int argc, char** argv) try {
     for (size_t s = 0; s < 2; s++) {
       Rec r;
       const char* payload;
-      for (int n = 0; n < 512 && log[s]->next(r, payload); n++, did++) {
-        board->busy_seq.store(r.seq, std::memory_order_relaxed);
-        board->busy_side.store(s, std::memory_order_relaxed);
-        board->busy.store(now_ns(), std::memory_order_release);
-        bool bad = false;
-        int asset = state->apply(int(s), r, payload, &bad);
+      for (int n = 0; n < 512 && log[s]->next(r, payload, job.mine); n++, did++) {
+        if (!payload) {  // Another worker's. Only the position moves.
+          state->apply(int(s), r, payload);
+          continue;
+        }
+        self.busy_seq.store(r.seq, std::memory_order_relaxed);
+        self.busy_side.store(s, std::memory_order_relaxed);
+        self.busy.store(now_ns(), std::memory_order_release);
+        int asset = state->apply(int(s), r, payload);
         if (stall_at && s == 0 && r.seq == stall_at) {  // A planted freeze, for testing.
-          i64 until = now_ns() + args.num("stall-us") * 1000;
+          i64 until = now_ns() + job.args.num("stall-us") * 1000;
           while (now_ns() < until) {
           }
         }
-        board->busy.store(0, std::memory_order_release);
-        if (asset == kAssets) dirty = (1u << kAssets) - 1;
+        self.busy.store(0, std::memory_order_release);
+        if (asset == kAssets) dirty = job.mine;
         if (asset < 0 || asset == kAssets) continue;
         status.merged += dirty >> asset & 1;
         dirty |= 1u << asset;
@@ -78,38 +93,41 @@ int main(int argc, char** argv) try {
       status.bad[s] = x.bad;
       status.last[s] = x.last;
       // A broken book cannot mend itself. Ask that recorder for a new snapshot,
-      // but only once this engine has caught up and knows it is really broken.
+      // but only once this worker has caught up and knows it is really broken.
+      // Books it does not own have no `src` here, so exactly one worker asks.
       if (!did)
         for (size_t i = 0; i < kStreams; i++)
           if (x.book[i].src && !x.book[i].valid && !x.ended && now - x.last < kStale && now - asked[s][i] > 200'000'000)
-            asked[s][i] = now, (*ask[s])->want[i].fetch_add(1, std::memory_order_relaxed);
+            asked[s][i] = now, job.ask[s]->want[i].fetch_add(1, std::memory_order_relaxed);
     }
     for (int asset = 0; asset < kAssets; asset++) {
       if (!(dirty >> asset & 1)) continue;
       Quote q = state->quote(asset);
-      board->quote[asset].write(q);
+      job.board.quote[asset].write(q);
       if (audit_every && ++status.published % audit_every == 0) audited.push_back(q);
     }
     dirty = 0;
     now = now_ns();
     for (auto& w : waiting) {
-      arrival.add(now - w.t);
-      if (w.sent) sent.add(now - w.sent);
+      total.arrival.add(now - w.t);
+      if (w.sent) total.sent.add(now - w.sent);
     }
     status.at = now;
     if (all && !did && a.seq() + b.seq()) {
       all = false;
       status.ready = 1;
       // Staleness depends on both clocks, so refresh everything once on catching up.
-      dirty = (1u << kAssets) - 1;
-      fprintf(stderr, "engine: ready in %.1f ms after reading %llu records%s\n", double(now - started) / 1e6,
-              (unsigned long long)(a.seq() + b.seq() - from), restored ? " past a checkpoint" : "");
+      dirty = job.mine;
+      if (ready.fetch_add(1) + 1 == job.workers)
+        fprintf(stderr, "engine: ready in %.1f ms with %zu workers, %s\n", double(now - job.started) / 1e6, job.workers,
+                job.note.c_str());
     }
-    board->status.write(status);
+    self.status.write(status);
     // File writes can block, so another thread does them.
     if (!audited.empty() && (!saving.valid() || saving.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
       if (saving.valid()) saving.get();
-      saving = std::async(std::launch::async, [audit, batch = std::exchange(audited, {})] { append(audit, batch); });
+      saving = std::async(std::launch::async,
+                          [fd = job.audit, batch = std::exchange(audited, {})] { append(fd, batch); });
     }
     if (did)
       idle = 0;
@@ -117,12 +135,72 @@ int main(int argc, char** argv) try {
       usleep(50);  // Quiet. Give the core back.
   }
   if (saving.valid()) saving.get();
-  append(audit, audited);
+  append(job.audit, audited);
+  total.published = status.published;
+  total.merged = status.merged;
+  return total;
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Args args(argc, argv,
+            {{"dir", ""}, {"threads", "4"}, {"rebuild-threads", "4"}, {"audit-every", "1000"}, {"checkpoint", "yes"},
+             {"stats", ""}, {"stall-at", "0"}, {"stall-us", "0"}});
+  stop_on_signals();
+  const i64 started = now_ns();
+  const std::string dir = args.str("dir");
+  const size_t workers = size_t(std::clamp<i64>(args.num("threads"), 1, kAssets));
+  Shared<Board> board(dir + "/board", true);
+  // Say "not ready" before anything slow. The board may be a dead engine's.
+  for (auto& w : board->worker) {
+    Status s{};
+    s.at = started;
+    w.status.write(s);
+    w.busy = 0;
+  }
+  board->workers = workers;
+  std::array<std::unique_ptr<Shared<Requests>>, 2> ask;
+  for (size_t s = 0; s < 2; s++) ask[s] = std::make_unique<Shared<Requests>>(dir + "/" + char('A' + s) + ".requests", true);
+  int audit = ::open((dir + "/audit").c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+  if (audit < 0) fail("open audit");
+
+  auto state = std::make_unique<State>();
+  std::array<checkpoint::Where, 2> where{};
+  bool restored = args.str("checkpoint") == "yes" && checkpoint::load(dir + "/checkpoint", *state, where);
+  if (!restored) *state = State{}, where = {};
+  const u64 from = state->side[0].seq + state->side[1].seq;
+  rebuild(dir, *state, where, size_t(std::clamp<i64>(args.num("rebuild-threads"), 1, kAssets)));
+  const std::string note = "after reading " + std::to_string(state->side[0].seq + state->side[1].seq - from) + " records" +
+                           (restored ? " past a checkpoint" : "");
+
+  std::vector<std::future<Totals>> running;
+  auto mine = split(workers);
+  for (size_t me = 0; me < workers; me++) {
+    auto own = std::make_unique<State>();
+    for (size_t s = 0; s < 2; s++) own->take(*state, s, mine[me]);
+    Job job{args, *board, {&**ask[0], &**ask[1]}, audit, me, workers, mine[me], where, note, started};
+    running.push_back(std::async(std::launch::async, [job, own = std::move(own)]() mutable {
+      try {
+        return work(job, std::move(own));
+      } catch (...) {
+        stop = true;
+        throw;
+      }
+    }));
+  }
+  while (!stopping && !stop) usleep(1000);
+  stop = true;
+  Totals total;
+  for (auto& r : running) {
+    Totals t = r.get();
+    total.published += t.published, total.merged += t.merged;
+    total.arrival.add(t.arrival), total.sent.add(t.sent);
+  }
   if (!args.str("stats").empty()) {
     FILE* f = fopen(args.str("stats").c_str(), "w");
     if (!f) fail("write stats");
-    fprintf(f, "{\"published\":%llu,\"merged\":%llu,\"arrival_ns\":%s,\"sent_ns\":%s}\n", (unsigned long long)status.published,
-            (unsigned long long)status.merged, arrival.json().c_str(), sent.json().c_str());
+    fprintf(f, "{\"published\":%llu,\"merged\":%llu,\"arrival_ns\":%s,\"sent_ns\":%s}\n", (unsigned long long)total.published,
+            (unsigned long long)total.merged, total.arrival.json().c_str(), total.sent.json().c_str());
     fclose(f);
   }
   return 0;

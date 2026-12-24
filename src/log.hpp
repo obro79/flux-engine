@@ -104,26 +104,29 @@ class LogReader {
   u64 offset() const { return at_; }
 
   // The next record, or false if there is nothing finished yet. The payload
-  // points into the log and stays valid until the next call.
-  bool next(Rec& r, const char*& payload) {
+  // points into the log and stays valid until the next call. `mine` has one bit
+  // per asset. A payload for any other asset is stepped over unchecked, and
+  // comes back as null so that nobody can use it.
+  bool next(Rec& r, const char*& payload, u32 mine = ~0u) {
     if (!map_ && !open(index_)) return false;
     u64 w = at_ + 8 <= map_.size() ? map_.word(at_) : kNextFile;
     if (w == 0) return false;
     if (w == kNextFile) {
       // A file that grew after we mapped it looks full too. Look again.
-      if (at_ + 8 > map_.size() && grew()) return next(r, payload);
+      if (at_ + 8 > map_.size() && grew()) return next(r, payload, mine);
       if (!open(index_ + 1)) return false;
       index_++;
       at_ = 0;
-      return next(r, payload);
+      return next(r, payload, mine);
     }
     if (at_ + sizeof r > map_.size() && !grew()) damaged();
     memcpy(&r, map_.data() + at_, sizeof r);
     size_t size = record_size(r.len);
     if (r.len > kMaxPayload) damaged();
     if (at_ + size > map_.size() && !grew()) damaged();
-    payload = map_.data() + at_ + sizeof r;
-    if (at_ + size > map_.size() || record_crc(r, payload) != r.crc) damaged();
+    bool ours = r.stream >= kStreams || (mine >> (r.stream % kAssets) & 1);
+    payload = ours ? map_.data() + at_ + sizeof r : nullptr;
+    if (at_ + size > map_.size() || (ours && record_crc(r, payload) != r.crc)) damaged();
     if (r.seq != seq_ + 1) throw std::runtime_error("log numbers are not continuous");
     seq_ = r.seq;
     at_ += size;
