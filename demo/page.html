@@ -104,6 +104,7 @@
           <h2 id="logTitle">What broke, and what happened next</h2>
           <p id="empty">Nothing yet. Press any button above.</p>
           <ol id="faults"></ol>
+          <p id="older" hidden>Only the newest 30 are listed. Older losses are still in the total at the top.</p>
         </section>
 
         <section class="book" aria-labelledby="bookTitle">
@@ -134,6 +135,11 @@
           About once a second a separate program reads both recordings from the start. It looks for any message that is in
           neither one. It also works out a sample of the engine’s past answers again and compares them. That is where the
           three totals come from, and they include earlier runs since this page’s server started.
+        </p>
+        <p>
+          A green zero means a check covers everything up to a few seconds ago, and everything that was broken before that.
+          A lost message only shows once a later one for the same market arrives, so the check waits for that. While the
+          zero is grey, we cannot say yet.
         </p>
         <p>
           A recorder counts as back only when its own recording shows a new connection and then a real message. The time

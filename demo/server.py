@@ -3,7 +3,7 @@
     make && python3 demo/server.py            then open http://127.0.0.1:8600
 
 This file is the web part. programs.py runs the programs and reads their logs.
-stage.py breaks things, times recoveries and collects proof.
+faults.py breaks things and times recoveries. stage.py takes presses and collects proof.
 
 It only listens on this machine. A visitor picks from fixed lists, so nothing
 they send ever becomes part of a command.
@@ -103,9 +103,9 @@ class Page(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             seen = -1
-            while not stage.over.is_set():
+            while not stage.quitting.is_set():
                 with stage.news:
-                    new = stage.news.wait_for(lambda last=seen: stage.over.is_set() or stage.serial != last, 1)
+                    new = stage.news.wait_for(lambda last=seen: stage.quitting.is_set() or stage.serial != last, 1)
                     seen, state = stage.serial, json.dumps(stage.state)
                 # With nothing new, send an empty comment. It finds out whether the page
                 # is still there, and never makes old numbers look fresh.
@@ -142,7 +142,8 @@ def main():
     if missing:
         parser.error(f"run make first, {', '.join(missing)} not built")
     asked = []
-    for sign in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+    # Ctrl-Z too (SIGTSTP). It would pause this server but not its programs, and then nobody watches the limits.
+    for sign in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGTSTP):
         signal.signal(sign, lambda *_: asked.append(True))  # Only a note, so a second one cannot disturb the cleanup.
     server = serve(options.port, options.build.resolve())
     threading.Thread(target=server.serve_forever, daemon=True).start()
