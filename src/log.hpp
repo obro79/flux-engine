@@ -188,7 +188,8 @@ class LogReader {
   bool change_file() {
     // A repair may have moved the file we mapped early out of the way.
     struct stat mine, now;
-    bool same = ahead_ && !fstat(ahead_.fd(), &mine) && !stat(log_path(dir_, name_, index_ + 1).c_str(), &now) && mine.st_ino == now.st_ino;
+    bool same = ahead_ && !fstat(ahead_.fd(), &mine) && !stat(log_path(dir_, name_, index_ + 1).c_str(), &now) &&
+                mine.st_ino == now.st_ino;
     Map m = same ? std::move(ahead_) : map_file(index_ + 1);
     ahead_ = Map();
     if (!m) return false;
@@ -247,20 +248,25 @@ class LogWriter {
         if (fsync(old.fd())) fail("sync log");
       }));
     }
-    while (next_.size() < kAhead)
-      next_.push_back(aside([path = log_path(dir_, name_, index_ + 1 + next_.size()), bytes = bytes_] { return prepare(path, bytes); }));
+    while (next_.size() < kAhead) {
+      auto path = log_path(dir_, name_, index_ + 1 + next_.size());
+      next_.push_back(aside([path, bytes = bytes_] { return prepare(path, bytes); }));
+    }
   }
   // Forces what is written so far onto the disk, on another thread. A page
   // being saved cannot be written to, so the page in use is left for next time:
   // saving it would freeze the live path for about a millisecond. `all` saves it
   // too, and waits. So does a log too quiet to have finished a page since.
   void sync(bool all = false) {
+    if (all) tidy();  // A file just finished may still be waiting its turn.
     if (syncing_.valid() && !all && !ready(syncing_)) return;
     if (syncing_.valid()) syncing_.get();
     size_t from = synced_, page = size_t(getpagesize()), end = at_ / page * page;
     if (all || end == from) end = at_;
+    if (end == from) return;
     synced_ = end / page * page;
-    syncing_ = aside([map = Map(dup(map_.fd()), map_.size(), false), from, end] {
+    syncing_ = aside([fd = dup(map_.fd()), size = map_.size(), from, end] {
+      Map map(fd, size, false);  // Its own, because the live one may be closed meanwhile.
       if (msync(map.data() + from, end - from, MS_SYNC)) fail("sync log");
     });
     if (all) syncing_.get();

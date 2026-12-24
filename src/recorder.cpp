@@ -5,7 +5,9 @@
 using namespace flux;
 
 int main(int argc, char** argv) try {
-  Args args(argc, argv, {{"dir", ""}, {"name", ""}, {"port", ""}, {"file-mb", "64"}, {"sync-ms", "1000"}, {"spin", "no"}, {"cpu", "-1"}});
+  // --port is a number, or a path for a Unix socket.
+  Args args(argc, argv,
+            {{"dir", ""}, {"name", ""}, {"port", ""}, {"file-mb", "64"}, {"sync-ms", "1000"}, {"spin", "no"}, {"cpu", "-1"}});
   stop_on_signals();
   const char name = args.str("name").at(0);
   const bool spin = args.str("spin") == "yes";  // Costs a whole core, and removes the wait to be woken.

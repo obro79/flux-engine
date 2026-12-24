@@ -10,7 +10,8 @@ static void append(int fd, const std::vector<Quote>& batch) {
 
 int main(int argc, char** argv) try {
   Args args(argc, argv,
-            {{"dir", ""}, {"audit-every", "1000"}, {"checkpoint", "yes"}, {"stats", ""}, {"stall-at", "0"}, {"stall-us", "0"}, {"spin", "no"}, {"cpu", "-1"}});
+            {{"dir", ""}, {"audit-every", "1000"}, {"checkpoint", "yes"}, {"stats", ""}, {"stall-at", "0"}, {"stall-us", "0"},
+             {"spin", "no"}, {"cpu", "-1"}});
   stop_on_signals();
   const std::string dir = args.str("dir");
   const u64 audit_every = u64(args.num("audit-every")), stall_at = u64(args.num("stall-at"));

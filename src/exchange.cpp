@@ -144,7 +144,9 @@ void send_to(Client& c, Kind kind, int stream, u64 src, i64 sent, const std::str
 }  // namespace
 
 int main(int argc, char** argv) try {
-  Args args(argc, argv, {{"port", ""}, {"seed", "1"}, {"rate", "20000"}, {"count", "0"}, {"wait-clients", "2"}, {"truth", ""}, {"spin", "no"}, {"cpu", "-1"}});
+  Args args(argc, argv,
+            {{"port", ""}, {"seed", "1"}, {"rate", "20000"}, {"count", "0"}, {"wait-clients", "2"}, {"truth", ""},
+             {"spin", "no"}, {"cpu", "-1"}});
   stop_on_signals();
   Exchange exchange(u64(args.num("seed")));
   const bool spin = args.str("spin") == "yes";

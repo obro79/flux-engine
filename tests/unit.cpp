@@ -129,6 +129,39 @@ int damage_is_kept() {
   return 0;
 }
 
+// A reader maps the next file early. If a repair then moves that file away and
+// makes a new one, the reader must follow the new one, not wait on the old.
+int reader_survives_a_repair() {
+  Dir d;
+  std::string text(200, 'y');
+  LogReader r(d.path, 'A');
+  Rec x;
+  const char* p;
+  {
+    LogWriter w(d.path, 'A', 4096);
+    w.sync(true);  // Nothing written yet. Must do no harm.
+    for (int i = 0; i < 5; i++) w.add(rec(text), text.data());
+    w.sync();
+    w.sync(true);
+  }  // Closing waits for the files being prepared, so file 2 now exists.
+  while (r.next(x, p)) {
+  }
+  CHECK(x.seq == 5);
+  auto path = log_path(d.path, 'A', 1);
+  auto s = slurp(path);
+  s[4 * record_size(200) + sizeof(Rec) + 2] ^= 1;
+  FILE* f = fopen(path.c_str(), "r+b");  // Change it in place, as a bad disk would.
+  fwrite(s.data(), 1, s.size(), f);
+  fclose(f);
+  LogWriter w(d.path, 'A', 4096);
+  CHECK(w.seq() == 4 && !w.damage().empty() && std::filesystem::exists(log_path(d.path, 'A', 2) + ".damaged"));
+  for (int i = 5; i <= 100; i++) w.add(rec(text), text.data());
+  while (r.next(x, p)) {
+  }
+  CHECK(x.seq == 100 && r.index() > 5);
+  return 0;
+}
+
 // A crash at every point around a change of file, including just after it.
 int restart_every_record() {
   Dir d;
@@ -290,7 +323,7 @@ int main() {
   int bad = 0;
   for (auto [name, test] : std::initializer_list<std::pair<const char*, int (*)()>>{
            {"published checksum", published_checksum}, {"killed mid write", killed_mid_write}, {"damage is kept", damage_is_kept},
-           {"restart every record", restart_every_record},
+           {"restart every record", restart_every_record}, {"reader survives a repair", reader_survives_a_repair},
            {"one writer only", one_writer_only}, {"files roll over", files_roll_over},
            {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
            {"saved state", saved_state}, {"delays", delays}}) {

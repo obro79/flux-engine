@@ -73,6 +73,7 @@ def recorder(count=2_000_000, size=400):
         program = subprocess.Popen([break_it.BUILD / "recorder", *command], stderr=subprocess.DEVNULL)
         try:
             feed, _ = door.accept()
+            feed.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
             time.sleep(1)  # Let it finish preparing files.
             start = time.perf_counter()
             for _ in range(count // 1000):
