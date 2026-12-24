@@ -92,7 +92,7 @@ std::array<u64, 2> still_read(const std::string& dir) {
 // checkpoint becomes the new beginning of the logs.
 int run_prune(const Args& args) {
   const std::string dir = args.str("dir");
-  Lock alone(dir, "", "nothing was deleted, because another prune, a verify or a mend is running, or an engine is just starting");
+  Lock alone(dir, "", "nothing was deleted, because another prune, a verify or a mend is running, or an engine or a recorder is just starting");
   auto state = std::make_unique<State>();
   std::array<Place, 2> at{};
   errno = 0;

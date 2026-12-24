@@ -45,12 +45,20 @@ def restart(build, directory, live, rate):
     """Starts what a machine would start after the cut. Returns what is wrong, if anything."""
     said = open(directory / "said", "w+")
     up = {}
+
+    def started(name):
+        if name == "engine":
+            return tool(build, "view", directory).get("ready")
+        return f"recorder {name}: starting" in (directory / "said").read_text()
+
     for name in ("A", "B", "engine"):
         command = [build / "engine"]
         if name != "engine":
             command = [build / "recorder", "--name", name, "--port", directory / "nobody", "--file-mb", "4"]
         up[name] = subprocess.Popen([*command, "--dir", directory], stderr=said)
-        time.sleep(0.5)
+        end = time.monotonic() + 20  # A busy machine takes its time.
+        while up[name].poll() is None and not started(name) and time.monotonic() < end:
+            time.sleep(0.05)
     dead = [name for name, p in up.items() if p.poll() is not None]
     lost = max(before - after for before, after in zip(live, tool(build, "view", directory)["seq"], strict=True))
     for p in up.values():
