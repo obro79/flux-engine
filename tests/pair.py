@@ -2,6 +2,7 @@
 
     python3 tests/pair.py               every test
     python3 tests/pair.py kill --seed 7 one test, the same faults again
+    python3 tests/pair.py big --real DIR  also copy a real recorder's log A
     python3 tests/pair.py measure       delay per record and takeover times
 
 Three real programs run: copies 0 and 1, and the witness 2. Every connection
@@ -151,10 +152,10 @@ class Rig:
 
     def alone(self):
         leader = self.leader()
-        return leader is None or "ALONE" in self.roles()[leader][1]
+        return leader is None or "both copies agree" not in self.roles()[leader][1]
 
-    def log(self):
-        return " | ".join((self.dir / f"stderr{i}").read_text()[-400:] for i in range(3))
+    def log(self, most=400):
+        return " | ".join((self.dir / f"stderr{i}").read_text()[-most:] for i in range(3))
 
     def wait(self, what, test, seconds=20):
         end = time.monotonic() + seconds
@@ -378,6 +379,161 @@ def feed(rig, rnd):
             p.wait()
 
 
+def blank(rig, rnd, times=8):
+    """Replace the follower's disk, and kill the leader while the new disk is still being filled."""
+    rig.begin("--rate", 5000, "--count", 5000 * 25)
+    led = 0
+    for _ in range(times):
+        time.sleep(rnd.uniform(0.2, 0.6))
+        a = rig.leader()
+        rig.signal(1 - a, KILL)
+        shutil.rmtree(rig.dir / str(1 - a))
+        rig.start(1 - a, rejoin=True)
+        time.sleep(rnd.uniform(0, 0.15))
+        rig.signal(a, KILL)
+        time.sleep(0.6)
+        led += rig.leader() != a  # Only right if it was filled in time. The load checks every record.
+        rig.start(a)
+        rig.wait("the pair to form again", lambda: not rig.alone())
+    return {"replaced": times, "led_after_refilling": led, **rig.finish()}
+
+
+def power_cut(rig, i, gap=False):
+    """Kill the program and take away what its disk was never told to keep.
+    With `gap` the drive had written a later part of that but not an earlier one."""
+    if rig.up[i].poll() is None:
+        rig.signal(i, KILL)
+    journal = rig.dir / str(i) / "journal"
+    synced = int((rig.dir / str(i) / "journal.synced").read_text())
+    data = bytearray(journal.read_bytes())
+    if gap:
+        assert len(data) - synced > 3000, "nothing was waiting for the disk"
+        data[synced : synced + 1500] = bytes(1500)
+    else:
+        del data[synced:]
+    journal.write_bytes(data)
+
+
+def unsynced(rig, rnd):
+    """The witness is killed while the disk is storing the note "only A may lead". It
+    restarts and reads the note from the system's memory. Then the room loses power."""
+    rig.begin("--rate", 5000, "--count", 5000 * 10)
+    time.sleep(1)
+    a, w = rig.leader(), 2
+    b = 1 - a
+    hang = rig.dir / "2" / "journal.hang"
+    hang.touch()
+    size = (rig.dir / "2" / "journal").stat().st_size
+    rig.signal(b, KILL)
+    rig.wait("the note to be written", lambda: (rig.dir / "2" / "journal").stat().st_size > size)
+    rig.signal(w, KILL)
+    hang.unlink()
+    rig.start(w)
+    time.sleep(1.5)  # A leads alone and releases.
+    power_cut(rig, w)
+    power_cut(rig, a)
+    rig.start(w)
+    rig.start(b)
+    time.sleep(2)
+    assert rig.leader() == a, "the other copy leads without the records A released alone"
+    return rig.finish()
+
+
+def torn(rig, rnd):
+    """Both machines lose power while storing. Each drive kept a later part of the last write,
+    not an earlier one. That is no damage. A changed byte in the synced part is."""
+    rig.begin("--rate", 20000, "--count", 20000 * 5)
+    time.sleep(1)
+    for i in range(2):
+        (rig.dir / str(i) / "journal.hang").touch()
+    time.sleep(0.1)
+    for i in range(3):
+        rig.signal(i, KILL)
+    for i in range(2):
+        (rig.dir / str(i) / "journal.hang").unlink()
+        power_cut(rig, i, gap=True)
+    for i in range(3):
+        rig.start(i)
+    result = rig.finish()
+    assert "cut a torn end" in rig.log(9999), "the story needs a torn end"
+    journal = rig.dir / "0" / "journal"
+    data = bytearray(journal.read_bytes())
+    data[len(data) // 2] ^= 1
+    journal.write_bytes(data)
+    rig.start(0)
+    assert rig.up[0].wait(10) == 1 and "is damaged at byte" in rig.log(), "damage to synced bytes was accepted"
+    return result
+
+
+def big(rig, rnd, real=None):
+    """Records as big as a recorder allows, one too big, and a real log if there is one."""
+    results = {}
+    for client, (size, count) in enumerate([(4_200_000, 20), (67_108_863, 2)], 3):
+        rig.begin("--client", client, "--rate", 100, "--count", count, "--size", size)
+        out, err = rig.load.communicate(timeout=60)
+        assert rig.load.returncode == 0, f"{size} bytes: {err}"
+        results[f"{size}_bytes_ms"] = round(json.loads(out)["delay_ns"]["p99"] / 1e6, 1)
+    if real:
+        rig.begin("--client", 5, "--from", real, "--count", 20_000)
+        out, err = rig.load.communicate(timeout=60)
+        assert rig.load.returncode == 0, err
+        results["real"] = json.loads(out)["back"]
+    rig.begin("--client", 9, "--rate", 100, "--count", 1, "--size", 67_108_864, "--give-up-s", 1)
+    rig.load.wait()
+    assert "refused a message from node 9" in rig.log(9999), f"a record was refused without a word: {rig.log()}"
+    return results
+
+
+def witness(rig, rnd):
+    """A witness that is gone must be reported. And without it two healthy copies must go on, even
+    if each has written down that only it may lead."""
+    words = lambda i: rig.roles()[i][1]  # noqa: E731
+    rig.begin("--rate", 5000, "--count", 5000 * 12)
+    time.sleep(0.5)
+    a, w = rig.leader(), 2
+    b = 1 - a
+    rig.signal(w, KILL)
+    rig.wait("the leader to miss the witness", lambda: "NO WITNESS" in words(a))
+    rig.start(w)
+    rig.wait("the leader to hear it again", lambda: "WITNESS" not in words(a))
+    for link, proxy in rig.proxy.items():
+        if a in link:
+            proxy.mode = "close"
+    rig.wait("a takeover", lambda: rig.leader() == b)
+    time.sleep(0.3)
+    rig.signal(w, KILL)
+    rig.signal(b, KILL)
+    rig.wait("the copy left over to say so", lambda: a in rig.roles() and "NO LEADER" in words(a))
+    for proxy in rig.proxy.values():
+        proxy.mode = "open"
+    rig.start(b)
+    rig.wait("the two copies to go on", lambda: not rig.alone() and rig.leader() == b, 5)
+    rig.wait("the leader to miss the witness", lambda: "NO WITNESS" in words(b))
+    return rig.finish()
+
+
+def holes(rig, rnd):
+    """Damage the released log R on one machine in three ways. It must be written again."""
+    rig.begin("--rate", 20000, "--count", 20000 * 6)
+    for step in range(3):
+        time.sleep(1.5)
+        b = 1 - rig.leader()
+        rig.signal(b, KILL)
+        files = sorted(p for p in (rig.dir / str(b)).glob("R-*.log") if any(p.read_bytes()[:8]))
+        old = files[-2]
+        if step < 2:
+            data = bytearray(old.read_bytes())
+            at = len(data) - 12288 + rnd.randrange(4096)
+            data[at : at + 4096] = bytes(4096) if step else bytes(x ^ 1 for x in data[at : at + 4096])
+            old.write_bytes(data)
+        else:
+            old.unlink()
+        rig.start(b)
+        rig.wait("the damage to be reported", lambda n=step: rig.log(9999).count("released log R has") == n + 1)
+        rig.wait("the pair to form again", lambda: not rig.alone())
+    return rig.finish()
+
+
 def measure(rounds):
     """Delay per record and takeover time. One line for each, medians over several rounds."""
 
@@ -426,12 +582,26 @@ def takeovers(settings):
 
 
 TESTS = {"kill": kill, "cut": cut, "split": split, "stale": stale, "chaos": chaos, "halt": halt, "feed": feed}
+TESTS |= {"blank": blank, "unsynced": unsynced, "torn": torn, "big": big, "witness": witness, "holes": holes}
+WATCHED = ("unsynced", "torn")  # These hold back a disk sync, see slow_sync.h. macOS only.
+
+
+def watched_build(build):
+    """pair.cpp again, with slow_sync.h watching its disk syncs."""
+    out = build / "watched"
+    out.mkdir(exist_ok=True)
+    here = Path(__file__).parent
+    subprocess.run(["c++", "-std=c++20", "-O2", "-pthread", "-march=native", "-include", here / "slow_sync.h", here.parent / "src/pair.cpp", "-o", out / "pair"], check=True)
+    shutil.copy(build / "pair_load", out)
+    return out
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("tests", nargs="*", metavar="test", help=", ".join([*TESTS, "measure", "takeovers"]))
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--build", type=Path, default=BUILD)
+    parser.add_argument("--real", type=Path, help="for big: the directory of a real recorder's log A")
     parser.add_argument("--keep", action="store_true", help="keep each run's files")
     parser.add_argument("--rounds", type=int, default=5, help="for measure")
     parser.add_argument("--quiet-ms", type=int, nargs="*", default=[200, 100, 50], help="for takeovers")
@@ -441,7 +611,9 @@ if __name__ == "__main__":
         sys.exit()
     failed = False
     for name in options.tests or TESTS:
-        rig = Rig(build=options.build)
+        rig = Rig(build=watched_build(options.build) if name in WATCHED else options.build)
+        if name == "big":
+            TESTS[name] = lambda rig, rnd: big(rig, rnd, options.real)
         try:
             print(json.dumps({"test": name, "passed": True, **TESTS[name](rig, random.Random(options.seed))}), flush=True)
             rig.close(options.keep)

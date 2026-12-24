@@ -208,6 +208,7 @@ Scenario witness_votes_twice() {
 
 int main(int n, char** a) {
   name_seed_on_crash();
+  setvbuf(stdout, nullptr, _IOLBF, 1 << 16);
   Options o(n, a);
   int failed = 0;
   // Enough runs to find every bug in tests/pair_bugs.py, unless --runs says otherwise.
