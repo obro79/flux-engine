@@ -136,9 +136,11 @@ int main(int argc, char** argv) try {
   if (!args.str("audit").empty()) return audit(dir, args.str("audit"), keep.reports, keep.changes), 0;
 
   need_files(2 * Door::kMost + 64);  // The 64 are for the log and its readers, the price lines and the doors.
-  LogWriter log(dir, 'V', u64(args.num("file-mb")) << 20);  // Also cuts off a half-written last record.
-  Real world(int(args.num("port")), log, int(args.num("feed-port-a")), int(args.num("feed-port-b")), args.num("sync-ms") * 1'000'000);
+  std::filesystem::create_directories(dir);
   auto saved = args.yes("snapshots") ? snapshot::newest(dir, 'V') : nullptr;
+  // Also cuts off a half-written last record, or all from the first damage after the snapshot.
+  LogWriter log(dir, 'V', u64(args.num("file-mb")) << 20, saved ? saved->at : Place{});
+  Real world(int(args.num("port")), log, int(args.num("feed-port-a")), int(args.num("feed-port-b")), args.num("sync-ms") * 1'000'000);
   // Started before our own replay, so that both catch up at the same time.
   Repair helper(int(args.num("repair-port")), dir, 'V', [old = log.seq()](const Rec& r, const Command&) { return r.seq > old; }, saved, keep.changes);
   VenueNode venue(kMaxOrders, keep.reports);
