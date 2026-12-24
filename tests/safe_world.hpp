@@ -341,4 +341,10 @@ void finish(Sim& sim, Truth& truth, bool lost_one) {
   sim.check(w->good() && w->session() == truth.session && w->next() == truth.md.size() + 1, "it healed but the follower is still behind");
   if (sim.failure().empty()) w->compare(truth.md.size());
 }
+// While the old leader is still cut off: has everybody found the new one?
+void all_have_moved(Sim& sim, const Truth& truth) {
+  for (NodeId i = 0; i < 4; i++)
+    if (auto* c = sim.node<Clicker>(kTrade + i); c->program && !c->over)
+      sim.check(c->ready() && sim.node<Machine>(c->machine())->venue.session() == truth.session, "a trader is held by a machine that no longer leads");
+}
 }  // namespace
