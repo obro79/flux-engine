@@ -120,7 +120,8 @@ class Pair : public Node {
       }
     });
     if (good != stored.size()) throw std::runtime_error("storage has a torn end, cut it to whole() first");
-    if (stored.empty()) state_.blank = config_.blank, save(w);
+    if (stored.empty()) state_.whose = me_, state_.blank = config_.blank, save(w);
+    if (state_.whose != me_) throw std::runtime_error("this is the journal of node " + std::to_string(state_.whose) + ", and notes name nodes by number");
     flush(w);  // Rule 1. A killed program leaves bytes it wrote but never synced.
     heard_leader_ = w.now();
     be_patient(w);
