@@ -83,7 +83,7 @@ class FeedNode : public Node {
   // Only a question asked since we moved to this session counts: a session that
   // is over can not answer one, so it can never pass for good.
   void compare_clocks(const Packet& h, i64 now) {
-    if (!h.asked || h.asked < moved_at_) return;
+    if (!h.asked || h.asked < moved_at_ || h.asked > now) return;  // The last: asked before this machine restarted.
     offset_ = h.asked - h.sent;
     timed_ = true;
     time_again_ = now + kTiming;
