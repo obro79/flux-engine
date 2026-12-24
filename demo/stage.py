@@ -158,14 +158,14 @@ class Stage:
 
     def burst(self, run, fault):
         self.set_rate(run, RATES[fault["to"]])
-        fault["fastest"], fault["worst_ms"] = 0, 0.0
+        fault["fastest"] = 0
         end = time.monotonic() + BURST
         while time.monotonic() < end:
             if run.ended.wait(0.2):
                 raise Ended
             fault["fastest"] = max(fault["fastest"], *(self.state.get("saving") or [0]))
-            if set(self.busy) == {"speed"}:  # A delay something else caused is not this fault's.
-                fault["worst_ms"] = max(fault["worst_ms"], self.state.get("behind_ms") or 0)
+            if (late := self.state.get("behind_ms")) is not None:  # Whatever caused it. The line names what overlapped.
+                fault["worst_ms"] = max(fault.get("worst_ms", 0), late)
         self.set_rate(run, NORMAL)
 
     def set_rate(self, run, rate):

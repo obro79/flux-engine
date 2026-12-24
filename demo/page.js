@@ -146,7 +146,7 @@ function recovery(f) {
   if (f.what === "rate")
     return f.step === "broken"
       ? "Running now."
-      : `Ran for 10 seconds. The most a recorder saved in a second was ${whole(f.fastest)}. The furthest behind we saw the engine was ${span(f.worst_ms)}.`;
+      : `Ran for 10 seconds. The most a recorder saved in a second was ${whole(f.fastest)}.${known(f.worst_ms) ? ` The furthest behind we saw the engine was ${span(f.worst_ms)}.` : ""}`;
   if (f.what === "drop") {
     if (f.noticed_ms) return `Noticed after ${span(f.noticed_ms)}.`;
     return f.step === "broken" ? "Waiting for the engine to notice." : "The engine had not noticed after 3 seconds.";
