@@ -121,6 +121,8 @@ class Rig:
         self.exchange.terminate()
         self.exchange.wait(10)
         self.errors.flush()
+        with open(self.dir / "audit", "ab") as audit:
+            audit.write(b"half an answer")  # As an engine killed while writing leaves it. Nobody may read it as one.
         out = subprocess.run([self.build / "tool", "verify", "--dir", self.dir], capture_output=True, text=True)
         assert out.stdout, out.stderr
         result = json.loads(out.stdout)
