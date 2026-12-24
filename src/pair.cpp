@@ -282,6 +282,7 @@ int main(int argc, char** argv) try {
     }
     if (std::string what = node.take_refusal(); !what.empty()) world.complain(what);
     while (log && log->seq() < node.released()) pair::add_released(*log, node);
+    if (log) log->tidy();  // Makes the next files of R on another thread. A pause here would cost the lead.
   }
   return 0;
 } catch (const std::exception& e) {

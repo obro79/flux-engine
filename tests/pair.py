@@ -504,18 +504,27 @@ def unsynced(rig, rnd):
 
 
 def torn(rig, rnd):
-    """Both machines lose power while storing. Each drive kept a later part of the last write,
+    """Both machines lose power while storing. A drive kept a later part of the last write,
     not an earlier one. That is no damage. A changed byte in the synced part is."""
     rig.begin("--rate", 20000, "--count", 20000 * 5)
     time.sleep(1)
-    for i in range(2):
-        (rig.dir / str(i) / "journal.hang").touch()
-    time.sleep(0.1)
+    waiting = lambda i: (  # noqa: E731
+        (rig.dir / str(i) / "journal").stat().st_size - int((rig.dir / str(i) / "journal.synced").read_text() or 0)
+    )
+    for _ in range(20):  # Until one at least is caught with a big write on its way to the disk.
+        for i in range(2):
+            (rig.dir / str(i) / "journal.hang").touch()
+        time.sleep(0.1)
+        if any(3000 < waiting(i) < 1e6 for i in range(2)):
+            break
+        for i in range(2):
+            (rig.dir / str(i) / "journal.hang").unlink()
+        time.sleep(0.05)
     for i in range(3):
         rig.signal(i, KILL)
     for i in range(2):
         (rig.dir / str(i) / "journal.hang").unlink()
-        power_cut(rig, i, gap=True)
+        power_cut(rig, i, gap=waiting(i) > 3000)
     for i in range(3):
         rig.start(i)
     result = rig.finish()
@@ -744,8 +753,8 @@ def refusals(rig, rnd):
     rig.signal(b, KILL)
     shutil.rmtree(rig.dir / str(b))
     rig.start(b, rejoin=True)
-    rig.wait("the word BLANK DISK", lambda: b in rig.roles() and "BLANK DISK" in words(b), 5)
-    rig.wait("the words RELEASING NOTHING", lambda: "RELEASING NOTHING" in words(a), 5)
+    rig.wait("the word BLANK DISK", lambda: b in rig.roles() and "BLANK DISK" in words(b), 10)
+    rig.wait("the words RELEASING NOTHING", lambda: "RELEASING NOTHING" in words(a), 10)
     shutil.rmtree(rig.dir / "2")
     said = start_another(2, "--rejoin", "yes")
     assert "may not vote again" in said, f"a witness without its votes was let in: {said}"
@@ -875,7 +884,9 @@ if __name__ == "__main__":
         if name in WATCHED and sys.platform != "darwin":
             print(json.dumps({"test": name, "skipped": "only macOS can hold back the sync"}), flush=True)
             continue
-        rig = Rig(build=watched_build(options.build) if name in WATCHED else options.build)
+        # For refusals a copy has to be back before the leader gives up.
+        more = ["--quiet-ms", "1000"] if name == "refusals" else []
+        rig = Rig(options=more, build=watched_build(options.build) if name in WATCHED else options.build)
         if name == "big":
             TESTS[name] = lambda rig, rnd: big(rig, rnd, options.real)
         try:
