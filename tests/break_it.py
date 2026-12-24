@@ -27,7 +27,9 @@ BUILD = Path(__file__).parent.parent / "build"
 
 
 class Rig:
-    def __init__(self, count, rate, seed, build=BUILD, engine=(), checkpoints=True, spin=False, tcp=False, file_mb=8):
+    def __init__(
+        self, count, rate, seed, build=BUILD, engine=(), checkpoints=True, spin=False, tcp=False, file_mb=8, pad=0
+    ):
         self.dir = Path(tempfile.mkdtemp(prefix="flux-"))
         self.depth = 25  # How many levels of each final book must be right.
         self.history = self.dir  # Where all the logs are, from the first record on.
@@ -42,7 +44,7 @@ class Rig:
         self.up = {}
         self.exchange = subprocess.Popen(
             [build / "exchange", "--port", self.port, "--seed", str(seed), "--rate", str(rate)]
-            + ["--count", str(count), "--truth", self.dir / "truth", *self.spin],
+            + ["--count", str(count), "--truth", self.dir / "truth", "--pad", str(pad), *self.spin],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, text=True,
         )  # fmt: skip
         for name in ("A", "B", "engine", *(["checkpoint"] if checkpoints else [])):
@@ -318,15 +320,18 @@ def saved(rig, rnd):
     recorder = rig.dir / "recorder"  # The real one, but each sync leaves a note beside the file.
     command = ["c++", "-std=c++20", "-O1", "-march=native", "-pthread", "-include", here / "slow_sync.h"]
     subprocess.run([*command, here.parent / "src/recorder.cpp", "-o", recorder], check=True)
-    rig.kill("A")
-    command = [recorder, "--name", "A", "--port", rig.port, "--file-mb", "1", "--dir", rig.dir, "--sync-ms", "200"]
-    rig.up["A"] = subprocess.Popen(command, stderr=rig.errors)
 
     def used(n):
         file = rig.dir / f"A-{n:08}.log"
         return file.exists() and open(file, "rb").read(8) not in (b"", bytes(8))
 
+    rig.wait("a second file", lambda: used(2))
+    rig.kill("A")
+    command = [recorder, "--name", "A", "--port", rig.port, "--file-mb", "1", "--dir", rig.dir, "--sync-ms", "200"]
+    rig.up["A"] = subprocess.Popen(command, stderr=rig.errors)
     first = max(int(file.name[2:10]) for file in rig.dir.glob("A-*.log") if used(int(file.name[2:10])))
+    # The killed one may not have saved the file before that. Its successor cannot know, so it does.
+    rig.wait("the file before to be saved again", lambda: (rig.dir / f"A-{first - 1:08}.log.synced").exists(), 5)
     late = []
     for n in range(first, first + 6):
         rig.wait(f"file {n + 1}", lambda n=n: used(n + 1))
@@ -337,6 +342,7 @@ def saved(rig, rnd):
             assert (rig.dir / f"A-{n + 1:08}.log.new.synced").exists(), (
                 f"file {n + 1} had its name before it was on the disk"
             )
+            assert (rig.dir / f"A-{n + 1:08}.log.named").exists(), f"the name of file {n + 1} was never saved"
     assert max(late) < 400, f"a finished file waited {max(late)} ms to be saved"
     parts = len(list(rig.dir.glob("A-*.part")))
     assert parts > 2, f"only {parts} files were saved while they were in use"
