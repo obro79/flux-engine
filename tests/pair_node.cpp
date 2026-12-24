@@ -497,14 +497,22 @@ void refilled_copy_remembers() {
   t.go(3000 * kMs);
   expect(t.copy(b)->role() == Pair::Leader, "a copy that had everything did not take over after a restart");
 }
-// Copy b no longer hears the leader, but the witness does. Nobody may be thrown out.
+// Copy 0 no longer hears the leader, but the witness does. Nobody may be thrown out.
+// Copy 0 is the one that loses patience first, before the note "only 1" can stop it.
 void deaf_copy_does_no_harm() {
-  Town t(4);
-  NodeId a = wait_leader(t);
-  t.go(500 * kMs);
-  t.m[a].cut[a ^ 1] = true;
-  t.go(5000 * kMs);
-  expect(t.leader.size() == 1, "a copy that hears nothing threw out a healthy leader");
+  for (u64 seed = 1; seed <= 20; seed++) {
+    Town t(seed);
+    t.go(1000 * kMs);  // The pair forms.
+    if (wait_leader(t) == 0) t.crash(0, false);
+    t.go(1000 * kMs);
+    t.boot(0);
+    t.go(1000 * kMs + i64(seed) * kMs);
+    expect(t.copy(1)->role() == Pair::Leader && !t.copy(1)->alone(), "the story needs copy 1 to lead a whole pair");
+    const size_t leaders = t.leader.size();
+    t.m[1].cut[0] = true;
+    t.go(3000 * kMs);
+    expect(t.leader.size() == leaders, "a copy that hears nothing threw out a healthy leader");
+  }
 }
 // Records never stop coming. A copy that comes back must still become level.
 void catches_up_under_load() {
