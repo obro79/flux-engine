@@ -12,8 +12,11 @@ $(OUT)/%: src/%.cpp $(wildcard src/*.hpp)
 $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
+$(OUT)/%: live/%.cpp $(wildcard src/*.hpp)
+	@mkdir -p $(OUT)
+	$(CXX) $(FLAGS) -Isrc $< -o $@
 TESTS := unit crashes match feed pair_node
-HELPERS := pair_load pair_reader
+HELPERS := pair_load pair_reader look
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
 	bad=0; for t in $(TESTS); do echo "== $$t"; $(OUT)/$$t || bad=1; done; exit $$bad
@@ -25,6 +28,9 @@ sim-planted:
 	python3 tests/sim_planted.py
 demo: all
 	python3 demo/server.py
+# The engine and the exchange at work, on a page. RECORDING=DIR plays a recorder's log A instead of made up prices.
+live: all $(OUT)/look
+	python3 live/show.py $(if $(RECORDING),--recording "$(RECORDING)")
 clean:
 	rm -rf build build-asan
-.PHONY: all tests check clean sim sim-planted demo
+.PHONY: all tests check clean sim sim-planted demo live
