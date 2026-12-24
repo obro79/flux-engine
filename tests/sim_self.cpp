@@ -508,6 +508,9 @@ int reports() {
     refused = true;
   }
   CHECK(refused);
+  Fault lost = hit(Power, 1, kS, 2 * kS, 0, true);
+  lost.left = Nothing;
+  CHECK(describe_fault(lost) == "at 0.100000 s for 100.000000 ms, lose machine, node 1, just before flush 1 from then, leaves nothing of what was not flushed");
   CHECK(!run_once(of("empty", [](Sim&) {}), 1, {}).failure.empty());  // A body that forgot to step.
   return 0;
 }

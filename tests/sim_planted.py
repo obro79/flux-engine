@@ -305,6 +305,9 @@ sim_search.hpp: the search stops early
 sim_search.hpp: any failing seed will do
 -p.failed_seed == bad.load()
 +p.failed_seed != first
+sim_search.hpp: a fault is printed one call off
+-std::to_string(f.calls_later + 1)
++std::to_string(f.calls_later)
 sim_search.hpp: a crash does not name its seed
 -    (void)!write(2, b, 49);
 +
@@ -351,7 +354,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sim_planted") as work:
         began = time.monotonic()
         if said := attempt(("", "sim.hpp", "", ""), work, 600):
-            sys.exit(f"the self-test fails with nothing planted, so nothing can be learned: {said}")
+            why = said.removeprefix("caught: ")
+            sys.exit(f"the self-test fails with nothing planted, so nothing can be learned: {why}")
         patience = 60 + 20 * (time.monotonic() - began)
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             said = list(pool.map(lambda p: attempt(p, work, patience) or "NOT CAUGHT", plants))
