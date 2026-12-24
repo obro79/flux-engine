@@ -113,8 +113,8 @@ auto aside(F f) {
 #endif
     // The future keeps `held` until somebody asks for the result. Move it out, so
     // that what it owns, perhaps a 64 MB mapping, is let go of here and not there.
-    auto f = std::move(held);
-    return f();
+    auto work = std::move(held);
+    return work();
   });
 }
 
