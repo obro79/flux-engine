@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0b0c0e" />
+    <title>Flux · Try to break it</title>
+    <link rel="icon" href="/flux.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/page.css" />
+    <script type="module" src="/page.js"></script>
+  </head>
+  <body data-phase="connecting">
+    <header>
+      <img src="/flux.svg" alt="" width="31" height="28" /><span class="brand">Flux</span>
+      <span class="badge">All prices here are made up</span>
+    </header>
+    <main>
+      <section class="intro" aria-labelledby="title">
+        <div>
+          <h1 id="title">Try to make it lose a message.</h1>
+          <p>
+            A live system that saves every price update from a pretend exchange. Real programs are running behind this
+            page. Break one and watch it recover.
+          </p>
+          <button class="primary" data-what="kill" data-to="A">Kill recorder A</button>
+        </div>
+        <dl class="tally">
+          <div>
+            <dt>Messages sent</dt>
+            <dd id="sent">–</dd>
+          </div>
+          <div>
+            <dt>Messages lost</dt>
+            <dd id="lost">–</dd>
+          </div>
+          <div>
+            <dt>Wrong answers</dt>
+            <dd id="wrong">–</dd>
+          </div>
+          <p id="checked">Waiting for the first check.</p>
+        </dl>
+      </section>
+
+      <p class="now" id="now" data-tone="wait" role="status">Connecting.</p>
+      <p class="refused" id="refused" role="alert"></p>
+
+      <div class="desk">
+        <section class="map" aria-label="The system, and ways to break it">
+          <article class="node exchange">
+            <h2>Pretend exchange</h2>
+            <p>Sends each update down two feeds.</p>
+            <p class="figure"><b id="rate">–</b> messages a second</p>
+            <h3>Speed it up for 10 seconds</h3>
+            <div class="buttons">
+              <button data-what="rate" data-to="10000" aria-label="10,000 messages a second">10,000</button>
+              <button data-what="rate" data-to="50000" aria-label="50,000 messages a second">50,000</button>
+            </div>
+            <h3>Hit both feeds at once</h3>
+            <p class="small">This one really loses them. No copy is left.</p>
+            <div class="buttons">
+              <button data-what="drop" data-to="both">Drop 100 messages on both</button>
+            </div>
+          </article>
+
+          <article class="node lane" id="partA">
+            <h2>Recorder A <span class="state"></span></h2>
+            <p>Saves every message from feed A.</p>
+            <p class="figure"><b data-saving="0">–</b> records saved a second</p>
+            <div class="buttons">
+              <button data-what="kill" data-to="A">Kill recorder A</button>
+              <button data-what="cut" data-to="A">Cut feed A</button>
+              <button data-what="drop" data-to="A" aria-label="Drop 100 messages on feed A">Drop 100</button>
+              <button data-what="damage" data-to="A" aria-label="Damage a message on feed A">Damage one</button>
+            </div>
+          </article>
+
+          <article class="node lane" id="partB">
+            <h2>Recorder B <span class="state"></span></h2>
+            <p>Saves the same messages again from feed B.</p>
+            <p class="figure"><b data-saving="1">–</b> records saved a second</p>
+            <div class="buttons">
+              <button data-what="kill" data-to="B">Kill recorder B</button>
+              <button data-what="cut" data-to="B">Cut feed B</button>
+              <button data-what="drop" data-to="B" aria-label="Drop 100 messages on feed B">Drop 100</button>
+              <button data-what="damage" data-to="B" aria-label="Damage a message on feed B">Damage one</button>
+            </div>
+          </article>
+
+          <article class="node engine" id="partEngine">
+            <h2>Engine <span class="state"></span></h2>
+            <p>Works out the best price.</p>
+            <p class="figure"><b id="behind">–</b> behind</p>
+            <p class="small">Age of the newest message it has used. 1&nbsp;ms is a thousandth of a second.</p>
+            <svg id="chart" role="img" aria-label="How far behind the engine was over the last minute"></svg>
+            <div class="buttons">
+              <button data-what="kill" data-to="engine">Kill the engine</button>
+              <button data-what="freeze" data-to="engine">Freeze it</button>
+            </div>
+          </article>
+        </section>
+
+        <section class="log" aria-labelledby="logTitle">
+          <h2 id="logTitle">What broke, and what happened next</h2>
+          <p id="empty">Nothing yet. Press any button above.</p>
+          <ol id="faults"></ol>
+        </section>
+
+        <section class="book" aria-labelledby="bookTitle">
+          <h2 id="bookTitle">Bitcoin <span>made-up prices</span></h2>
+          <div class="cost">
+            <p>Cost to buy one now</p>
+            <b id="cost">–</b>
+            <p class="small" id="costNote">Cheapest way across four pretend exchanges.</p>
+          </div>
+          <table>
+            <caption id="bookAge">Buyers and sellers on the first exchange.</caption>
+            <thead>
+              <tr>
+                <th scope="col">Price (USD)</th>
+                <th scope="col">Amount (BTC)</th>
+              </tr>
+            </thead>
+            <tbody id="asks" aria-label="People selling"></tbody>
+            <tbody id="gap"></tbody>
+            <tbody id="bids" aria-label="People buying"></tbody>
+          </table>
+        </section>
+      </div>
+
+      <details>
+        <summary>How are these numbers measured?</summary>
+        <p>
+          About once a second a separate program reads both recordings from the start. It looks for any message that is in
+          neither one. It also works out a sample of the engine’s past answers again and compares them. That is where the
+          three totals come from, and they include earlier runs since this page’s server started.
+        </p>
+        <p>
+          The engine’s “behind” figure and the cost to buy are read live, five times a second. Recovery times come from a
+          clock that starts when the button is pressed or the program is restarted. They include up to about 10
+          thousandths of a second of looking.
+        </p>
+        <p>
+          What this promises: if one recorder or one feed fails, nothing is lost. If both miss the same message, it is
+          gone, and the page says so. It runs on one computer, so it does not show what happens if that computer loses
+          power.
+        </p>
+      </details>
+    </main>
+  </body>
+</html>
