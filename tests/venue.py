@@ -486,8 +486,8 @@ def crowd(rig, rnd):
     rig.kill()
     truth = rig.audit()
     # Where even asking for more is not allowed, it must not start.
-    poor = rig.run("venue", "--dir", rig.dir / "other", files="-n 300")
-    assert poor.wait(10) == 1 and "may not open" in rig.log()
+    rig.venue = rig.run("venue", "--dir", rig.dir / "other", files="-n 300")
+    assert rig.venue.wait(10) == 1 and "may not open" in rig.log()
     return {
         "open": len(idle),
         "turned_away": turned_away,
@@ -704,10 +704,12 @@ def power(rig, rnd):
     # A file finished long ago that can not be read, or not all of it, is no power cut. Then it must not start.
     first = log / "V-00000001.log"
     first.chmod(0)
-    assert rig.run("venue", "--dir", log, "--file-mb", 1).wait(10) == 1, "it started without the beginning of its log"
+    rig.venue = rig.run("venue", "--dir", log, "--file-mb", 1)
+    assert rig.venue.wait(10) == 1, "it started without the beginning of its log"
     first.chmod(0o644)
     first.write_bytes(first.read_bytes()[:500_000].ljust(first.stat().st_size, b"\0"))
-    assert rig.run("venue", "--dir", log, "--file-mb", 1).wait(10) == 1, "it started with a hole in its log"
+    rig.venue = rig.run("venue", "--dir", log, "--file-mb", 1)
+    assert rig.venue.wait(10) == 1, "it started with a hole in its log"
     return {"cuts": len(cuts), "commands": truth["commands"]}
 
 
