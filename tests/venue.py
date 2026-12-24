@@ -64,8 +64,18 @@ def call(port, who=0, buffer=None):
     return s
 
 
+def read(s, n):
+    """Exactly n bytes."""
+    parts = []
+    while n:
+        parts.append(s.recv(min(n, 1 << 20)))
+        assert parts[-1], "the exchange hung up"
+        n -= len(parts[-1])
+    return b"".join(parts)
+
+
 def hear(s):
-    return Report._make(REPORT.unpack(s.recv(REPORT.size, socket.MSG_WAITALL)))
+    return Report._make(REPORT.unpack(read(s, REPORT.size)))
 
 
 def answers(s, n):
@@ -477,11 +487,7 @@ def flood(rig, rnd, levels=60_000):
     def ask(s):
         t = time.time()
         s.sendall(question(4))
-        left = PACKET.size + levels * CHANGE.size
-        while left:
-            more = len(s.recv(min(left, 1 << 20)))
-            assert more, "the polite client was cut off"
-            left -= more
+        read(s, PACKET.size + levels * CHANGE.size)
         return (time.time() - t) * 1000
 
     alone, before, most, waits = min(ask(polite) for _ in range(5)), memory(), 0, []
@@ -527,7 +533,7 @@ def sweep(rig, rnd, orders=300_000):
     taker.sendall(b"".join(command(MARKET, i + 1, 2, qty=orders) for i in range(big)))
     with concurrent.futures.ThreadPoolExecutor() as pool:
         # Each is accepted, trades 1000 times, and has the rest canceled.
-        reading = pool.submit(taker.recv, big * (MOST_TRADES + 2) * REPORT.size, socket.MSG_WAITALL)
+        reading = pool.submit(read, taker, big * (MOST_TRADES + 2) * REPORT.size)
         while not reading.done():
             look("during")
         heard = [Report._make(r) for r in REPORT.iter_unpack(reading.result())]
