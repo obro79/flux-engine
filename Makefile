@@ -17,8 +17,8 @@ tests: $(TESTS:%=$(OUT)/%)
 check: all tests
 	set -e; for t in $(TESTS); do echo "== $$t"; $(OUT)/$$t; done
 # The failure simulator: checks itself, then the pair, then the exchange.
-sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed
-	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000
+sim: $(OUT)/sim_self $(OUT)/sim_attack $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed
+	$(OUT)/sim_self && $(OUT)/sim_attack && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000
 # Breaks the simulator one line at a time. Its own test has to notice each time.
 sim-planted:
 	python3 tests/sim_planted.py

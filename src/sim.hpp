@@ -4,7 +4,8 @@
 // for byte. The things that go wrong are a list of Faults made from the seed
 // before the run starts, so a failing run can be cut down by leaving faults out.
 // Each message's luck depends only on the seed, the link and how many messages
-// that link has carried. Removing one fault does not reroll the others.
+// that link has carried. Removing one fault does not reroll the others. Neither
+// does the answer to one question about a fault decide another: see Question.
 //
 // What is pretended:
 //   program killed    Memory is gone, storage is kept. It can die between any
@@ -15,8 +16,8 @@
 //                     happen while the program is already down.
 //   machine frozen    Time jumps between two calls to the World.
 //   machine slow      Each message or wake takes longer. The rest queue up.
-//   clock drift       A node's clock runs fast or slow. No two nodes agree on
-//                     what time it is even without this.
+//   clock drift       A machine's clock runs fast or slow, whatever happens to
+//                     its program. No two agree on the time even without this.
 // Not pretended: altered messages, storage that forgets what was flushed or
 // keeps the end of a flush that was cut short, full disks, threads inside a
 // node, and two nodes sharing one machine. In one very long piece of work a
