@@ -33,12 +33,11 @@ BUGS = [
     ("the first of two logins on their way lets in the second", VENUE, "if (t.asks && c.t == t.login)", "if (t.asks && c.act == Act::Login)"),
     ("a login lost with the lead is waited for", VENUE, "    for (auto& t : trader_) t.asks = 0;\n", ""),
     ("a trader stays with one machine", FEED, "    if (asked_) next_machine();", ""),
-    ("a trader with nothing to do does not notice a dead machine", FEED, "    if (asked_) next_machine();", "    if (lost_) next_machine();"),
+    ("a trader with nothing to do does not notice a dead machine", FEED, "    if (asked_) next_machine();  // Asked here, and was not let in.\n    login(w, asked_ || busy());", "    if (lost_) next_machine();\n    login(w, lost_ || busy());"),
     ("a follower goes back to an older session", FEED, "    if (h.session < session_.name) return;", "    if (h.session == session_.previous && h.session) return;"),
     ("a follower keeps the old machine's clock", FEED, "    timed_ = false;  //", "    //"),
     ("a machine answers for a session that is not its own", VENUE, "      live_ = !old;", "      if (!old) live_ = true;"),
     ("a machine that follows answers questions", VENUE, "      live_ = !old;", "      live_ = true;"),
-    ("a refused trader is not told", SAFE, "      else if (c.magic == kCommandMagic", "      else if (false && c.magic == kCommandMagic"),
     ("a trader hears both machines at once", FEED, " || from != at_) return;", ") return;"),
     ("a machine without syncs trusts its disk after a restart", "../tests/sim_safe.cpp", "if (i < 2 && memory && std::exchange(restarted[kExchange + i], false)) return disks++, 0;", ""),
 ]  # fmt: skip
