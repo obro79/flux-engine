@@ -61,11 +61,14 @@ class Prices:
         self.at = 1  # The next change to use.
         self.book = ({}, {})
         self.trades = deque(maxlen=12)
+        self.level = 0  # When no change was missing.
 
     def read(self):
         f = self.follower
         if f.error:
             raise f.error
+        if f.next > f.newest:
+            self.level = programs.now_ns()
         changes = [venue.CHANGE.unpack(f.changes[n]) for n in range(self.at, f.next)]
         # Several changes can come from one order. Up to the last of them the book is half way.
         while changes and not changes[-1][2]:
@@ -80,6 +83,10 @@ class Prices:
             self.at += 1
         for n in range(self.at - 60_000, self.at - 50_000):  # Long done with. A copy can not come this late.
             f.changes.pop(n, None)
+
+    def behind_ms(self):
+        """Since every change that the exchange had sent was here."""
+        return (programs.now_ns() - self.level) / 1e6
 
     def age_ms(self):
         """Since the machine that leads last said that it does."""
