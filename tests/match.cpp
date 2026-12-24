@@ -362,16 +362,16 @@ void speed() {
       run(0, from);  // Warm up.
       u64 before = allocations;
       events = 0;
-      i64 t = fine_ns();
+      i64 t = now_ns();
       run(from, slowly);
-      double count = double(slowly - from), seconds = double(fine_ns() - t) / 1e9;
+      double count = double(slowly - from), seconds = double(now_ns() - t) / 1e9;
       u64 made = events, asked = allocations - before;
       Histogram each;
       for (size_t i = slowly; i < commands.size(); i++) {
-        i64 a = fine_ns();
+        i64 a = now_ns();
         out.clear();
         m.apply(commands[i], out);
-        each.add(fine_ns() - a);
+        each.add(now_ns() - a);
       }
       size_t resting = m.resting();
       Matcher again;  // Once more, not timed, to say what was in the mix.
@@ -403,9 +403,9 @@ void speed() {
   for (int round = 0; round < 1000; round++) {
     for (u32 i = 0; i < kMaxTrades; i++) out.clear(), m.apply({0, ++id, 0, 0, 1000 + i * 100, 1, 1, Act::Limit, 1, 0}, out);
     out.clear();
-    i64 a = fine_ns();
+    i64 a = now_ns();
     m.apply({0, id, 0, 0, 0, kMaxTrades, 2, Act::Market, 0, 0}, out);
-    each.add(fine_ns() - a);
+    each.add(now_ns() - a);
   }
   printf("{\"commands\":\"%u trades each\",\"one_command_ns\":%s}\n", kMaxTrades, each.json().c_str());
 }

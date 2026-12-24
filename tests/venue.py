@@ -13,6 +13,7 @@ import argparse
 import collections
 import concurrent.futures
 import json
+import os
 import random
 import resource
 import shutil
@@ -51,7 +52,8 @@ def command(act, number, who, price=5000, qty=1, side=0, target=0, program=0):
 
 
 def call(port, who=0, buffer=None):
-    """A plain connection, logged in if `who` is given. Has to be used at least every five seconds."""
+    """A plain connection, logged in if `who` is given. Has to be used at least every five seconds.
+    Every program here that gives no name is called 0, so they all count as one program."""
     s = socket.socket()
     if buffer:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, buffer)
@@ -76,6 +78,14 @@ def read(s, n):
 
 def hear(s):
     return Report._make(REPORT.unpack(read(s, REPORT.size)))
+
+
+def gone(s):
+    """Whether the exchange hung up."""
+    try:
+        return s.recv(1) == b""
+    except ConnectionError:
+        return True
 
 
 def answers(s, n):
@@ -149,8 +159,14 @@ class Rig:
         assert out.returncode == 0, out.stderr
         read = lambda name: (self.dir / f"truth.{name}").read_bytes()  # noqa: E731
         self.commands = collections.defaultdict(list)
+        programs = collections.defaultdict(list)
         for c in COMMAND.iter_unpack(read("commands")):
-            self.commands[c[6]].append(c)
+            if c[6] and c[3] not in programs[c[6]][-1:]:
+                assert c[3] not in programs[c[6]], f"trader {c[6]}: a program that was replaced came back"
+                assert c[7] == LOGIN or c[3] == 0, "a new program traded without its login in the log"
+                programs[c[6]].append(c[3])
+            if c[7] != LOGIN or c[6] == 0:
+                self.commands[c[6]].append(c)
         self.reports = collections.defaultdict(list)
         for r in map(Report._make, REPORT.iter_unpack(read("reports"))):
             self.reports[r.trader].append(r)
@@ -187,7 +203,9 @@ class Trader(threading.Thread):
             while self.answered < self.count:
                 try:
                     self.talk()
-                except (ConnectionError, socket.timeout):
+                except (
+                    OSError
+                ):  # Broken connections and time-outs. macOS also says "invalid argument" for a broken one.
                     time.sleep(0.005)
         except Exception as e:  # Shown by the main thread.
             self.error = e
@@ -197,7 +215,7 @@ class Trader(threading.Thread):
             self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.data = b""
             session = self.told[-1].session if self.told else 0
-            self.sock.sendall(command(LOGIN, len(self.told), self.who, target=session))
+            self.sock.sendall(command(LOGIN, len(self.told), self.who, target=session, program=self.program))
             hello = self.next()
             while hello.number:
                 self.hear(hello)
@@ -359,31 +377,38 @@ def lose(rig, rnd):
     rig.watch("clean")
     rig.watch("lossy_a", "--lose-a", 300)
     rig.watch("no_a", "--lose-a", 1000, "--lose-b", 20)
+    rig.watch("no_b", "--lose-a", 20, "--lose-b", 1000)
     rig.watch("lossy_both", "--lose-a", 100, "--lose-b", 100, "--lose-both", 50)
 
     def during():
         time.sleep(0.2)
-        if len(rig.watchers) < 9:
+        if len(rig.watchers) < 10:
             rig.watch(f"late_{len(rig.watchers)}", "--lose-both", 20)
 
     truth = settle(rig, play(rig, rnd, 60_000, during))
     seen = truth["watchers"]
-    assert seen["clean"]["thrown"] == 0 and seen["no_a"]["thrown"] > 0 and seen["lossy_both"]["asked"] > 0
+    assert seen["clean"]["thrown"] == 0 and seen["lossy_both"]["asked"] > 0
+    assert seen["no_a"]["thrown"] > 0 and seen["no_b"]["thrown"] > 0
     late = [w["from"] for n, w in seen.items() if n.startswith("late")]
     assert late and max(late) > 1000, f"nobody joined late: {late}"
     return truth
 
 
 def rude(rig, rnd):
-    """Nonsense, stolen names, old connections and readers who never read."""
+    """Nonsense, stolen names, replaced programs and readers who never read."""
 
-    def say(s, act, number, who=9, target=0):
-        s.sendall(command(act, number, who, target=target))
+    def say(s, act, number, who=9, target=0, program=1):
+        s.sendall(command(act, number, who, target=target, program=program))
+
+    def turned_away(act, number, why, **kw):
+        s = call(rig.port)
+        say(s, act, number, **kw)
+        assert hear(s).why == why
+        assert gone(s), "a connection that is not logged in was left open"
 
     rig.ready()
+    turned_away(LIMIT, 1, NOT_LOGGED_IN)
     a = call(rig.port)
-    say(a, LIMIT, 1)
-    assert hear(a).why == NOT_LOGGED_IN
     say(a, LOGIN, 0)
     assert hear(a).what == WELCOME
     say(a, LIMIT, 2)
@@ -393,41 +418,42 @@ def rude(rig, rnd):
     assert first.what == ACCEPTED and first.session
     say(a, LIMIT, 1)
     assert hear(a).why == ALREADY_DONE
+    turned_away(LOGIN, 1, UNKNOWN_REPORT, target=first.session + 1)
+    turned_away(LOGIN, 5, UNKNOWN_REPORT, target=first.session)  # Knows more than the log.
     b = call(rig.port)
-    say(b, LOGIN, 1, target=first.session + 1)
-    assert hear(b).why == UNKNOWN_REPORT
-    say(b, LOGIN, 5, target=first.session)
-    assert hear(b).why == UNKNOWN_REPORT, "a trader who knows more than the log was let in"
-    say(b, LOGIN, 0)
+    say(b, LOGIN, 0, program=2)
     assert hear(b).what == WELCOME and hear(b).what == ACCEPTED
     say(a, LIMIT, 2)
-    assert hear(a).why == TAKEN_OVER, "an old connection could still trade"
-    say(a, LOGIN, 0)
-    assert hear(a).why == TAKEN_OVER, "an old connection could take the trader number back"
+    assert hear(a).why == TAKEN_OVER and gone(a), "a replaced program could still trade"
+    turned_away(LOGIN, 0, TAKEN_OVER)
+    rig.kill()
+    rig.start()
+    rig.ready()
+    turned_away(LOGIN, 0, TAKEN_OVER)
+    b = call(rig.port)
+    say(b, LOGIN, 1, target=first.session, program=2)
+    assert hear(b).what == WELCOME
     for number, act in ((2, BEGIN), (3, LOGIN + 2), (4, 255)):  # The first is the exchange's own mark for a start.
-        say(b, act, number)
+        say(b, act, number, program=2)
         r = hear(b)
         assert (r.request, r.what, r.why) == (number, REJECTED, BAD_COMMAND), r
-        say(b, act, number)
+        say(b, act, number, program=2)
         assert hear(b).why == ALREADY_DONE
-    say(b, LIMIT, 1 << 40, who=0)  # Not a trader. No answer, and no harm.
-    c = call(rig.port)
-    c.sendall(rnd.randbytes(4000))
-    try:
-        assert c.recv(1) == b"", "nonsense was answered"
-    except ConnectionResetError:
-        pass
+    for nonsense in (command(LIMIT, 1, 0), command(LOGIN, 0, 0), command(BEGIN, 1, 256), rnd.randbytes(4000)):
+        c = call(rig.port)
+        c.sendall(nonsense)
+        assert gone(c), "nonsense was answered"
     # Asks for its whole history again and again, and never reads a byte of it.
     lazy = call(rig.port, buffer=4096)
     say(lazy, LOGIN, 0, who=1)
     crowd = play(rig, rnd, 20_000, lambda: time.sleep(0.05))
     truth = settle(rig, crowd)
-    assert len(rig.commands[0]) == 1 and len(rig.commands[9]) == 4, "a session mark that the exchange did not write"
+    assert len(rig.commands[0]) == 2 and len(rig.commands[9]) == 4, "a session mark that the exchange did not write"
     return truth
 
 
 def crowd(rig, rnd):
-    """More idle connections than the exchange will hold, on both ports, while it goes on trading and changing log files."""
+    """More idle connections than the exchange will hold, on both ports. Trading and changing log files go on."""
     rig.ready()
     trader, number = call(rig.port, 1), 0
     idle = [call(port) for port in (rig.port, rig.ports[3]) for _ in range(MOST_CONNECTIONS + 50)]
@@ -460,9 +486,15 @@ def crowd(rig, rnd):
     rig.kill()
     truth = rig.audit()
     # Where even asking for more is not allowed, it must not start.
-    poor = rig.run("venue", "--dir", rig.dir / "other", files="-n 300")
-    assert poor.wait(10) == 1 and "may not open" in rig.log()
-    return {"open": len(idle), "turned_away": turned_away, "log_files": files, "slowest_100_ms": round(worst, 1), "commands": truth["commands"]}
+    rig.venue = rig.run("venue", "--dir", rig.dir / "other", files="-n 300")
+    assert rig.venue.wait(10) == 1 and "may not open" in rig.log()
+    return {
+        "open": len(idle),
+        "turned_away": turned_away,
+        "log_files": files,
+        "slowest_100_ms": round(worst, 1),
+        "commands": truth["commands"],
+    }
 
 
 def question(kind, first=0, count=0, session=0):
@@ -472,7 +504,7 @@ def question(kind, first=0, count=0, session=0):
 
 
 def flood(rig, rnd, levels=60_000):
-    """Clients ask for thousands of snapshots and read none of them. Another asks politely."""
+    """Clients ask for snapshots, some for thousands of them, and read none. Others ask politely."""
     rig.ready()
     s = call(rig.port, 1)
     for at in range(0, levels, 1000):
@@ -482,32 +514,204 @@ def flood(rig, rnd, levels=60_000):
     def memory():
         return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(rig.venue.pid)])) // 1024
 
-    polite = call(rig.ports[3])
+    class Polite:
+        """Cut off, it comes back and asks again, as FeedNode does. All of that counts as waiting."""
 
-    def ask(s):
-        t = time.time()
-        s.sendall(question(4))
-        read(s, PACKET.size + levels * CHANGE.size)
-        return (time.time() - t) * 1000
+        def __init__(self):
+            self.sock = call(rig.ports[3])
 
-    alone, before, most, waits = min(ask(polite) for _ in range(5)), memory(), 0, []
-    # One answer for each would be 384 MB. Small buffers, because the machine's network memory is shared.
+        def ask(self):
+            t = time.time()
+            while True:
+                try:
+                    self.sock.settimeout(20)
+                    self.sock.sendall(question(4))
+                    read(self.sock, PACKET.size + levels * CHANGE.size)
+                    return (time.time() - t) * 1000
+                except (AssertionError, ConnectionError):
+                    self.sock = call(rig.ports[3])
+
+    polite = Polite()
+    alone, before, waits = min(polite.ask() for _ in range(5)), memory(), []
+    # One answer for each would be 760 MB. Small buffers, because the machine's network memory is shared.
+    bad = [call(rig.ports[3], buffer=8192) for _ in range(400)]
+    late = Polite()
+    for b in bad:
+        b.sendall(question(4))
+    last_in_line = late.ask()  # Everyone else came first and asked first.
+    # 400 answers for people who are cut off after 50 ms, 33 at a time, and the work of making them.
+    assert last_in_line < 1500 + len(bad) * alone, f"who came last waited {last_in_line:.0f} ms"
+    for b in bad:
+        b.close()
     bad = [call(rig.ports[3], buffer=8192) for _ in range(200)]
     for b in bad:
-        ask(b)  # It reads this one. The exchange must not keep the room it took.
-        ask(polite)
-    most = memory()
-    began = time.time()
+        b.sendall(question(4))
+        read(b, PACKET.size + levels * CHANGE.size)  # The exchange must not keep the room this took.
+        polite.ask()
+    most, began = memory(), time.time()
     for b in bad:
         b.sendall(question(4) * 1000)
     while time.time() - began < 2:
-        waits.append(ask(polite))
+        waits.append(polite.ask())
         most = max(most, memory())
         time.sleep(0.01)
     assert most - before < 200, f"the exchange grew from {before} to {most} MB"
     middle = statistics.median(waits)
     assert middle < 300, f"a polite client waited {middle:.0f} ms"
-    return {"memory_mb": [before, most], "polite_ms": {"alone": round(alone, 1), "median": round(middle, 1), "worst": round(max(waits), 1)}}
+    show = {"alone": alone, "last_in_line": last_in_line, "median": middle, "worst": max(waits)}
+    return {"memory_mb": [before, most], "polite_ms": {k: round(v, 1) for k, v in show.items()}}
+
+
+SPAM = """
+import select, socket, sys, time
+sys.path.insert(0, sys.argv[1])
+from venue import LIMIT, LOGIN, call, command
+port, count, logged_in = map(int, sys.argv[2:])
+def open_one(i):
+    s = call(port)
+    if logged_in:
+        s.sendall(command(LOGIN, 0, 2 + i))
+    s.setblocking(False)
+    return s
+line = {i: open_one(i) for i in range(count)}
+text = [command(LIMIT, 0 if logged_in else 1, 2 + i % 250) * 1300 for i in range(count)]
+at = [0] * count
+print("ready", flush=True)
+end = time.time() + 5
+while time.time() < end:
+    for i, s in line.items():
+        try:
+            try:
+                while s.recv(65536):
+                    pass
+            except BlockingIOError:
+                pass
+            at[i] = (at[i] + s.send(text[i][at[i] :])) % len(text[i])
+        except BlockingIOError:
+            pass
+        except OSError as e:
+            if e.errno == 55:  # The whole machine is short of buffers.
+                continue
+            s.close()
+            try:
+                line[i], at[i] = open_one(i), 0
+            except OSError:
+                pass
+"""
+
+
+def spam(rig, rnd):
+    """Hundreds of connections send commands without a pause. Half the time they never log in. Then they do,
+    each as another trader, and send numbers that are used up."""
+    rig.ready()
+    s, number, middle = call(rig.port, 1), 0, {}
+    for name, count, logged_in in (("alone", 0, 0), ("strangers", 500, 0), ("traders", 250, 1)):
+        if count:
+            command_line = [sys.executable, "-c", SPAM, Path(__file__).parent, rig.port, count, logged_in]
+            other = subprocess.Popen([str(x) for x in command_line], stdout=subprocess.PIPE)
+            other.stdout.readline()
+        took, end = [], time.time() + 3
+        while time.time() < end:
+            number += 1
+            t = time.time()
+            s.sendall(command(LIMIT, number, 1))
+            answers(s, 1)
+            took.append((time.time() - t) * 1000)
+        middle[name] = [round(x, 2) for x in (statistics.median(took), max(took))]
+        if count:
+            assert other.wait() == 0
+        assert middle[name][0] < 20, f"an honest trader's orders took {middle}"
+    return {"median_and_worst_ms": middle}
+
+
+def hung(rig, rnd):
+    """A program hangs until its connection is closed. A new one takes its place. Then the old one wakes up."""
+    rig.ready()
+    options = ("--role", "move", "--trader", 1, "--rate", 100)
+    old = rig.run("venue_client", *options, stdout=subprocess.DEVNULL)
+    time.sleep(1)
+    old.send_signal(signal.SIGSTOP)
+    new = rig.run("venue_client", *options, stdout=subprocess.DEVNULL)
+    try:
+        time.sleep(6.5)
+        assert new.poll() is None, "the new one never got going"
+        old.send_signal(signal.SIGCONT)
+        assert old.wait(5) == 1 and "another program is using" in rig.log()
+        time.sleep(0.5)
+        assert new.poll() is None, "the old program stopped its replacement"
+    finally:
+        for p in (old, new):
+            p.kill()
+            p.wait()
+    rig.kill()
+    return rig.audit()
+
+
+def power(rig, rnd):
+    """The machine loses power, again and again. At most the last second may be gone, and the exchange must start."""
+    rig.kill()
+    build = ["c++", "-std=c++20", "-pthread", "-march=native", "-O1", "-include", "tests/disk_copy.h"]
+    subprocess.run(
+        [*build, "src/venue.cpp", "-o", rig.build.resolve() / "venue_disk_copy"], cwd=BUILD.parent, check=True
+    )
+    shutil.rmtree(rig.dir / "log", ignore_errors=True)
+    log, copy = rig.dir / "log", rig.dir / "disk"
+    copy.mkdir()
+    environment = {**os.environ, "DISK_COPY": str(copy)}
+
+    def start():
+        rig.venue = rig.run("venue_disk_copy", "--dir", log, "--file-mb", 1, env=environment, stdout=subprocess.DEVNULL)
+        rig.ready()
+
+    def say(n):
+        nonlocal number
+        s.sendall(b"".join(command(LIMIT, number + i + 1, 1) for i in range(n)))
+        answers(s, n)
+        number += n
+        told.append((time.time(), number))
+
+    safe, cuts = 0, ("quiet", "busy", "quiet", "busy", "stopped")
+    for when in cuts:
+        start()
+        s = call(rig.port)
+        s.sendall(command(LOGIN, 0, 1))
+        hello = hear(s)
+        number, told = hello.order, [(0, hello.order)]
+        read(s, hello.request * REPORT.size)
+        assert number >= safe, f"{safe - number} commands from before the last second are gone"
+        # A little more than one file holds, and then so few that the next file is not full for a long time.
+        for _ in range(12):
+            say(1000)
+        end = time.time() + rnd.uniform(1.6, 3)
+        while time.time() < end:
+            say(1000 if when == "busy" else 1)
+            time.sleep(0.01)
+        if when == "stopped":  # Asked to stop first. Then nothing at all may be gone.
+            rig.venue.terminate()
+            assert rig.venue.wait(10) == 0
+            safe = number
+        else:
+            rig.kill()
+            safe = max(n for t, n in told if t < time.time() - 1.5)  # Half a second for the disk itself.
+        for f in log.glob("V-*.log"):
+            saved = copy / str(f.stat().st_ino)
+            f.write_bytes((saved.read_bytes() if saved.exists() else b"").ljust(f.stat().st_size, b"\0"))
+            saved.write_bytes(f.read_bytes())
+    start()
+    time.sleep(0.2)
+    rig.kill()
+    truth = rig.audit()
+    assert len(rig.commands[1]) == safe
+    # A file finished long ago that can not be read, or not all of it, is no power cut. Then it must not start.
+    first = log / "V-00000001.log"
+    first.chmod(0)
+    rig.venue = rig.run("venue", "--dir", log, "--file-mb", 1)
+    assert rig.venue.wait(10) == 1, "it started without the beginning of its log"
+    first.chmod(0o644)
+    first.write_bytes(first.read_bytes()[:500_000].ljust(first.stat().st_size, b"\0"))
+    rig.venue = rig.run("venue", "--dir", log, "--file-mb", 1)
+    assert rig.venue.wait(10) == 1, "it started with a hole in its log"
+    return {"cuts": len(cuts), "commands": truth["commands"]}
 
 
 def sweep(rig, rnd, orders=300_000):
@@ -550,7 +754,8 @@ def sweep(rig, rnd, orders=300_000):
     return {"taken_between": between, "median_ms": middle, "worst_ms": {k: round(max(v), 1) for k, v in waits.items()}}
 
 
-TESTS = {"kill": kill, "lose": lose, "rude": rude, "crowd": crowd, "flood": flood, "sweep": sweep}
+ALL = (kill, lose, rude, hung, power, crowd, spam, flood, sweep)
+TESTS = {test.__name__: test for test in ALL}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -559,7 +764,9 @@ if __name__ == "__main__":
     parser.add_argument("--build", type=Path, default=BUILD)
     parser.add_argument("--keep", action="store_true", help="keep each run's files")
     options = parser.parse_args()
-    resource.setrlimit(resource.RLIMIT_NOFILE, (4096, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))  # For our own sockets.
+    resource.setrlimit(
+        resource.RLIMIT_NOFILE, (4096, resource.getrlimit(resource.RLIMIT_NOFILE)[1])
+    )  # For our own sockets.
     failed = False
     for name in options.tests or TESTS:
         rig = Rig(options.build)

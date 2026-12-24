@@ -8,6 +8,7 @@
 
 #include "feed.hpp"
 #include "venue.hpp"
+#include "venue_net.hpp"
 using namespace flux;
 
 #define CHECK(x) \
@@ -142,8 +143,22 @@ struct Pretend {
     if (old->second->over || !old->second->left) return;
     u16 who = old->second->who;
     u32 left = old->second->left;
-    if (rnd.below(2)) old->second->over = true, node.erase(old->first);
+    const u64 fate = rnd.below(3);
+    if (fate == 0) old->second->over = true, node.erase(old->first);
     add_trader(who, left);
+    if (fate == 1) reconnect(old->first);
+  }
+  // It hung for so long that its connection was closed. It comes back on a new
+  // one, with a higher number than the program that replaced it.
+  void reconnect(NodeId old) {
+    NodeId id = next_id++;
+    node.erase(old);
+    auto c = clickers.extract(old);
+    c.key() = id;
+    clickers.insert(std::move(c));
+    seat[id] = std::make_unique<Seat>(this, id);
+    node[id] = clickers[id].get();
+    clickers[id]->login(*seat[id]);
   }
   void maybe_crash(NodeId who) {
     if (who == kExchange && rnd.below(100'000) < crash) throw Crash{};
@@ -220,7 +235,8 @@ struct Pretend {
         // Never called good while a known change is missing or the exchange is silent.
         CHECK(!x.good() || (x.next() > x.known[x.session()] && clock - x.heard <= 101'000'000 && clock - x.sent <= 101'000'000));
       }
-      for (; newcomers; newcomers--) add_trader(++traders, 500);
+      for (; newcomers; newcomers--)
+        if (traders + 1 < kTraders) add_trader(++traders, 500);
       if (crash && lives < 6 && rnd.below(3000) == 0) lives++, new_life();
       for (auto& [id, c] : clickers)
         if (rnd.below(20) == 0) c->act(*seat[id]);
@@ -253,7 +269,8 @@ void world(bool print) {
   Pretend p{};
   p.rnd = {seed * 2654435769 + 1};
   auto pick = [&](std::initializer_list<u64> v) { return *(v.begin() + p.rnd.below(v.size())); };
-  p.lose_a = pick({0, 10, 200, 1000}), p.lose_b = pick({0, 10, 200}), p.lose = pick({0, 0, 50}), p.repeat = pick({0, 50}), p.late = pick({0, 20, 200});
+  p.lose_a = pick({0, 10, 200}), p.lose_b = pick({0, 10, 200}), p.lose = pick({0, 0, 50}), p.repeat = pick({0, 50}), p.late = pick({0, 20, 200});
+  if (p.rnd.below(4) == 0) (p.rnd.below(2) ? p.lose_a : p.lose_b) = 1000;  // One line is dead, and stays dead.
   p.crash = pick({0, 20, 200});
   p.power = p.rnd.below(2);
   p.width = u32(pick({20, 20, 200}));  // Wide: one order can take so many prices that its changes fill several packets.
@@ -275,7 +292,9 @@ void world(bool print) {
     if (std::all_of(p.clickers.begin(), p.clickers.end(), [](auto& c) { return c.second->over || !c.second->left; })) p.crash = 0;
     if (p.crash == 0 && p.venue && std::all_of(p.clickers.begin(), p.clickers.end(), [](auto& c) { return c.second->over || (!c.second->left && !c.second->waiting()); })) break;
   }
-  p.lose = p.lose_a = p.lose_b = p.crash = 0;
+  p.lose = p.crash = 0;
+  for (u64* line : {&p.lose_a, &p.lose_b})
+    if (*line < 1000) *line = 0;
   p.run(p.clock + 2'500'000'000);  // Longer than a trader's idle check.
 
   // The truth is what the log says, worked out from nothing.
@@ -283,8 +302,16 @@ void world(bool print) {
   std::vector<Event> events;
   std::vector<Md> truth;
   std::map<u16, std::vector<Command>> took;
+  std::map<u16, std::vector<i64>> programs;
   each_command(p.stored, [&](const Command& c) {
     if (is_session_mark(c)) return;
+    // Once another program has come, nothing from the one before may ever follow.
+    auto& names = programs[c.trader];
+    if (names.empty() || names.back() != c.program) {
+      CHECK(c.act == Act::Login && std::find(names.begin(), names.end(), c.program) == names.end());
+      names.push_back(c.program);
+    }
+    if (!is_order(c)) return;
     took[c.trader].push_back(c);
     CHECK(c.id == took[c.trader].size());
     events.clear();
@@ -438,37 +465,110 @@ void half_a_command() {
   lines(2, 3);
   CHECK(feed.good() && feed.books == books + 1 && !feed.best(1));
 }
-// Two programs with one trader number send the very same order as command 1. Only
-// one is taken. The exchange restarts, so the other gets to log in again, and
-// hears that command 1 was accepted. It must know that this was not its own.
+// A program hangs and a new one takes its place. The old one wakes up and comes
+// back on a new connection, with the very same order. It must be refused, also
+// after the exchange has restarted, and the new one must go on.
 void two_programs() {
   Hands w(1000), ca(5000), cb(6000);
   Clicker a(1, 1, 0, 20), b(1, 1, 0, 20);
   auto venue = std::make_unique<VenueNode>(kRoom);
-  auto talk = [&](Clicker& t, Hands& own, NodeId at) {
-    for (int turns = 0; turns < 5; turns++) {
-      for (auto& [to, m] : std::exchange(own.out, {})) venue->receive(w, at, m);
-      venue->wake(w);
-      for (auto& [to, m] : std::exchange(w.out, {}))
-        if (to == at) t.receive(own, kExchange, m);
+  NodeId last = 16;
+  auto talk = [&](Clicker& t, Hands& own) {  // Each time on a new connection. False if it was replaced.
+    NodeId at = last++;
+    own.out.clear(), t.login(own);
+    try {
+      for (int turns = 0; turns < 5; turns++) {
+        for (auto& [to, m] : std::exchange(own.out, {})) venue->receive(w, at, m);
+        venue->wake(w);
+        for (auto& [to, m] : std::exchange(w.out, {}))
+          if (to == at) t.receive(own, kExchange, m);
+      }
+    } catch (const TakenOver&) {
+      return false;
     }
+    return true;
   };
   venue->start(w, "");
-  a.start(ca, ""), talk(a, ca, 16);
-  b.start(cb, ""), talk(b, cb, 17);
+  a.start(ca, ""), b.start(cb, "");
+  CHECK(talk(a, ca) && talk(b, cb));
   a.submit(ca, order(1, 0, Act::Limit, 0, 500, 7));
   b.submit(cb, order(1, 0, Act::Limit, 0, 500, 7));
-  talk(b, cb, 17);
-  CHECK(!b.waiting() && venue->book().resting() == 1);
-  venue = std::make_unique<VenueNode>(kRoom);
-  venue->start(w, std::string(w.log));
+  CHECK(!talk(a, ca) && venue->book().resting() == 0);
+  CHECK(talk(b, cb) && !b.waiting() && venue->book().resting() == 1);
+  Command odd = order(1, 2, Act::Limit, 0, 500);
+  odd.program = 77;  // On the right connection, but not the name that logged in there.
+  venue->receive(w, last - 1, bytes(odd));
+  CHECK(venue->book().resting() == 1);
+  w.out.clear();
+  const std::string log = w.log;
+  venue = std::make_unique<VenueNode>(kRoom), venue->start(w, log);
+  CHECK(!talk(a, ca) && a.told.empty() && talk(b, cb));
+  // Its last line of defence, should the exchange ever get this wrong: the
+  // answer to command 1 names the program that sent it.
   bool told = false;
   try {
-    a.login(ca), talk(a, ca, 18);
+    a.receive(ca, kExchange, bytes(venue->reports(1)[0]));
   } catch (const TakenOver&) {
     told = true;
   }
-  CHECK(told && a.waiting() == 1 && a.told.empty());
+  CHECK(told && a.waiting() == 1);
+}
+// What a follower asks for, and when: the first hole gets 200 us to be filled by
+// the other line. So does the next one, however recent the last question was. And
+// whoever is very far behind asks for a snapshot.
+void asking() {
+  Hands w(1'000'000);
+  Watcher feed;
+  const Session session{5, 0, 1};
+  std::string text;
+  auto hear = [&](NodeId from, Pack kind, u64 first, u32 count) {
+    std::vector<Md> md(count, {MdKind::Trade, 0, 1, 0, 100, 1, 0, 0, 0});
+    write_packet(text, kind, session, w.clock, first, md.data(), count);
+    feed.receive(w, from, text);
+  };
+  auto question = [&](i64 later) {  // The first new one within this time, but not one about the time.
+    for (i64 end = w.clock + later; w.clock < end;) {
+      w.clock += 10'000;
+      feed.wake(w);
+      for (auto& [to, m] : std::exchange(w.out, {})) {
+        Packet h;
+        memcpy(&h, m.data(), sizeof h);
+        if (h.kind == Pack::AskSnapshot || h.count) return h;
+      }
+    }
+    return Packet{};
+  };
+  feed.start(w, "");
+  hear(kRepair, Pack::Snapshot, 10, 0);
+  w.out.clear();
+  hear(kLineA, Pack::Data, 13, 2);
+  hear(kLineA, Pack::Data, 16, 1);  // 11 and 12 are missing, and 15.
+  CHECK(!question(190'000).magic);
+  Packet h = question(50'000);
+  CHECK(h.kind == Pack::AskRange && h.first == 11 && h.count == 2);
+  hear(kRepair, Pack::Data, 11, 2);
+  CHECK(!question(190'000).magic);
+  h = question(50'000);
+  CHECK(h.kind == Pack::AskRange && h.first == 15 && h.count == 1);
+  hear(kRepair, Pack::Data, 15, 1);
+  hear(kLineA, Pack::Heartbeat, 1'000'000, 0);
+  CHECK(question(250'000).kind == Pack::AskSnapshot);
+}
+// A trader with a long history logs in. It gets a slice at a time, so that an
+// answer to somebody else does not have to wait behind all of it.
+void far_behind() {
+  Hands w(1000);
+  VenueNode venue(kRoom);
+  venue.start(w, "");
+  venue.receive(w, 16, bytes(order(1, 0, Act::Login)));
+  venue.receive(w, 17, bytes(order(2, 0, Act::Login)));
+  for (u32 i = 1; i <= 5000; i++) venue.receive(w, 16, bytes(order(1, i, Act::Cancel)));
+  venue.receive(w, 18, bytes(order(1, 0, Act::Login)));
+  venue.receive(w, 17, bytes(order(2, 1, Act::Cancel)));
+  w.out.clear(), venue.wake(w);
+  CHECK(w.out.size() < 500 && std::any_of(w.out.begin(), w.out.end(), [](auto& m) { return m.first == 17; }));
+  for (int i = 0; i < 30; i++) venue.wake(w);
+  CHECK(std::count_if(w.out.begin(), w.out.end(), [](auto& m) { return m.first == 18; }) == 5000);
 }
 // A program starts with an empty memory and is told that there are 5 reports. The
 // machine dies before they all arrive, and the log keeps 2 commands. If it heard
@@ -501,6 +601,105 @@ void forgotten(size_t heard) {
   if (told) return;
   CHECK(t.submit(c, order(1, 0, Act::Limit, 0, 1000)) == 3);
 }
+
+// Real sockets from here on. Messages are 8 bytes long, unless a test says so.
+struct Caller {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  explicit Caller(int port) {
+    auto at = local(port);
+    int size = 8 << 10;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
+    CHECK(!connect(fd, reinterpret_cast<sockaddr*>(&at), sizeof at));
+  }
+  Caller(const Caller&) = delete;
+  ~Caller() { close(fd); }
+  void say(size_t messages) {
+    std::string text(8 * messages, 'x');
+    CHECK(::send(fd, text.data(), text.size(), 0) == ssize_t(text.size()));
+  }
+};
+size_t eight(const char*, size_t have) { return have >= 8 ? 8 : 0; }
+int free_port() {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  auto at = local(0);
+  socklen_t n = sizeof at;
+  CHECK(!bind(fd, reinterpret_cast<sockaddr*>(&at), sizeof at) && !getsockname(fd, reinterpret_cast<sockaddr*>(&at), &n));
+  close(fd);
+  return ntohs(at.sin_port);
+}
+void busy_wait(i64 ns) {
+  for (i64 end = now_ns() + ns; now_ns() < end;) {}
+}
+
+// Many talkers with a lot to say. Each gets as many turns as any other, and
+// messages left over from a turn do not wait for something new to arrive.
+void turns() {
+  const int port = free_port();
+  Door door(port, eight, false);
+  std::vector<std::unique_ptr<Caller>> callers;
+  for (int i = 0; i < 20; i++) callers.push_back(std::make_unique<Caller>(port)), door.serve(1000, [](NodeId, std::string_view) {});
+  for (auto& c : callers) c->say(20);
+  usleep(300'000);  // On a busy machine the bytes take a while, and who has said nothing yet gets no turn.
+  std::map<NodeId, int> heard;
+  int all = 0;
+  while (all < 400) {
+    const i64 t = now_ns();
+    const int before = all;
+    door.serve(5000, [&](NodeId id, std::string_view) { heard[id]++, all++, busy_wait(30'000); });
+    CHECK(now_ns() - t < 4'000'000'000 && all > before);
+    auto [least, most] = std::minmax_element(heard.begin(), heard.end(), [](auto& a, auto& b) { return a.second < b.second; });
+    if (heard.size() < 20) CHECK(most->second == 1);  // Nobody has a second turn before everyone had a first.
+    else CHECK(most->second - least->second <= 1);
+    CHECK(all - before <= 20);
+  }
+}
+// One client leaves far too much unread. Its next questions have to wait. A door
+// for orders goes on taking them from everyone else. A door for large answers waits until it has cut that
+// client off, which must not take long, and somebody who only waits for their
+// turn meanwhile is not cut off with it.
+void hoarder(bool waits) {
+  const int port = free_port();
+  Door door(port, eight, waits);
+  Caller rude(port);
+  door.serve(1000, [](NodeId, std::string_view) {});
+  Caller polite(port);
+  door.serve(1000, [](NodeId, std::string_view) {});
+  rude.say(10);
+  const std::string large(80 << 20, 'x');
+  door.serve(1000, [&](NodeId id, std::string_view) { door.send(id, large); });
+  polite.say(1);
+  int heard = 0;
+  for (int i = 0; i < 100 && !heard; i++) door.serve(10, [&](NodeId id, std::string_view) { heard += id == 17 ? 1 : 100; });
+  CHECK(heard == !waits);
+  const i64 t = now_ns();
+  while ((!heard || !door.kicked) && now_ns() - t < 3'000'000'000) door.flush(), door.serve(1, [&](NodeId, std::string_view) { heard++; });
+  CHECK(heard == 1 && door.kicked == 1);
+}
+// Each question takes long to answer, so the last in line waits for more than the
+// five seconds after which a silent client is cut off. It was not silent.
+void long_line() {
+  const int port = free_port();
+  Door door(port, eight, true);
+  std::vector<std::unique_ptr<Caller>> callers;
+  for (int i = 0; i < 12; i++) callers.push_back(std::make_unique<Caller>(port)), door.serve(1000, [](NodeId, std::string_view) {});
+  for (auto& c : callers) c->say(1);
+  int heard = 0;
+  for (int i = 0; i < 12; i++) door.serve(1000, [&](NodeId, std::string_view) { heard++, usleep(500'000); }), door.flush();
+  CHECK(heard == 12);  // The first few have been silent since, and may be gone by now.
+}
+// The machine runs short of network buffers for a moment. That is no reason to
+// hang up. macOS says so with ENOBUFS, which a full socket of this kind gives too.
+void no_buffers() {
+  int ends[2];
+  CHECK(!socketpair(AF_UNIX, SOCK_DGRAM, 0, ends));
+  Pipe pipe(ends[0]);
+  for (int i = 0; i < 1'000'000 && !pipe.held(); i++) {
+    pipe.put("12345678");
+    CHECK(pipe.flush());
+  }
+  CHECK(pipe.held());
+  close(ends[1]);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -511,7 +710,14 @@ int main(int argc, char** argv) {
   forged_mark();
   half_a_command();
   two_programs();
+  asking();
+  far_behind();
   for (size_t heard = 0; heard < 5; heard++) forgotten(heard);
+  signal(SIGPIPE, SIG_IGN);
+  turns();
+  hoarder(false), hoarder(true);
+  long_line();
+  no_buffers();
   for (u64 i = 0; i < worlds; i++, seed++) world(i < 3);
   printf("ok   %llu worlds, %llu kills, %llu jumps by snapshot, %llu commands lost to power cuts, %llu traders told so,\n     %llu packets that ended half way through a command, %llu programs that found another using their number\n",
          (unsigned long long)worlds, (unsigned long long)all_kills, (unsigned long long)all_jumps, (unsigned long long)all_lost, (unsigned long long)all_refused, (unsigned long long)all_halves,

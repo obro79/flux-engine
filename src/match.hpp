@@ -37,7 +37,7 @@ struct Command {
   i64 t;        // When the exchange took it. Set by the exchange, never trusted from outside.
   u64 id;       // The trader's own number for this command: 1, 2, 3 and so on.
   u64 target;   // Cancel and Replace: the id of the order meant.
-  i64 program;  // Which program sent it. The answer repeats it, so nobody takes another's answer for their own.
+  i64 program;  // The name of the program that sent it. Each start of a program is a new one. The answer repeats it.
   u32 price, qty;
   u16 trader;  // 0 is the exchange itself.
   Act act;
