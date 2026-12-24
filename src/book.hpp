@@ -13,8 +13,8 @@ struct Level {
   bool operator==(const Level&) const = default;
 };
 
-// The digits Kraken's checksum wants for one level. Eleven messages in twelve
-// change at most one of the twenty levels it covers, so keep the rest.
+// The digits Kraken's checksum wants for one level. A message changes
+// fewer than one of the twenty levels it covers, on average, so keep the rest.
 struct Digits {
   Level level{};
   u32 len = 0;
