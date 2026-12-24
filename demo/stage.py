@@ -23,7 +23,7 @@ BURST = 10  # Seconds a faster rate lasts.
 FEEDS = {"A": "A", "B": "B", "both": "AB"}
 
 GAP, PER_MINUTE = 0.25, 40  # Limits on presses, for everybody together.
-LINES = 30  # History lines kept, newest first. page.html says this number too.
+LINES = 30  # History lines kept, newest first. More only while the oldest still waits for its proof.
 IDLE = 30  # Seconds without a viewer before everything stops.
 SILENT_MS = 1000  # A recorder this long without a real message is not saving. One comes every 0.5 ms.
 OLD_MS = 500  # A price this old is not called current.
@@ -66,7 +66,7 @@ class Stage:
         self.check = None  # The newest check of this run that worked.
         self.told = 0  # Losses of this run that some history line already accounts for.
         self.busy = {}  # What is broken now: part -> the fault that broke it.
-        self.faults = collections.deque(maxlen=LINES)
+        self.faults = collections.deque()  # The history.
         self.made = 0
         self.presses = collections.deque(maxlen=PER_MINUTE)
         self.rate = NORMAL
@@ -88,7 +88,7 @@ class Stage:
                 raise Refused("That was very quick. Try again.")
             if len(self.presses) == PER_MINUTE and now - self.presses[0] < 60:
                 raise Refused("That is a lot of breaking. Wait a minute, then carry on.")
-            if len(self.faults) == LINES and self.faults[-1]["step"] != "done":
+            if len(self.faults) >= LINES and self.faults[-1]["step"] != "done":
                 raise Refused("The checker has fallen behind. Try again in a moment.")
             if what in FEED_FAULTS and to in FEEDS:
                 parts, job = tuple(FEEDS[to]), drop if what == "drop" else cut
@@ -115,6 +115,8 @@ class Stage:
             for f in others:  # A loss can then name everything it could be due to.
                 f["with"].append(self.made)
             self.faults.appendleft(fault)
+            while len(self.faults) > LINES and self.faults[-1]["step"] == "done":
+                self.faults.pop()
             for p in parts:
                 self.busy[p] = fault
             if job:
