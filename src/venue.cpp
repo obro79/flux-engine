@@ -37,7 +37,7 @@ struct Real : World {
   std::string die_at;
   u64 die_on = 0;
 
-  Real(int port, LogWriter& l, int a, int b) : door(port, command_size), log(l), port_a(a), port_b(b) {}
+  Real(int port, LogWriter& l, int a, int b) : door(port, command_size, false), log(l), port_a(a), port_b(b) {}
   void die(const char* point) {
     if (die_on && logged >= die_on && die_at == point) kill(getpid(), SIGKILL);
   }
@@ -65,7 +65,7 @@ struct Real : World {
 
 struct RepairWorld : World {
   Door door;
-  explicit RepairWorld(int port) : door(port, ask_size) {}
+  explicit RepairWorld(int port) : door(port, ask_size, true) {}
   i64 now() override { return fine_ns(); }
   void wake_at(i64) override {}
   void flush() override {}

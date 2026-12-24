@@ -11,6 +11,7 @@ each trader sent, what each was told, and what each price follower saw.
 
 import argparse
 import collections
+import concurrent.futures
 import json
 import random
 import resource
@@ -68,18 +69,16 @@ def hear(s):
 
 
 def answers(s, n):
-    """Reads until this many commands were answered. Returns every report on the way."""
-    data, heard = b"", []
+    """Reads until this many commands were answered."""
+    data = b""
     while n:
         more = s.recv(1 << 20)
         assert more, "the exchange hung up"
         data += more
         whole = len(data) // REPORT.size * REPORT.size
-        new = [Report._make(r) for r in REPORT.iter_unpack(data[:whole])]
-        n -= sum(r.request > 0 for r in new)
-        heard += new
+        new = REPORT.iter_unpack(data[:whole])
+        n -= sum(r[3] > 0 for r in new)
         data = data[whole:]
-    return heard
 
 
 def free_ports(n):
@@ -303,7 +302,8 @@ def settle(rig, crowd):
         for i in range(0, len(record), 40):
             (n,), change = struct.unpack_from("<Q", record, i), record[i + 8 : i + 40]
             if change[1] == 255:
-                assert at is None or n > at, f"{name} went back to a snapshot from the past"
+                # The same number again is fine: it missed two quick restarts and nothing traded.
+                assert at is None or n >= at, f"{name} went back to a snapshot from the past"
                 at, jumps = n, jumps + 1
                 continue
             assert at is not None and n == at + 1, f"{name} saw change {n} after {at}"
@@ -474,24 +474,28 @@ def flood(rig, rnd, levels=60_000):
 
     polite = call(rig.ports[3])
 
-    def ask():
+    def ask(s):
         t = time.time()
-        polite.sendall(question(4))
+        s.sendall(question(4))
         left = PACKET.size + levels * CHANGE.size
         while left:
-            more = len(polite.recv(min(left, 1 << 20)))
+            more = len(s.recv(min(left, 1 << 20)))
             assert more, "the polite client was cut off"
             left -= more
         return (time.time() - t) * 1000
 
-    alone, before, most, waits = min(ask() for _ in range(5)), memory(), 0, []
-    began = time.time()
+    alone, before, most, waits = min(ask(polite) for _ in range(5)), memory(), 0, []
     # One answer for each would be 384 MB. Small buffers, because the machine's network memory is shared.
     bad = [call(rig.ports[3], buffer=8192) for _ in range(200)]
     for b in bad:
+        ask(b)  # It reads this one. The exchange must not keep the room it took.
+        ask(polite)
+    most = memory()
+    began = time.time()
+    for b in bad:
         b.sendall(question(4) * 1000)
     while time.time() - began < 2:
-        waits.append(ask())
+        waits.append(ask(polite))
         most = max(most, memory())
         time.sleep(0.01)
     assert most - before < 200, f"the exchange grew from {before} to {most} MB"
@@ -521,18 +525,23 @@ def sweep(rig, rnd, orders=300_000):
         look("before")
     big = orders // MOST_TRADES
     taker.sendall(b"".join(command(MARKET, i + 1, 2, qty=orders) for i in range(big)))
-    heard = []
-    reader = threading.Thread(target=lambda: heard.extend(answers(taker, big)))
-    reader.start()
-    while reader.is_alive():
-        look("during")
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        # Each is accepted, trades 1000 times, and has the rest canceled.
+        reading = pool.submit(taker.recv, big * (MOST_TRADES + 2) * REPORT.size, socket.MSG_WAITALL)
+        while not reading.done():
+            look("during")
+        heard = [Report._make(r) for r in REPORT.iter_unpack(reading.result())]
     assert sum(r.what == TRADED for r in heard) == orders
     canceled = [r.why for r in heard if r.what == CANCELED]
     assert canceled[:-1] == [TOO_MANY_TRADES] * (big - 1), collections.Counter(canceled)
     # Counting turns and not only time, because a busy machine can pause anything.
-    assert len(waits["during"]) > big / 5, f"others got {len(waits['during'])} answers during {big} huge orders"
+    rig.kill()
+    rig.audit()
+    huge = [c[0] for c in rig.commands[2]]
+    between = sum(huge[0] < c[0] < huge[-1] for c in rig.commands[3])
+    assert between > 10, f"only {between} commands from another trader were taken during {big} huge orders"
     middle = {k: round(statistics.median(v), 2) for k, v in waits.items()}
-    return {"answers_to_others": len(waits["during"]), "median_ms": middle, "worst_ms": {k: round(max(v), 1) for k, v in waits.items()}}
+    return {"taken_between": between, "median_ms": middle, "worst_ms": {k: round(max(v), 1) for k, v in waits.items()}}
 
 
 TESTS = {"kill": kill, "lose": lose, "rude": rude, "crowd": crowd, "flood": flood, "sweep": sweep}

@@ -100,7 +100,6 @@ class Pipe {
       sent_ += size_t(n);
     }
     out_.clear(), sent_ = 0;
-    if (out_.capacity() > in_.size()) out_ = {};  // Keep a small one. Do not sit on a large one.
     return true;
   }
   // Hands out whole messages for as long as go_on() says so. What is left stays
@@ -148,10 +147,10 @@ class Pipe {
 //                  leaves answers unread, its next question has to wait. Its
 //                  part of the kernel's buffers is small too: the kernel has 256 MB
 //                  for the whole machine, and our price packets need some of it.
-//   slow readers   past 64 MB of answers waiting, for everyone together, no more
-//                  questions are taken, and whoever has not caught up within a
-//                  quarter of a second is cut off. So is anyone who is 64 MB behind
-//                  alone. They can come back and ask for what they missed.
+//   slow readers   past 64 MB of answers waiting, for everyone together, whoever
+//                  has not caught up within a quarter of a second is cut off. So is
+//                  anyone who is 64 MB behind alone. They can come back and ask for
+//                  what they missed.
 class Door {
  public:
   static constexpr size_t kMost = 512;  // Connections. Twice the number of traders there can be.
@@ -159,17 +158,20 @@ class Door {
  private:
   static constexpr size_t kUnread = 64 << 10, kLimit = 64 << 20;
   static constexpr i64 kSlice = 200'000, kHurry = 250'000'000, kSilent = 5'000'000'000;
-  using Open = std::map<NodeId, std::unique_ptr<Pipe>>;
   int fd_;
   Framing framing_;
+  bool waits_;
   NodeId next_ = 16;
-  Open open_;
+  std::map<NodeId, std::unique_ptr<Pipe>> open_;
   std::vector<pollfd> polls_;
   size_t held_ = 0;  // Memory taken by what waits to be sent, for everyone together.
 
  public:
   u64 kicked = 0;
-  Door(int port, Framing framing) : fd_(socket(AF_INET, SOCK_STREAM, 0)), framing_(framing) {
+  // `waits`: take nothing new while too many answers are waiting. For a service
+  // where every question makes a large answer. Never for orders: a slow reader
+  // must not hold up another trader.
+  Door(int port, Framing framing, bool waits) : fd_(socket(AF_INET, SOCK_STREAM, 0)), framing_(framing), waits_(waits) {
     int one = 1;
     setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     auto at = local(port);
@@ -183,13 +185,13 @@ class Door {
     i->second->put(m);
     held_ += m.size();
   }
-  // Waits up to `ms`, then gives every connection its turn.
+  // Waits up to `ms` for something new, then gives every connection its turn.
+  // Whatever one could not finish in its turn waits for the next call.
   void serve(int ms, const std::function<void(NodeId, std::string_view)>& on_message) {
     polls_.assign(1, {fd_, POLLIN, 0});
     for (auto& [id, p] : open_) {
-      bool listens = p->held() <= kUnread;
-      if (p->more && listens) ms = 0;
-      polls_.push_back({p->fd(), short((listens ? POLLIN : 0) | (p->held() ? POLLOUT : 0)), 0});
+      short in = p->held() <= kUnread ? POLLIN : 0, out = p->held() ? POLLOUT : 0;
+      polls_.push_back({p->fd(), short(in | out), 0});
     }
     if (poll(polls_.data(), nfds_t(polls_.size()), ms) < 0) return;
     size_t k = 1;
@@ -198,7 +200,8 @@ class Door {
       bool ok = true;
       if (p.more || polls_[k].revents & ~POLLOUT) {
         i64 end = fine_ns() + kSlice;
-        ok = p.read(framing_, [&] { return p.held() <= kUnread && held_ <= kLimit && fine_ns() < end; }, [&](std::string_view m) { on_message(i->first, m); });
+        auto go_on = [&] { return p.held() <= kUnread && !(waits_ && held_ > kLimit) && fine_ns() < end; };
+        ok = p.read(framing_, go_on, [&](std::string_view m) { on_message(i->first, m); });
       }
       i = ok ? std::next(i) : open_.erase(i);
     }
