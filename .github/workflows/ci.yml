@@ -49,3 +49,13 @@ jobs:
       - name: The same for the exchange on two machines
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/safe.py --kills 20
+  gcc:
+    name: gcc (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build everything with warnings as errors
+        run: make -k -j4 all tests CXX=g++
+      - name: Unit tests
+        run: make check CXX=g++
