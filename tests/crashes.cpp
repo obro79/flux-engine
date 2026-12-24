@@ -114,6 +114,12 @@ void end(pid_t pid, int sig) {
   kill(pid, sig);
   waitpid(pid, nullptr, 0);
 }
+template <class F>
+bool until(F test) {  // Five seconds is plenty, also on a busy machine and with every check built in.
+  for (i64 end = now_ns() + 5'000'000'000; now_ns() < end; usleep(10'000))
+    if (test()) return true;
+  return false;
+}
 std::string output(const std::string& command) {
   std::string s;
   FILE* f = popen((programs + "/" + command).c_str(), "r");
@@ -350,12 +356,12 @@ int reboot_with_real_programs() {
   }
   spill(d.path + "/boot", "another-start-of-this-machine " + std::to_string(boot + 1'000'000) + "\n");
   pid_t e = start({"engine", "--dir", d.path, "--audit-every", "0"});
-  usleep(400'000);
-  auto v = output("tool view --dir " + d.path);
+  auto view = [&] { return output("tool view --dir " + d.path); };
+  CHECK(until([&] { return view().find("\"seq\":[2,2]") != std::string::npos; }));
+  auto v = view();
   CHECK(field(v, "ready") == 0);  // Nothing was heard since the machine started.
   pid_t r = start({"recorder", "--dir", d.path, "--name", "A", "--port", d.path + "/feed", "--file-mb", "1"});
-  usleep(600'000);
-  v = output("tool view --dir " + d.path);
+  until([&] { return field(v = view(), "ready") == 1; });
   end(e, SIGTERM);
   end(r, SIGKILL);
   CHECK(boot_number(d.path) == boot + 1'000'001);  // Up by one, though the time of day is behind it.
@@ -514,8 +520,9 @@ int one_damaged_log(bool live) {
   }
   close(fd);
   for (int i = 0; i < 30; i++) add(b, book(200 + i, 3 + i), kBitstampBtc, now_ns()), usleep(10'000);
+  std::string v;
+  until([&] { return field(v = output("tool view --dir " + d.path), "bid") == 229; });
   bool up = alive(e);
-  auto v = output("tool view --dir " + d.path);
   if (up) end(e, SIGTERM);
   CHECK(up && field(v, "bid") == 229 && v.find("\"damaged\":[1,0]") != std::string::npos);
   v = output("tool verify --dir " + d.path);
@@ -732,10 +739,7 @@ int wrong_options() {
   Dir d;
   auto refused = [&](std::vector<std::string> args) {
     pid_t pid = start(args);
-    usleep(300'000);
-    bool gone = !alive(pid);
-    end(pid, SIGKILL);
-    return gone;
+    return until([&] { return !alive(pid); });
   };
   CHECK(refused({"recorder", "--dir", d.path, "--name", "A", "--port", "1", "--spin", "on"}));
   CHECK(refused({"engine", "--dir", d.path, "--checkpoint", "true"}));
@@ -743,6 +747,7 @@ int wrong_options() {
   spill(d.path + "/notes.txt", "keep me");
   CHECK(refused({"exchange", "--port", d.path + "/notes.txt"}) && slurp(d.path + "/notes.txt") == "keep me");
   pid_t one = start({"exchange", "--port", d.path + "/feed"});
+  CHECK(until([&] { return std::filesystem::exists(d.path + "/feed"); }));
   usleep(200'000);
   CHECK(refused({"exchange", "--port", d.path + "/feed"}) && alive(one));  // In use, as TCP would say.
   end(one, SIGKILL);
@@ -765,16 +770,13 @@ int only_one_of_each() {
     pid_t one = start(what);
     usleep(300'000);
     pid_t two = start(what);
-    usleep(300'000);
-    bool first = alive(one), second = alive(two);
+    CHECK(until([&] { return !alive(two); }) && alive(one));
     end(one, SIGKILL);
-    end(two, SIGKILL);
-    CHECK(first && !second);
     one = start(what);  // A killed one leaves nothing in the way.
     usleep(300'000);
-    first = alive(one);
+    bool up = alive(one);
     end(one, SIGTERM);
-    CHECK(first);
+    CHECK(up);
   }
   return 0;
 }

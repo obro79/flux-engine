@@ -134,9 +134,7 @@ class Rig:
         shorten(truth, self.depth)
         assert mine == truth, "the engine's final books differ from the exchange's"
         assert result["answers_wrong"] == 0, "a replay gave a different answer"
-        if self.history != self.dir:
-            for name in ("audit", "board"):
-                (self.history / name).hardlink_to(self.dir / name)
+        self.remember("audit", "board")
         slow = reference.check(self.history)
         shorten(slow["books"], self.depth)
         assert slow["books"] == truth, "the Python version's final books differ"
@@ -146,6 +144,12 @@ class Rig:
         result["python_agreed_on"] = slow["answers_checked"]
         assert slow["answers_checked"] > 20, "too few answers were checked to mean anything"
         return result
+
+    def remember(self, *more):
+        """Gives every log file a second name, so that Python can still read those that are pruned."""
+        for file in [*self.dir.glob("[AB]-*.log"), *(self.dir / name for name in more)]:
+            if not (self.history / file.name).exists():
+                (self.history / file.name).hardlink_to(file)
 
     def close(self, keep):
         for p in [*self.up.values(), self.exchange]:
@@ -278,18 +282,12 @@ def last(rig, rnd):
 
 def prune(rig, rnd):
     """Delete old log files all the time, and kill things meanwhile. Nothing still needed may go."""
-    rig.history = rig.dir / "all"  # Other names for the same files, so that Python can still read everything.
+    rig.history = rig.dir / "all"
     rig.history.mkdir()
-
-    def keep():
-        for file in rig.dir.glob("[AB]-*.log"):
-            if not (rig.history / file.name).exists():
-                (rig.history / file.name).hardlink_to(file)
-
     deleted, kills = 0, 0
     while min(rig.view().get("seq", [0])) < rig.count * 0.7:  # Then leave some answers for the replay to check.
         time.sleep(rnd.uniform(0.05, 0.2))
-        keep()
+        rig.remember()
         out = subprocess.run([rig.build / "tool", "prune", "--dir", rig.dir], capture_output=True, text=True)
         deleted += json.loads(out.stdout)["deleted"] if out.returncode == 0 else 0
         if rnd.random() < 0.3:
@@ -299,7 +297,6 @@ def prune(rig, rnd):
             if name == "engine" and rnd.random() < 0.5:
                 (rig.dir / "checkpoint").unlink(missing_ok=True)  # Then it must start from the base.
             rig.start(name)
-    keep()
     result = rig.stop()
     assert result["missing"] == 0, f"{result['missing']} messages lost"
     assert deleted > 10 and result["answers_too_old"] > 0, "too little was deleted to prove anything"
