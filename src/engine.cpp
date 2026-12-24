@@ -95,16 +95,14 @@ Totals work(const Job& job, std::unique_ptr<State> state) {
           state->apply(int(s), r, payload);
           continue;
         }
-        self.busy_seq.store(r.seq, std::memory_order_relaxed);
-        self.busy_side.store(s, std::memory_order_relaxed);
-        self.busy.store(now_ns(), std::memory_order_release);
+        self.begin(now_ns(), r.seq, s);
         int asset = state->apply(int(s), r, payload);
         if (stall_at && s == 0 && r.seq == stall_at) {  // A planted freeze, for testing.
           i64 until = now_ns() + job.args.num("stall-us") * 1000;
           while (now_ns() < until) {
           }
         }
-        self.busy.store(0, std::memory_order_release);
+        self.end();
         if (asset == kAssets) dirty = job.mine;
         // Silence sends no message to react to. Every tick, ask whether time alone
         // has made a price on the board unusable.

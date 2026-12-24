@@ -199,17 +199,15 @@ int run_watch(const Args& args) {
     for (size_t i = 0; i < board->workers.load(std::memory_order_relaxed); i++) {
       const Worker& w = board->worker[i];
       Stuck& x = stuck[i];
-      i64 since = w.busy.load(std::memory_order_acquire);
+      u64 seq, side;
+      const i64 since = w.look(seq, side);
       if (x.since && since != x.since) {
         printf("{\"worker\":%zu,\"log\":\"%c\",\"record\":%" PRIu64 ",\"stuck_us\":%.1f}\n", i, char('A' + x.side), x.seq,
                double(now_ns() - x.since) / 1e3);
         fflush(stdout);
         x.since = 0;
       }
-      if (x.since || !since || now_ns() - since < limit) continue;
-      u64 seq = w.busy_seq.load(std::memory_order_relaxed), side = w.busy_side.load(std::memory_order_relaxed);
-      // This program may itself have been paused between those reads. Look again.
-      if (w.busy.load(std::memory_order_acquire) == since) x = {since, seq, side};
+      if (!x.since && since && now_ns() - since >= limit) x = {since, seq, side};
     }
   }
   return 0;
