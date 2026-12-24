@@ -254,6 +254,174 @@ int numbers() {
   return 0;
 }
 
+// What reading a number gives: the value, its places, and where it stopped.
+struct Read {
+  bool ok = true;
+  i64 value = 0;
+  int places = -1;
+  size_t used = 0;
+  bool operator==(const Read&) const = default;
+};
+template <class F>
+Read reading(const std::vector<char>& text, F f) {
+  Cursor c(text.data(), text.size());
+  Read r;
+  try {
+    r.value = f(c, &r.places);
+    r.used = size_t(c.here() - text.data());
+  } catch (const Malformed&) {
+    r = Read{.ok = false};
+  }
+  return r;
+}
+
+// The quick number reader must agree with the careful one on anything at all.
+int quick_numbers() {
+  std::mt19937_64 rnd(3);
+  int fine = 0;
+  for (int round = 0; round < 1000000; round++) {
+    std::string s = rnd() % 4 ? "" : "-";
+    auto digits = [&](u64 n) {
+      while (n--) s += char('0' + (rnd() % 3 ? rnd() % 10 : 0));
+    };
+    digits(rnd() % 10);
+    if (rnd() % 4) s += '.', digits(rnd() % 11);
+    if (rnd() % 8 == 0) s += rnd() % 2 ? "e-0" : "E+", digits(rnd() % 2);
+    for (u64 n = rnd() % 14; n--;) s += "\"],}{0.9e- "[rnd() % 11];
+    if (rnd() % 4 == 0 && !s.empty()) s[rnd() % s.size()] = char(rnd());
+    std::vector<char> exact(s.begin(), s.end());
+    Read quick = reading(exact, [](Cursor& c, int* places) { return c.decimal(places); });
+    Read careful = reading(exact, [](Cursor& c, int* places) { return c.careful_decimal(places); });
+    if (quick != careful) fprintf(stderr, "read differently: %s\n", s.c_str());
+    CHECK(quick == careful);
+    fine += quick.ok;
+  }
+  CHECK(fine > 300000 && fine < 950000);
+  return 0;
+}
+
+// The CRC a bit at a time, from its definition.
+int quick_crc() {
+  std::mt19937_64 rnd(4);
+  auto plain = [](const std::vector<char>& v) {
+    u32 c = ~0u;
+    for (char x : v) {
+      c ^= u8(x);
+      for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+    }
+    return ~c;
+  };
+  for (size_t n = 0; n < 2000; n++) {
+    std::vector<char> v(n);
+    for (char& x : v) x = char(rnd());
+    size_t cut = rnd() % (n + 1);
+    CHECK(crc32(v.data(), n) == plain(v));
+    CHECK(crc32(v.data() + cut, n - cut, crc32(v.data(), cut)) == plain(v));
+  }
+  return 0;
+}
+
+// Kept digits against writing every level out again, while levels come and go
+// and the number of places changes under them.
+int kept_digits() {
+  std::mt19937_64 rnd(5);
+  Book b;
+  for (int i = 0; i < 100000; i++) {
+    if (i % 2500 == 0) b.side[0].clear(), b.side[1].clear(), b.pdec = int(rnd() % 9), b.qdec = int(rnd() % 9);
+    if (i % 2500 == 1250) b.qdec = std::min(8, b.qdec + 1);  // The same levels, sizes written with one more place.
+    int s = int(rnd() % 2);
+    i64 far = rnd() % 8 ? 40 : 2000;  // Sometimes far enough apart to share a place.
+    i64 tick = 5000 + (s ? 1 : -1) * i64(rnd() % u64(far)) + s, size = rnd() % 3 ? i64(rnd() >> (4 + rnd() % 58)) : 0;
+    b.set(s, tick * kPow[size_t(kDecimals - b.pdec)], size - size % kPow[size_t(kDecimals - b.qdec)]);
+    std::string text;
+    for (int k : {1, 0})
+      for (size_t n = 0; n < 10 && n < b.side[k].size(); n++) {
+        const Level& l = b.side[k][b.side[k].size() - 1 - n];
+        text += std::to_string(l.price / kPow[size_t(kDecimals - b.pdec)]) + std::to_string(l.size / kPow[size_t(kDecimals - b.qdec)]);
+      }
+    CHECK(kraken_checksum(b) == crc32(text.data(), text.size()));
+  }
+  return 0;
+}
+
+// Bitstamp's rows are reused from the message before. A book that has seen every
+// earlier message must end up exactly like one that has seen only this one,
+// whatever is dropped, added, resized, shuffled or damaged on the way. An
+// undamaged message must also give what a sorted map of its rows gives.
+int reused_rows() {
+  std::mt19937_64 rnd(6);
+  int updated = 0, bad = 0;
+  for (int run = 0; run < 3000; run++) {
+    Book warm;
+    std::vector<std::string> rows[2];
+    auto row = [&](int s) {
+      auto cents = std::to_string(10 + rnd() % 90);
+      return "[\"" + std::to_string(s ? 500 + rnd() % 60 : 440 + rnd() % 60) + "." + cents + "\",\"" + (rnd() % 30 ? std::to_string(rnd() % 20) + ".5" : "0") + "\"]";
+    };
+    for (int message = 1; message <= 40; message++) {
+      std::vector<Level> want[2];
+      bool twice = false;
+      std::string text = R"({"data":{"timestamp":"1","microtimestamp":")" + std::to_string(message) + "\"";
+      for (int s = 0; s < 2; s++) {
+        auto& v = rows[s];
+        while (v.size() < 30) v.push_back(row(s));
+        for (u64 n = rnd() % 4; n--;) {
+          size_t i = rnd() % v.size();
+          switch (rnd() % 3) {
+            case 0: v.erase(v.begin() + long(i)); break;
+            case 1: v.insert(v.begin() + long(i), row(s)); break;
+            default: v[i] = row(s);
+          }
+        }
+        // Usually best first, as the exchange sends them.
+        if (rnd() % 8) std::sort(v.begin(), v.end(), [&](auto& a, auto& b) { return s ? a < b : a > b; });
+        // Two rows with one price are an error, so mostly leave one out.
+        if (rnd() % 16) {
+          std::map<std::string, int> price;
+          std::erase_if(v, [&](auto& x) { return price[x.substr(0, 9)]++ > 0; });
+        }
+        std::map<i64, i64> truth;
+        for (auto& x : v) {
+          i64 size = i64(std::stod(x.substr(11)) * 10 + .5) * (kOne / 10);
+          if (size) twice |= !truth.emplace(i64(std::stod(x.substr(2)) * 100 + .5) * (kOne / 100), size).second;
+        }
+        for (auto [price, size] : truth) want[s].push_back({price, size});
+        if (s) std::reverse(want[s].begin(), want[s].end());
+        want[s].erase(want[s].begin(), want[s].end() - long(std::min<size_t>(25, want[s].size())));
+        text += s ? ",\"asks\":[" : ",\"bids\":[";
+        for (size_t i = 0; i < v.size(); i++) text += (i ? "," : "") + v[i];
+        text += "]";
+      }
+      text += "}}";
+      const std::string whole = text;
+      // A list closed too early, just after a comma, must never pass as a short one.
+      std::string cut = text;
+      size_t comma = 0;
+      for (u64 n = 1 + rnd() % 40; n--;) comma = cut.find("],[", comma + 1);
+      if (comma != std::string::npos) {
+        cut.insert(comma + 2, "]");
+        Book copy = warm;
+        CHECK(apply(copy, rec(cut, 24, Bitstamp), cut.data()) != Result::Updated);
+      }
+      if (rnd() % 8 == 0) text.erase(40 + rnd() % (text.size() - 40), 1);
+      if (rnd() % 8 == 0) text[40 + rnd() % (text.size() - 40)] = "0123456789.,\"[]"[rnd() % 15];
+      std::vector<char> exact(text.begin(), text.end());
+      Book fresh;
+      fresh.stamp = warm.stamp;
+      Result a = apply(warm, rec(text, 24, Bitstamp), exact.data()), b = apply(fresh, rec(text, 24, Bitstamp), exact.data());
+      CHECK(a == b && warm.stamp == fresh.stamp);
+      if (a == Result::Ignored) continue;  // Too old to use, so both are as they were.
+      CHECK(warm.valid == fresh.valid);
+      if (text == whole) CHECK(twice ? a == Result::Bad : warm.side[0] == want[0] && warm.side[1] == want[1]);
+      if (a == Result::Updated) CHECK(warm.side[0] == fresh.side[0] && warm.side[1] == fresh.side[1]);
+      updated += a == Result::Updated;
+      bad += a == Result::Bad;
+    }
+  }
+  CHECK(updated > 50000 && bad > 10000);
+  return 0;
+}
+
 int saved_state() {
   Dir d;
   auto s = std::make_unique<State>(), t = std::make_unique<State>();
@@ -293,6 +461,7 @@ int main() {
            {"restart every record", restart_every_record},
            {"one writer only", one_writer_only}, {"files roll over", files_roll_over},
            {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
+           {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
            {"saved state", saved_state}, {"delays", delays}}) {
     int r = test();
     printf("%s %s\n", r ? "FAIL" : "ok  ", name);
