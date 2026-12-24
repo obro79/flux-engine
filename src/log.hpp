@@ -99,7 +99,7 @@ enum class Stop { End, NextFile, Damage };
 template <class F = void (*)(const Rec&, size_t)>
 Stop walk(const Map& m, size_t& at, u64& next, F each = [](const Rec&, size_t) {}) {
   for (Rec r;; next = r.seq + 1, at += record_size(r.len)) {
-    const u64 w = at + 8 <= m.size() ? m.word(at) : kNextFile;
+    const u64 w = m.word(at);
     if (w == kNextFile) return Stop::NextFile;
     if (!w) return more_after(m, at, next) ? Stop::Damage : Stop::End;
     if (!good_head(m, at, r) || at + record_size(r.len) > m.size() || (next && r.seq != next)) return Stop::Damage;
@@ -131,7 +131,7 @@ class LogReader {
   bool next(Rec& r, const char*& payload, u32 mine = ~0u) {
     if (!map_ && !resume()) return false;
     u64 w;
-    while ((w = at_ + 8 <= map_.size() ? map_.word(at_) : kNextFile) == kNextFile) next_file();
+    while ((w = map_.word(at_)) == kNextFile) next_file();
     if (!w) return wait(), false;
     bool good = good_head(map_, at_, r) && at_ + record_size(r.len) <= map_.size();
     bool ours = r.stream >= kStreams || (mine >> (r.stream % kAssets) & 1);

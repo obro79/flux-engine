@@ -157,7 +157,8 @@ class Map {
   size_t size() const { return size_; }
   int fd() const { return fd_; }
   // The commit word at a position. Seeing it means seeing everything before it.
-  u64 word(size_t at) const { return __atomic_load_n(reinterpret_cast<const u64*>(at_ + at), __ATOMIC_ACQUIRE); }
+  // Past the end there is nothing, the same as an empty place.
+  u64 word(size_t at) const { return at + 8 <= size_ ? __atomic_load_n(reinterpret_cast<const u64*>(at_ + at), __ATOMIC_ACQUIRE) : 0; }
   void commit(size_t at, u64 w) { __atomic_store_n(reinterpret_cast<u64*>(at_ + at), w, __ATOMIC_RELEASE); }
   // Forces part of it onto the disk. `through` is a file nobody writes to: asking
   // through this one would freeze whoever is writing to it.
