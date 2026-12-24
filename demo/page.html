@@ -66,7 +66,7 @@
           <article class="node lane" id="partA">
             <h2>Recorder A <span class="state"></span></h2>
             <p>Saves every message from feed A.</p>
-            <p class="figure"><b data-saving="0">–</b> records saved a second</p>
+            <p class="figure"><b data-saving="0">–</b> messages saved a second</p>
             <div class="buttons">
               <button data-what="kill" data-to="A">Kill recorder A</button>
               <button data-what="cut" data-to="A">Cut feed A</button>
@@ -78,7 +78,7 @@
           <article class="node lane" id="partB">
             <h2>Recorder B <span class="state"></span></h2>
             <p>Saves the same messages again from feed B.</p>
-            <p class="figure"><b data-saving="1">–</b> records saved a second</p>
+            <p class="figure"><b data-saving="1">–</b> messages saved a second</p>
             <div class="buttons">
               <button data-what="kill" data-to="B">Kill recorder B</button>
               <button data-what="cut" data-to="B">Cut feed B</button>
@@ -136,9 +136,17 @@
           three totals come from, and they include earlier runs since this page’s server started.
         </p>
         <p>
-          The engine’s “behind” figure and the cost to buy are read live, five times a second. Recovery times come from a
-          clock that starts when the button is pressed or the program is restarted. They include up to about 10
-          thousandths of a second of looking.
+          A recorder counts as back only when its own recording shows a new connection and then a real message. The time
+          comes from that message. The clock starts when the button is pressed, or when a killed program is restarted.
+        </p>
+        <p>
+          A drop is different. It counts as noticed when a price list that missed something is sent again in full. We give
+          no time for the full repair, because a missing change deep in a list can stay hidden until it nears the top. The
+          bitcoin price here comes from the top few rows, which are checked on every message.
+        </p>
+        <p>
+          The engine’s “behind” figure and the cost to buy are read five times a second. The engine’s own recovery times
+          can read up to about 10 thousandths of a second late.
         </p>
         <p>
           What this promises: if one recorder or one feed fails, nothing is lost. If both miss the same message, it is
