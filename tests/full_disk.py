@@ -35,7 +35,8 @@ def main():
                     except OSError:
                         pass
             out = subprocess.run([rig.build / "tool", "prune", "--dir", rig.dir], capture_output=True, text=True)
-            print("ok  " if out.returncode == 0 else "FAIL", "a full disk can be pruned:", (out.stdout or out.stderr).strip())
+            result = "FAIL" if out.returncode else "ok  "
+            print(result, "a full disk can be pruned:", (out.stdout or out.stderr).strip())
             return out.returncode
         finally:
             rig.close(False)
