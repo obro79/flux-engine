@@ -99,8 +99,9 @@ class Book:
 class Copy:
     """Everything known from one recorder's log."""
 
-    def __init__(self, directory, name):
+    def __init__(self, directory, name, asset=None):
         self.records = records(directory, name)
+        self.asset = asset  # Only this one's books are kept. None keeps them all.
         self.books = [Book() for _ in range(48)]
         self.seq = self.last = 0
 
@@ -112,7 +113,7 @@ class Copy:
         if kind in (OPEN, CLOSE):
             for i in range(48) if stream == 0xFFFF else [stream]:
                 self.books[i] = Book()
-        elif kind in (FRAME, SNAPSHOT):
+        elif kind in (FRAME, SNAPSHOT) and self.asset in (None, stream % 12):
             self.books[stream].heard = self.last
             self.books[stream].apply(src, payload)
         return True
@@ -192,22 +193,26 @@ def check(directory):
     shown = [board[i * SLOT + 8 : i * SLOT + 8 + QUOTE.size] for i in range(12)]
     shown.sort(key=lambda q: QUOTE.unpack(q)[:2])
     audit += b"".join(shown)
-    copies, wrong, checked, used = None, 0, 0, {}
+    # The engine's workers run at their own pace, so only one asset's answers are
+    # in order. Follow each asset by itself.
+    follow, wrong, checked, used = {}, 0, 0, {}
     for at in range(0, len(audit), QUOTE.size):
         a, b, *answer = QUOTE.unpack_from(audit, at)
+        asset = answer[8]
+        copies = follow.get(asset)
         if copies is None or copies[0].seq > a or copies[1].seq > b:
-            copies = [Copy(directory, "A"), Copy(directory, "B")]
+            copies = follow[asset] = [Copy(directory, "A", asset), Copy(directory, "B", asset)]
         for copy, position in zip(copies, (a, b), strict=True):
             while copy.seq < position and copy.step():
                 pass
         checked += 1
-        wrong += quote(copies, answer[8]) != tuple(answer)
+        wrong += quote(copies, asset) != tuple(answer)
         for v, source in enumerate(answer[10:]):
             if source != 2:
-                stream = v * 12 + answer[8]
+                stream = v * 12 + asset
                 book = copies[source].books[stream]
                 used[stream, book.src] = proven(book)
-    copies = copies or [Copy(directory, "A"), Copy(directory, "B")]
+    copies = [Copy(directory, "A"), Copy(directory, "B")]
     for copy in copies:
         while copy.step():
             pass

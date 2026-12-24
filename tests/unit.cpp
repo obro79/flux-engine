@@ -606,6 +606,105 @@ int saved_state() {
   return 0;
 }
 
+// Real-looking books on every market in both logs, some of them broken.
+void write_logs(const std::string& dir, int rounds) {
+  std::mt19937_64 rnd(3);
+  for (char name : {'A', 'B'}) {
+    LogWriter w(dir, name, 1 << 16);
+    for (int i = 0; i < rounds; i++) {
+      u16 stream = u16(2 * kAssets + rnd() % kAssets);
+      std::string text = R"({"data":{"timestamp":"1","microtimestamp":")" + std::to_string(i + 1) + R"(","bids":[["10.5",")" +
+                         std::to_string(rnd() % 90 + 1) + R"("]],"asks":[[")" + (rnd() % 50 ? "11" : "9") + R"(","3"]]},"channel":"x"})";
+      w.add(rec(text, stream, Bitstamp), text.data());
+      Rec other{};
+      other.kind = rnd() % 100 ? Tick : Close;
+      other.stream = kAll;
+      other.t = i;
+      if (!(rnd() % 10)) w.add(other, nullptr);
+    }
+  }
+}
+
+// However the work is split, the answers are the ones a single reader gives.
+int split_is_the_same() {
+  for (size_t n = 1; n <= kAssets; n++) {
+    u32 seen = 0;
+    for (u32 mine : split(n)) {
+      CHECK(mine && !(seen & mine));
+      seen |= mine;
+    }
+    CHECK(seen == kEveryAsset);
+  }
+  Dir d;
+  write_logs(d.path, 5000);
+  auto whole = std::make_unique<State>(), half = std::make_unique<State>();
+  std::array<checkpoint::Where, 2> middle{};
+  Rec r;
+  const char* p;
+  for (size_t s = 0; s < 2; s++) {
+    LogReader log(d.path, char('A' + s));
+    while (log.next(r, p)) {
+      whole->apply(int(s), r, p);
+      if (r.seq <= 2000) half->apply(int(s), r, p), middle[s] = {log.index(), log.offset()};
+    }
+  }
+  checkpoint::save(d.path + "/checkpoint", *half, middle);
+  for (size_t per_log : {1, 2, 5})
+    for (bool restored : {false, true}) {
+      auto state = std::make_unique<State>();
+      std::array<checkpoint::Where, 2> where{};
+      if (restored) CHECK(checkpoint::load(d.path + "/checkpoint", *state, where));
+      rebuild(d.path, *state, where, per_log);
+      for (size_t s = 0; s < 2; s++) {
+        CHECK(state->side[s].seq == whole->side[s].seq && state->side[s].last == whole->side[s].last);
+        CHECK(state->side[s].bad == whole->side[s].bad && state->side[s].bad > 0);
+        CHECK(state->side[s].updates == whole->side[s].updates);
+      }
+      for (int asset = 0; asset < kAssets; asset++) CHECK(state->quote(asset) == whole->quote(asset));
+      LogReader next(d.path, 'A', where[0].index, where[0].offset, state->side[0].seq);
+      CHECK(!next.next(r, p));
+    }
+  return 0;
+}
+
+// A worker steps over another's payload without checking it, so the damage must
+// stop its owner, and a rebuild, whoever else gets past it.
+int damage_stops_its_owner() {
+  Dir d;
+  write_logs(d.path, 200);
+  auto path = log_path(d.path, 'A', 1), s = slurp(path);
+  size_t at = 0;
+  Rec r;
+  for (int i = 0; i < 50 || r.stream == kAll; i++, at += record_size(r.len)) memcpy(&r, s.data() + at, sizeof r);
+  at -= record_size(r.len);
+  s[at + sizeof r + 20] ^= 1;
+  write_file(path, s);
+  auto damaged = [&](auto&& f) {
+    try {
+      f();
+    } catch (const std::runtime_error&) {
+      return true;
+    }
+    return false;
+  };
+  u32 owner = 1u << (r.stream % kAssets);
+  auto read = [&](u32 mine) {
+    LogReader log(d.path, 'A');
+    Rec x;
+    const char* p;
+    while (log.next(x, p, mine)) {
+      if (!p != (x.stream < kStreams && !(mine >> (x.stream % kAssets) & 1))) throw std::logic_error("wrong payload given out");
+    }
+  };
+  CHECK(damaged([&] { read(owner); }) && !damaged([&] { read(kEveryAsset & ~owner); }));
+  for (size_t per_log : {1, 4}) {
+    State state;
+    std::array<checkpoint::Where, 2> where{};
+    CHECK(damaged([&] { rebuild(d.path, state, where, per_log); }));
+  }
+  return 0;
+}
+
 int delays() {
   Histogram h;
   for (i64 i = 1; i <= 100000; i++) h.add(i);
@@ -624,7 +723,8 @@ int main() {
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
            {"lost messages are noticed", lost_messages_are_noticed}, {"the right copy is used", the_right_copy_is_used},
            {"no half written answers", no_half_written_answers},
-           {"saved state", saved_state}, {"delays", delays}}) {
+           {"saved state", saved_state}, {"split is the same", split_is_the_same},
+           {"damage stops its owner", damage_stops_its_owner}, {"delays", delays}}) {
     int r = test();
     printf("%s %s\n", r ? "FAIL" : "ok  ", name);
     bad += r;

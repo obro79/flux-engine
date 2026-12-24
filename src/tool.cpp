@@ -38,16 +38,32 @@ int run_checkpoints(const Args& args) {
 int run_watch(const Args& args) {
   Shared<Board> board(args.str("dir") + "/board", false);
   const i64 limit = args.num("over-us") * 1000;
-  while (!stopping) {
-    i64 since = board->busy.load(std::memory_order_acquire);
-    if (!since || now_ns() - since < limit) continue;
-    u64 seq = board->busy_seq.load(std::memory_order_relaxed), side = board->busy_side.load(std::memory_order_relaxed);
-    // This program may itself have been paused between those reads. Look again.
-    if (board->busy.load(std::memory_order_acquire) != since) continue;
-    while (!stopping && board->busy.load(std::memory_order_acquire) == since) {
+  struct Stuck {
+    i64 since;  // Zero if this worker is not stuck.
+    u64 seq, side;
+  };
+  std::array<Stuck, kAssets> stuck{};
+  // One look at each worker per turn, so one long freeze cannot hide another.
+  for (i64 turn = now_ns(), before; !stopping;) {
+    // The system can pause this program too, and then a freeze can pass unseen.
+    // Say so, rather than let silence look like good news.
+    before = std::exchange(turn, now_ns());
+    if (turn - before > limit) printf("{\"watcher_paused_us\":%.1f}\n", double(turn - before) / 1e3), fflush(stdout);
+    for (size_t i = 0; i < board->workers.load(std::memory_order_relaxed); i++) {
+      const Worker& w = board->worker[i];
+      Stuck& x = stuck[i];
+      i64 since = w.busy.load(std::memory_order_acquire);
+      if (x.since && since != x.since) {
+        printf("{\"worker\":%zu,\"log\":\"%c\",\"record\":%" PRIu64 ",\"stuck_us\":%.1f}\n", i, char('A' + x.side), x.seq,
+               double(now_ns() - x.since) / 1e3);
+        fflush(stdout);
+        x.since = 0;
+      }
+      if (x.since || !since || now_ns() - since < limit) continue;
+      u64 seq = w.busy_seq.load(std::memory_order_relaxed), side = w.busy_side.load(std::memory_order_relaxed);
+      // This program may itself have been paused between those reads. Look again.
+      if (w.busy.load(std::memory_order_acquire) == since) x = {since, seq, side};
     }
-    printf("{\"log\":\"%c\",\"record\":%" PRIu64 ",\"stuck_us\":%.1f}\n", char('A' + side), seq, double(now_ns() - since) / 1e3);
-    fflush(stdout);
   }
   return 0;
 }
@@ -100,9 +116,15 @@ int run_verify(const Args& args) {
   }
   u64 answers = 0, wrong = 0;
   {
-    std::unique_ptr<State> state;
-    std::array<std::unique_ptr<LogReader>, 2> log;
+    // Workers run at their own pace, so only one asset's answers are in order.
+    // Follow each asset by itself.
+    struct Replay {
+      std::unique_ptr<State> state;
+      std::array<std::unique_ptr<LogReader>, 2> log;
+    };
+    std::array<Replay, kAssets> replay;
     for (const Quote& q : audit) {
+      auto& [state, log] = replay.at(q.asset);
       // A restarted engine answers again from an earlier point. Start over for it.
       if (!state || state->side[0].seq > q.pos[0] || state->side[1].seq > q.pos[1]) {
         state = std::make_unique<State>();
@@ -111,7 +133,7 @@ int run_verify(const Args& args) {
       for (size_t s = 0; s < 2; s++) {
         Rec r;
         const char* payload;
-        while (state->side[s].seq < q.pos[s] && log[s]->next(r, payload)) state->apply(int(s), r, payload);
+        while (state->side[s].seq < q.pos[s] && log[s]->next(r, payload, 1u << q.asset)) state->apply(int(s), r, payload);
       }
       answers++;
       Quote again = state->quote(q.asset);
@@ -152,27 +174,44 @@ int run_verify(const Args& args) {
   return wrong || missing;
 }
 
-// Raw engine speed on a finished log: read, check, apply, and answer.
+// Raw engine speed on a finished log: read, check, apply, and answer. Any number
+// of threads must give the same `check`, which covers every answer.
 int run_bench(const Args& args) {
+  const auto mine = split(size_t(std::clamp<i64>(args.num("threads"), 1, kAssets)));
   for (int round = 0; round < 5; round++) {
     for (bool answer : {false, true}) {
-      auto state = std::make_unique<State>();
-      LogReader log(args.str("dir"), 'A');
-      Rec r;
-      const char* payload;
-      u64 n = 0, bytes = 0, check = 0;
+      struct Part {
+        u64 records = 0, updates = 0, bad = 0, bytes = 0, check = 0;
+      };
+      auto run = [&](u32 assets) {
+        auto state = std::make_unique<State>();
+        LogReader log(args.str("dir"), 'A');
+        Rec r;
+        const char* payload;
+        Part p;
+        while (log.next(r, payload, assets)) {
+          int asset = state->apply(0, r, payload);
+          if (answer && asset >= 0 && asset < kAssets) p.check ^= u64(state->quote(asset).buy_cost);
+          p.records++;
+          p.bytes += record_size(r.len);
+        }
+        p.updates = state->side[0].updates, p.bad = state->side[0].bad;
+        return p;
+      };
       i64 t = now_ns();
-      while (log.next(r, payload)) {
-        int asset = state->apply(0, r, payload);
-        if (answer && asset >= 0 && asset < kAssets) check ^= u64(state->quote(asset).buy_cost);
-        n++;
-        bytes += record_size(r.len);
+      std::vector<std::future<Part>> parts;
+      for (u32 assets : mine) parts.push_back(std::async(std::launch::async, run, assets));
+      Part all;
+      for (auto& f : parts) {
+        Part p = f.get();
+        all = {p.records, all.updates + p.updates, all.bad + p.bad, p.bytes, all.check ^ p.check};
       }
       double s = double(now_ns() - t) / 1e9;
-      printf("{\"answer_every_message\":%s,\"records\":%" PRIu64 ",\"updates\":%" PRIu64 ",\"broken\":%" PRIu64
+      printf("{\"threads\":%zu,\"answer_every_message\":%s,\"records\":%" PRIu64 ",\"updates\":%" PRIu64 ",\"broken\":%" PRIu64
              ",\"per_second\":%.0f,\"ns_each\":%.1f,\"mb_per_second\":%.0f,\"check\":%" PRIu64 "}\n",
-             answer ? "true" : "false", n, state->side[0].updates, state->side[0].bad, double(n) / s, s / double(n) * 1e9,
-             double(bytes) / s / 1e6, check);
+             mine.size(), answer ? "true" : "false", all.records, all.updates, all.bad, double(all.records) / s,
+             s / double(all.records) * 1e9, double(all.bytes) / s / 1e6, all.check);
+      fflush(stdout);
     }
   }
   return 0;
@@ -180,11 +219,24 @@ int run_bench(const Args& args) {
 
 int run_view(const Args& args) {
   Shared<Board> board(args.str("dir") + "/board", false);
+  // Every worker's status as one: the counts added up, and the slowest worker's
+  // position and heartbeat. Ready means all of them are.
   Status s{};
-  board->status.read(s);
-  printf("{\"seq\":[%" PRIu64 ",%" PRIu64 "],\"broken\":[%" PRIu64 ",%" PRIu64 "],\"published\":%" PRIu64
+  const size_t workers = std::min<size_t>(board->workers, kAssets);
+  for (size_t i = 0; i < workers; i++) {
+    Status w{};
+    board->worker[i].status.read(w);
+    if (!i) s = w;
+    for (size_t k = 0; k < 2 && i; k++) {
+      s.seq[k] = std::min(s.seq[k], w.seq[k]);
+      s.last[k] = std::min(s.last[k], w.last[k]);
+      s.bad[k] += w.bad[k];
+    }
+    if (i) s.published += w.published, s.at = std::min(s.at, w.at), s.ready &= w.ready;
+  }
+  printf("{\"workers\":%zu,\"seq\":[%" PRIu64 ",%" PRIu64 "],\"broken\":[%" PRIu64 ",%" PRIu64 "],\"published\":%" PRIu64
          ",\"ready\":%" PRIu64 ",\"engine_age_ms\":%.3f,\"feed_age_ms\":%.3f,\"quotes\":[",
-         s.seq[0], s.seq[1], s.bad[0], s.bad[1], s.published, s.ready, double(now_ns() - s.at) / 1e6,
+         workers, s.seq[0], s.seq[1], s.bad[0], s.bad[1], s.published, s.ready, double(now_ns() - s.at) / 1e6,
          double(now_ns() - std::max(s.last[0], s.last[1])) / 1e6);
   for (int i = 0; i < kAssets; i++) {
     Quote q{};
@@ -200,7 +252,7 @@ int run_view(const Args& args) {
 
 int main(int argc, char** argv) try {
   std::string what = argc > 1 ? argv[1] : "";
-  Args args(argc - 1, argv + 1, {{"dir", ""}, {"every-ms", "1000"}, {"over-us", "100"}});
+  Args args(argc - 1, argv + 1, {{"dir", ""}, {"every-ms", "1000"}, {"over-us", "100"}, {"threads", "1"}});
   stop_on_signals();
   if (what == "checkpoint") return run_checkpoints(args);
   if (what == "watch") return run_watch(args);

@@ -27,10 +27,10 @@ BUILD = Path(__file__).parent.parent / "build"
 
 
 class Rig:
-    def __init__(self, count, rate, seed, build=BUILD, engine=(), checkpoints=True, spin=False, tcp=False):
+    def __init__(self, count, rate, seed, build=BUILD, engine=(), checkpoints=True, spin=False, tcp=False, file_mb=8):
         self.dir = Path(tempfile.mkdtemp(prefix="flux-"))
         self.depth = 25  # How many levels of each final book must be right.
-        self.build, self.engine, self.count = build, list(engine), count
+        self.build, self.engine, self.count, self.file_mb = build, list(engine), count, file_mb
         self.spin = ["--spin", "yes"] if spin else []
         self.port = str(self.dir / "feed")  # A Unix socket, unless asked for TCP.
         if tcp:
@@ -50,7 +50,8 @@ class Rig:
 
     def start(self, name):
         if name in "AB":
-            command = [self.build / "recorder", "--name", name, "--port", self.port, "--file-mb", "8", *self.spin]
+            command = [self.build / "recorder", "--name", name, "--port", self.port]
+            command += ["--file-mb", str(self.file_mb), *self.spin]
         elif name == "engine":
             command = [self.build / "engine", "--audit-every", "200", "--stats", self.dir / "stats"]
             command += self.engine + self.spin
@@ -288,7 +289,7 @@ def flood(rig, rnd):
         view = rig.view()
         if sum(view.get("seq", [0])) >= before and view["ready"] and behind:
             break
-        if 0 < sum(view.get("seq", [0])) < before:
+        if sum(view.get("seq", [0])) < before:
             behind += 1
             assert not view["ready"], "the engine said it was ready while still catching up"
     assert behind, "never saw the engine catching up, so this proved nothing"
