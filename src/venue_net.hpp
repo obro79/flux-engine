@@ -146,6 +146,7 @@ class Door {
 
  private:
   static constexpr size_t kUnread = 64 << 10, kFull = 64 << 20;
+  static constexpr int kAtOnce = 64;
   static constexpr i64 kRound = 200'000, kHurry = 50'000'000, kPatience = 5'000'000'000;
   int fd_;
   Framing framing_;
@@ -167,10 +168,11 @@ class Door {
     int one = 1;
     setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     auto at = local(port);
-    if (bind(fd_, reinterpret_cast<sockaddr*>(&at), sizeof at) || listen(fd_, 64)) fail("listen");
+    if (bind(fd_, reinterpret_cast<sockaddr*>(&at), sizeof at) || listen(fd_, int(kMost))) fail("listen");
     fcntl(fd_, F_SETFL, O_NONBLOCK);
   }
   ~Door() { close(fd_); }
+  size_t size() const { return open_.size(); }
   void send(NodeId to, std::string_view m) {
     auto i = open_.find(to);
     if (i == open_.end()) return;
@@ -234,8 +236,9 @@ class Door {
  private:
   // Everybody who waits. A trader hangs up after 50 ms without a welcome and comes
   // back at the end of the line. One at a time, most of those let in would be gone.
+  // But no more than kAtOnce, or people who keep coming back would hold up everyone.
   void admit() {
-    for (int fd, size = 64 << 10; (fd = accept(fd_, nullptr, nullptr)) >= 0;) {
+    for (int n = 0, fd, size = 64 << 10; n < kAtOnce && (fd = accept(fd_, nullptr, nullptr)) >= 0; n++) {
       if (open_.size() == kMost) {
         close(fd);
         continue;

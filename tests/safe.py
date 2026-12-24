@@ -54,7 +54,7 @@ def first_answer(rig, before, seconds=20):
 def manners(rig):
     """The leader lets a new program in on its first connection, and answers about prices. The
     other machine does not answer, says no to a trader at once, and hangs up."""
-    i = rig.leader()
+    i = rig.led()
     s = venue.call(rig.ports[i])
     s.sendall(venue.command(venue.LOGIN, 0, 77, program=5))
     assert venue.hear(s).what == venue.WELCOME
@@ -75,7 +75,7 @@ def kill(rig, rnd, times=100):
     gaps = []
     for n in range(1, times + 1):
         rig.rest(rnd.uniform(0.05, 0.6))
-        old = rig.leader()
+        old = rig.led()
         before = now()
         rig.signal(old, KILL)
         gaps.append(first_answer(rig, before))
@@ -114,7 +114,7 @@ def crowd(rig, rnd, traders=200):
     with concurrent.futures.ThreadPoolExecutor(traders) as threads:
         list(threads.map(come, everybody))
         rig.rest(0.3)
-        old, killed = rig.leader(), time.monotonic()  # Before, because dying takes a while too.
+        old, killed = rig.led(), time.monotonic()  # Before, because dying takes a while too.
         rig.signal(old, KILL)
         waited = sorted((t - killed) * 1000 for t in threads.map(come, everybody))
     assert waited[-1] < 3000, f"the first trader was let in after {waited[0]:.0f} ms, the last after {waited[-1]:.0f}"
@@ -136,7 +136,7 @@ def full(rig, rnd):
         assert [venue.hear(s) for _ in range(10)] == t.told[-10:], "it was sent other reports than before"
 
     for _ in range(2):
-        old = rig.leader()
+        old = rig.led()
         for t in rig.crowd:
             missed_ten(t)
         rig.signal(old, KILL)
@@ -182,9 +182,9 @@ def swapped(rig, rnd):
     """Somebody mixes up the two folders. The machines refuse, and do not go on with the older log."""
     rig.trade(rnd)
     rig.rest(0.3)
-    rig.signal(1 - rig.leader(), KILL)
+    rig.signal(1 - rig.led(), KILL)
     rig.rest(1)  # What is told now is in one folder only.
-    for i in (rig.leader(), 2):
+    for i in (rig.led(), 2):
         rig.signal(i, KILL)
 
     def swap():
@@ -208,7 +208,7 @@ def freeze(rig, rnd, times=10):
     rig.trade(rnd)
     for _ in range(times):
         rig.rest(rnd.uniform(0.1, 0.6))
-        old = rig.leader()
+        old = rig.led()
         before = now()
         rig.signal(old, STOP)
         first_answer(rig, before)
@@ -225,7 +225,7 @@ def cut(rig, rnd, times=10):
     manners(rig)
     for _ in range(times):
         rig.rest(rnd.uniform(0.1, 0.6))
-        old, mode, before = rig.leader(), rnd.choice(["hold", "close"]), now()
+        old, mode, before = rig.led(), rnd.choice(["hold", "close"]), now()
         for link, proxy in rig.proxy.items():
             if old in link:
                 proxy.mode = mode
@@ -245,7 +245,7 @@ def witness(rig, rnd):
     before = sum(t.answered for t in rig.crowd)
     rig.rest(1)
     assert sum(t.answered for t in rig.crowd) > before, "trading stopped when only the witness was gone"
-    old = rig.leader()
+    old = rig.led()
     rig.signal(old, KILL)
     rig.rest(1)
     heard = len(Trader.heard)

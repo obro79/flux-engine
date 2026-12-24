@@ -189,7 +189,8 @@ class Rig:
     def computer_restarted(self, i):
         (self.dir / str(i) / "boot").write_text("another-start 1\n")
 
-    roles, leader, alone, log, wait = (pair.Rig.roles, pair.Rig.leader, pair.Rig.alone, pair.Rig.log, pair.Rig.wait)
+    roles, leader, led, alone = pair.Rig.roles, pair.Rig.leader, pair.Rig.led, pair.Rig.alone
+    log, wait = pair.Rig.log, pair.Rig.wait
 
     def whole(self):
         self.wait("both machines to agree", lambda: not self.alone())

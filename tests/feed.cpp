@@ -746,6 +746,19 @@ void silence() {
   door.send(16, "12345678"), door.flush();
   CHECK(recv(listens.fd, text, sizeof text, 0) > 0);
 }
+// A hundred people are at the door. It lets in many at a time, but not all: those who
+// come back again and again would otherwise hold up everybody who is in.
+void knocking() {
+  const int port = free_port();
+  Door door(port, eight, false);
+  std::vector<std::unique_ptr<Caller>> callers;
+  for (int i = 0; i < 100; i++) callers.push_back(std::make_unique<Caller>(port));
+  usleep(100'000);
+  door.serve(1000, [](NodeId, std::string_view) {});
+  CHECK(door.size() > 30 && door.size() <= 64);
+  door.serve(1000, [](NodeId, std::string_view) {});
+  CHECK(door.size() == 100);
+}
 // While a client leaves much unread, its next question stays where it is, also
 // one that is still in the kernel.
 void not_asked() {
@@ -788,7 +801,7 @@ int main(int argc, char** argv) {
   turns(), all_at_once();
   hoarder(false), hoarder(true);
   long_line();
-  newcomers(), silence(), not_asked();
+  newcomers(), silence(), not_asked(), knocking();
   no_buffers();
   for (u64 i = 0; i < worlds; i++, seed++) world(i < 3);
   printf("ok   %llu worlds, %llu kills, %llu jumps by snapshot, %llu commands lost to power cuts, %llu traders told so,\n     %llu packets that ended half way through a command, %llu programs that found another using their number\n",

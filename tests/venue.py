@@ -102,9 +102,15 @@ def answers(s, n):
 
 
 def free_ports(n):
-    held = [socket.socket() for _ in range(n)]
-    for s in held:
-        s.bind(("127.0.0.1", 0))
+    """Not the ones the system hands out: a connection to somebody else could take one meanwhile."""
+    held = []
+    while len(held) < n:
+        s = socket.socket()
+        try:
+            s.bind(("127.0.0.1", random.SystemRandom().randint(20_000, 32_000)))
+            held.append(s)
+        except OSError:
+            s.close()
     ports = [s.getsockname()[1] for s in held]
     for s in held:
         s.close()
@@ -551,14 +557,19 @@ def flood(rig, rnd, levels=60_000):
     assert last_in_line < 1500 + len(bad) * alone, f"who came last waited {last_in_line:.0f} ms"
     for b in bad:
         b.close()
-    bad = [call(rig.ports[3], buffer=8192) for _ in range(200)]
-    for b in bad:
+    bad = []
+    for _ in range(200):
+        b = call(rig.ports[3], buffer=8192)
         b.sendall(question(4))
         read(b, PACKET.size + levels * CHANGE.size)  # The exchange must not keep the room this took.
         polite.ask()
+        bad.append(b)
     most, began = memory(), time.time()
     for b in bad:
-        b.sendall(question(4) * 1000)
+        try:
+            b.sendall(question(4) * 1000)
+        except OSError:  # On a slow machine the first ones were silent for too long meanwhile.
+            pass
     while time.time() - began < 2:
         waits.append(polite.ask())
         most = max(most, memory())

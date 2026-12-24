@@ -40,9 +40,17 @@ KILL, STOP, CONT = signal.SIGKILL, signal.SIGSTOP, signal.SIGCONT
 
 
 def free_ports(n):
-    sockets = [socket.create_server(("127.0.0.1", 0)) for _ in range(n)]
-    ports = [s.getsockname()[1] for s in sockets]
-    for s in sockets:
+    """Not the ones the system hands out: a connection to somebody else could take one meanwhile."""
+    held = []
+    while len(held) < n:
+        s = socket.socket()
+        try:
+            s.bind(("127.0.0.1", random.SystemRandom().randint(20_000, 32_000)))
+            held.append(s)
+        except OSError:
+            s.close()
+    ports = [s.getsockname()[1] for s in held]
+    for s in held:
         s.close()
     return ports
 
@@ -195,6 +203,11 @@ class Rig:
         leading = [(term, i) for i, (term, words) in self.roles().items() if words.startswith("leading")]
         return max(leading)[1] if leading else None
 
+    def led(self):
+        """The same, but waits until there is one."""
+        self.wait("somebody to lead", lambda: self.leader() is not None)
+        return self.leader()
+
     def alone(self):
         leader = self.leader()
         return leader is None or "both copies agree" not in self.roles()[leader][1]
@@ -284,7 +297,7 @@ def kill(rig, rnd, times=20):
     kills = 0
     while kills < times and rig.busy():
         time.sleep(rnd.uniform(0.05, 0.5))
-        old = rig.leader()
+        old = rig.led()
         rig.signal(old, KILL)
         kills += 1
         rig.wait("a takeover", lambda o=old: rig.leader() == 1 - o)
@@ -327,7 +340,7 @@ def split(rig, rnd, times=10):
     done = 0
     while done < times and rig.busy():
         time.sleep(rnd.uniform(0.1, 0.5))
-        old = rig.leader()
+        old = rig.led()
         mode = rnd.choice(["hold", "close"])
         for link, proxy in rig.proxy.items():
             if old in link:
@@ -350,7 +363,7 @@ def stale(rig, rnd, times=8):
     times_done = 0
     while times_done < times and rig.busy():
         time.sleep(rnd.uniform(0.1, 0.5))
-        old = rig.leader()
+        old = rig.led()
         rig.signal(old, STOP)
         rig.wait("a takeover", lambda o=old: rig.leader() == 1 - o)
         assert rig.roles()[old][1].startswith("leading"), "the frozen one should still believe it leads"
@@ -390,7 +403,7 @@ def halt(rig, rnd):
     """With one copy away and the other dying too, the pair must stop, not guess."""
     rig.begin("--rate", 5000, "--count", 5000 * 8)
     time.sleep(0.5)
-    ahead = rig.leader()
+    ahead = rig.led()
     behind = 1 - ahead
     rig.signal(behind, KILL)
     rig.wait("the leader to go on alone", rig.alone)
@@ -423,7 +436,7 @@ def feed(rig, rnd):
         rig.wait("the recorder", lambda: (rig.dir / "source" / "A-00000001.log").exists())
         rig.begin("--from", rig.dir / "source", "--count", 60_000)
         time.sleep(2)
-        rig.signal(rig.leader(), KILL)
+        rig.signal(rig.led(), KILL)
         result = rig.finish()
         pairs = zip(reference.records(rig.dir / "source", "A"), reference.records(rig.dir / "0", "R"), strict=False)
         same = sum(1 for a, b in pairs if a == b or sys.exit(f"record {a[0]} differs"))
@@ -441,14 +454,14 @@ def blank(rig, rnd, times=8):
     led, names = 0, set()
     for _ in range(times):
         time.sleep(rnd.uniform(0.2, 0.6))
-        a = rig.leader()
+        a = rig.led()
         rig.signal(1 - a, KILL)
         shutil.rmtree(rig.dir / str(1 - a))
         rig.start(1 - a, rejoin=True)
         time.sleep(rnd.uniform(0, 0.15))
         rig.signal(a, KILL)
         time.sleep(0.6)
-        led += rig.leader() != a  # Only right if it was filled in time. The load checks every record.
+        led += rig.led() != a  # Only right if it was filled in time. The load checks every record.
         rig.start(a)
         rig.wait("the pair to form again", lambda: not rig.alone())
         # The first thing in a new disk's journal is its state, and that ends with its name.
@@ -486,7 +499,7 @@ def unsynced(rig, rnd):
     restarts and reads the note from the system's memory. Then the room loses power."""
     rig.begin("--rate", 5000, "--count", 5000 * 10)
     time.sleep(1)
-    a, w = rig.leader(), 2
+    a, w = rig.led(), 2
     b = 1 - a
     hang = rig.dir / "2" / "journal.hang"
     hang.touch()
@@ -575,7 +588,7 @@ def witness(rig, rnd):
     words = lambda i: rig.roles()[i][1]  # noqa: E731
     rig.begin("--rate", 5000, "--count", 5000 * 12)
     time.sleep(0.5)
-    a, w = rig.leader(), 2
+    a, w = rig.led(), 2
     b = 1 - a
     for link, proxy in rig.proxy.items():
         if w in link:
@@ -609,7 +622,7 @@ def holes(rig, rnd):
     rig.begin("--rate", 20000, "--count", 20000 * 6)
     for step in range(3):
         time.sleep(1.5)
-        b = 1 - rig.leader()
+        b = 1 - rig.led()
 
         def used(b=b):
             return sorted(p for p in (rig.dir / str(b)).glob("R-*.log") if any(p.read_bytes()[:8]))
@@ -636,7 +649,7 @@ def readers(rig, rnd):
     count = 100_000
     rig.begin("--rate", 20_000, "--count", count)
     time.sleep(2.5)
-    b = 1 - rig.leader()
+    b = 1 - rig.led()
     where, go = rig.dir / str(b), rig.dir / "go"
     rig.signal(b, KILL)
     files = sorted(p for p in where.glob("R-*.log") if any(p.read_bytes()[:8]))
@@ -730,7 +743,7 @@ def slow_line(rig, rnd, rate=12_500_000, size=30_000_000):
     # A machine that stalls on its disk can lose the lead meanwhile. The next leader sends it back.
     assert 0.9 < facts["megabytes_sent"] / (size / 1e6) < facts["leaders"] + 0.5, f"a leader sent it twice: {facts}"
     # The same to a blank disk. Such a copy asks for no votes, so it is silent while it receives.
-    b = 1 - rig.leader()
+    b = 1 - rig.led()
     rig.signal(b, KILL)
     rig.wait("the leader to go on alone", rig.alone)
     shutil.rmtree(rig.dir / str(b))
@@ -761,7 +774,7 @@ def refusals(rig, rnd):
 
     said = start_another(0)
     assert "journal" in said and "it runs" not in said, f"a second program took the same journal: {said}"
-    a = rig.leader()
+    a = rig.led()
     b = 1 - a
     rig.signal(2, KILL)
     rig.signal(b, KILL)
@@ -798,7 +811,7 @@ def load(rig, *options):
 def returns(rig, rnd, count=1000, size=100_000):
     """A copy was away and comes back. The leader and the witness are well all the time."""
     over_slow_lines(rig, 25_000_000)
-    a = rig.leader()
+    a = rig.led()
     rig.signal(1 - a, KILL)
     rig.wait("the leader to go on alone", rig.alone)
     time.sleep(0.5)
@@ -808,7 +821,7 @@ def returns(rig, rnd, count=1000, size=100_000):
     time.sleep(0.1)
     after = load(rig, "--client", 5, "--rate", 50, "--count", 300)
     facts = {"worst_ms_while_away": before["max"] / 1e6, "worst_ms_after_it_came_back": after["max"] / 1e6}
-    facts["leader_changed"] = rig.leader() != a
+    facts["leader_changed"] = rig.led() != a
     assert after["max"] < 1e9, f"a copy that comes back stops the service: {facts}"
     return facts
 
@@ -864,7 +877,7 @@ def two_clients(rig, rnd, times=6):
     ]
     for _ in range(times):
         time.sleep(rnd.uniform(0.1, 0.5))
-        old = rig.leader()
+        old = rig.led()
         for link, proxy in rig.proxy.items():
             if old in link:
                 proxy.mode = "close"
@@ -885,7 +898,7 @@ def two_clients(rig, rnd, times=6):
 def torn_twice(rig, rnd):
     """After a power cut left a bad end, the copy starts. It must also start the next time."""
     load(rig, "--client", 3, "--rate", 5000, "--count", 2000)
-    b = 1 - rig.leader()
+    b = 1 - rig.led()
     rig.signal(b, KILL)
     with (rig.dir / str(b) / "journal").open("ab") as f:
         f.write(b"\0" * 700 + b"later part of the same write" * 20)
@@ -939,7 +952,7 @@ def measure(rounds):
         rig = Rig(proxies=False, options=options)
         try:
             if not with_partner:
-                rig.signal(1 - rig.leader(), KILL)
+                rig.signal(1 - rig.led(), KILL)
                 rig.wait("the leader to go on alone", rig.alone)
                 time.sleep(0.3)
             rig.begin("--rate", rate, "--count", rate * seconds)
