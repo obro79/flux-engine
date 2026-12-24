@@ -205,8 +205,9 @@ def noticed(v):
 
         def follow(run=run, stop=stop, seen=seen):
             while not stop.is_set():
+                looked = time.time()
                 if s := run.tool("view", 5):
-                    seen.append((time.time(), s["broken"][0]))
+                    seen.append((looked, s["broken"][0]))
 
         t = threading.Thread(target=follow)
         t.start()
@@ -214,8 +215,8 @@ def noticed(v):
         stop.set()
         t.join()
         assert "recovered_ms" not in f and "within_ms" not in f, f
-        first = next(at for at, n in seen if n > seen[0][1])
-        assert f["at"] + f["noticed_ms"] / 1000 > first - 0.05, (f, first)
+        unaware = max(at for at, n in seen if n == seen[0][1])  # The last look that showed no broken list.
+        assert f["at"] + f["noticed_ms"] / 1000 > unaware, (f, unaware)
         out.append(round(f["noticed_ms"], 1))
     return {"ms": out}
 
