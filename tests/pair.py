@@ -692,12 +692,13 @@ def slow_line(rig, rnd, rate=12_500_000, size=30_000_000):
     for link, line in zip([(0, 1), (1, 0)], lines, strict=True):
         rig.proxy[link].over = True
         rig.proxy[link] = line
+    led = lambda: {int(term) for term in re.findall(r"term (\d+) leading, both", rig.log(9999))}  # noqa: E731
+    before = led()
     for i in range(3):  # Nodes are told the proxy's port when they start.
         rig.signal(i, KILL)
     for i in range(3):
         rig.start(i)
-    rig.wait("the pair to form over the slow line", lambda: rig.log(9999).count(": started") == 6 and not rig.alone())
-    led = lambda: set(re.findall(r"term (\d+) leading", rig.log(9999)))  # noqa: E731
+    rig.wait("the pair to form over the slow line", lambda: led() - before)
     before = led()
     rig.begin("--rate", 100, "--count", 1, "--size", size)
     start = time.monotonic()
@@ -708,9 +709,9 @@ def slow_line(rig, rnd, rate=12_500_000, size=30_000_000):
         "copied_after_s": round(time.monotonic() - start, 1),
         "megabytes_sent": round(sum(line.carried for line in lines) / 1e6, 1),
         "connections": sum(line.connections for line in lines),
-        "leaders": 1
-        + len(led() - before),  # A machine that stalls can lose the lead meanwhile. The next one sends it back.
+        "leaders": 1 + len(led() - before),
     }
+    # A machine that stalls on its disk can lose the lead meanwhile. The next leader sends it back.
     assert 0.9 < facts["megabytes_sent"] / (size / 1e6) < facts["leaders"] + 0.5, f"a leader sent it twice: {facts}"
     return {**facts, **rig.finish()}
 
