@@ -33,6 +33,12 @@
 //   says "either", its writer first checked that O had r. If it says "only O", then O
 //   had won once before, so ask the same question about that win. The first time O
 //   won there was no "only O" yet, so it had r.
+//   Could O have stored r and cut it again before it won? A copy cuts a record only
+//   when a leader shows it another one in that place, and it no longer listens to
+//   leaders before L. So take the leaders after L in order. The first has r, as shown
+//   here, and never asks for r to be cut. So the second has it too, and so on.
+//   Could O's disk have been replaced in between? Then O is blank, and may not vote or
+//   lead until a leader has given it everything released again (rules 6 and 7).
 // A copy may ask for votes against its own note. That is safe, because the vote
 // that decides is somebody else's.
 //
@@ -74,10 +80,26 @@ class Pair : public Node {
   const Note& note() const { return state_.note; }
   bool blank() const { return state_.blank != 0; }
   bool alone() const { return role_ == Leader && state_.note.only == me_; }  // Only one machine surely has the newest records.
-  bool agreed() const { return agreed_; }                                    // The witness has stored the leader's note.
+  bool agreed() const { return agreed_; }  // The witness has stored the leader's note.
   i64 heard_leader() const { return heard_leader_; }
-  i64 heard_witness() const { return heard_[kWitness]; }                     // Leader only.
+  i64 heard_witness() const { return heard_[kWitness]; }  // Leader only.
+  u64 newest_from(NodeId client) const { return log_.newest_from(client); }  // Its last record here, released or not.
   std::string take_refusal() { return std::exchange(refused_, {}); }  // A client record it would not take, and why.
+
+  // Puts record `n` of a client into the log. Only a leader takes one, and each
+  // client's records in order, once. False if it was not taken. Clients get here by
+  // message. A program in the same Node may call it, and after each call to the pair
+  // it looks at released(), at role() and term() in case the lead was lost, and at
+  // newest_from(), which goes back by itself when a new leader drops a record.
+  bool put_forward(World& w, NodeId client, u64 n, std::string_view data) {
+    if (role_ != Leader || n != newest_from(client) + 1) return false;
+    const char* why = data.size() > kMaxRecord ? "is too big" : log_.bytes() + data.size() > config_.max_bytes ? "does not fit in memory" : nullptr;
+    if (why) refused_ = "record " + std::to_string(n) + " of client " + std::to_string(client) + ", " + std::to_string(data.size()) + " bytes, " + why;
+    if (why) return false;
+    put(w, {state_.term, n, client, u32(data.size())}, data);
+    schedule(w);
+    return true;
+  }
 
   void start(World& w, std::string_view stored) override {
     size_t good = each_stored(stored, [&](u64 what, std::string_view body) {
@@ -106,7 +128,9 @@ class Pair : public Node {
     std::string_view body = message.substr(sizeof m);
     if (from >= kFirstClient) {
       if (m.kind == Say::Follow) follow_me(from, m);
-      if (m.kind == Say::Submit && role_ == Leader) submitted(w, from, body);
+      // A repeat is not taken, nor one whose predecessor was lost. The client sends
+      // whatever it has not seen released again, to whoever leads by then.
+      if (m.kind == Say::Submit) each_entry(body, [&](const EntryHead& h, std::string_view data) { put_forward(w, from, h.n, data); });
     } else {
       if (m.term > state_.term) follow(w, m.term);
       if (m.kind == Say::Poll) polled(w, from, m);
@@ -211,27 +235,29 @@ class Pair : public Node {
 
   // ---- Leading
   void lead(World& w) {
-    bool alone = state_.note.only == me_ && agreed_;
     // Cut off from everyone and not allowed to act alone. Stop claiming to lead.
-    if (!here(w) && !alone && w.now() - heard_[kWitness] > 2 * config_.quiet) return follow(w, state_.term);
+    if (!here(w) && !(alone() && agreed_) && w.now() - heard_[kWitness] > 2 * config_.quiet) return follow(w, state_.term);
     choose_note(w);
     release(w);
     serve_readers(w);
   }
-  // Rule 6.
+  // Rule 6. Whoever falls silent must show again what it has. It may come back
+  // with less, if its disk lied.
   void choose_note(World& w) {
-    if (state_.note.only == kNobody) {
-      if (!here(w)) lose_place(), write_note(w, me_);
-    } else if (here(w) && partner_counts() && match_ >= std::max(released_, floor_)) {
+    const bool either = state_.note.only == kNobody;
+    if (!here(w)) {
+      lose_place();
+      if (either) write_note(w, me_);
+    } else if (!either && partner_counts() && match_ >= std::max(released_, floor_)) {
       write_note(w, kNobody);
     }
   }
-  // Rules 4 and 5. A returning partner that is nearly level is waited for, though
-  // rule 5 does not ask for it. Otherwise it might never catch up.
+  // Rule 4, then rule 5. A returning partner that is nearly level is waited for.
+  // Rule 5 does not ask for that. Without it the partner might never catch up.
   void release(World& w) {
-    bool nearly = here(w) && last() - match_ <= kClose;
-    bool alone = state_.note.only == me_ && agreed_ && !nearly;
-    released_ = std::max(released_, alone ? durable_ : partner_counts() ? std::min(durable_, match_) : 0);
+    const bool nearly = here(w) && last() - match_ <= kClose;
+    if (partner_counts()) released_ = std::max(released_, std::min(durable_, match_));
+    if (alone() && agreed_ && !nearly) released_ = std::max(released_, durable_);
   }
   bool partner_counts() const { return !blank_ || agreed_; }  // Rule 7.
   void serve_readers(World& w) {
@@ -254,8 +280,10 @@ class Pair : public Node {
   }
   void lose_place() { match_ = 0, probe_ = last(), sent_ = 0; }
   bool here(World& w) const { return w.now() - heard_[other_] < config_.quiet; }
-  // One batch at a time. What arrives meanwhile makes the next batch bigger.
-  bool in_flight(World& w) const { return here(w) && sent_ > probe_ && w.now() - sent_at_ < config_.quiet / 2; }
+  // One batch at a time. What arrives meanwhile makes the next batch bigger. It is
+  // sent again if no answer comes. Not sooner than this, or a slow line would only
+  // carry the same batch again and again.
+  bool in_flight(World& w) const { return here(w) && sent_ > probe_ && w.now() - sent_at_ < config_.quiet; }
   bool can_stream(World& w) const { return here(w) && match_ == probe_ && probe_ < last() && !in_flight(w); }
   void append_to(World& w, NodeId to, bool records) {
     Msg m{};
@@ -291,7 +319,7 @@ class Pair : public Node {
       append_to(w, other_, false);
     }
     // Otherwise this is an old message, or a disk that lost what it confirmed.
-    // In that case it falls silent for us, we go on alone, and then refill it.
+    // That one falls silent for us, and then choose_note() starts over with it.
   }
 
   // ---- Following
@@ -336,17 +364,6 @@ class Pair : public Node {
     r.sent = m.yes ? r.have : std::max(r.sent, r.have);
     r.greeted &= !m.yes;
   }
-  // Takes each client's records in its own order, once. It sends again whatever
-  // it has not seen released, to whoever leads by then.
-  void submitted(World& w, NodeId from, std::string_view body) {
-    each_entry(body, [&](const EntryHead& h, std::string_view data) {
-      if (h.n != log_.newest_from(from) + 1) return;  // A repeat, or one before it was lost and will come again.
-      const char* why = data.size() > kMaxRecord ? "is too big" : log_.bytes() + data.size() > config_.max_bytes ? "does not fit in memory" : nullptr;
-      if (why) return void(refused_ = "record " + std::to_string(h.n) + " of client " + std::to_string(from) + ", " + std::to_string(data.size()) + " bytes, " + why);
-      put(w, {state_.term, h.n, from, h.len}, data);
-    });
-  }
-
   // ---- Storage
   void put(World& w, const EntryHead& h, std::string_view data) {
     log_.add(h, data);
