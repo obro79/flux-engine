@@ -47,7 +47,7 @@ inline void add_market_data(const std::vector<Event>& events, i64 t, std::vector
 // login of each program, which only says who may trade. And a mark that the
 // exchange writes each time it starts. That is the only one from trader 0, and
 // nobody else can send one: receive() lets no message from trader 0 in, whatever
-// it says.
+// it says. A login changes no prices, so RepairNode need not tell it from an order.
 inline Command session_mark(i64 now) { return {now, 0, 0, 0, 0, 0, 0, Act::Begin, 0, kCommandMagic}; }
 inline bool is_session_mark(const Command& c) { return c.trader == 0; }
 inline bool is_order(const Command& c) { return c.trader != 0 && c.act != Act::Login; }
@@ -217,7 +217,6 @@ class RepairNode : public Node {
       if (!old) live_ = true;
       return session_.begin(c.t, last_ + 1);
     }
-    if (!is_order(c)) return;
     events_.clear(), md_.clear();
     book_.apply(c, events_);
     add_market_data(events_, c.t, md_);

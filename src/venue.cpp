@@ -125,7 +125,7 @@ void audit(const std::string& dir, const std::string& out) {
   while (second.next(r, p)) {
     Command c = command_in(r, p);
     fwrite(&c, sizeof c, 1, all);
-    if (!is_order(c)) continue;
+    if (is_session_mark(c)) continue;
     events.clear(), md.clear();
     again.apply(c, events);
     add_market_data(events, c.t, md);

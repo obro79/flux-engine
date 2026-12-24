@@ -512,6 +512,47 @@ void two_programs() {
   }
   CHECK(told && a.waiting() == 1);
 }
+// What a follower asks for, and when: the first hole gets 200 us to be filled by
+// the other line. So does the next one, however recent the last question was. And
+// whoever is very far behind asks for a snapshot.
+void asking() {
+  Hands w(1'000'000);
+  Watcher feed;
+  const Session session{5, 0, 1};
+  std::string text;
+  auto hear = [&](NodeId from, Pack kind, u64 first, u32 count) {
+    std::vector<Md> md(count, {MdKind::Trade, 0, 1, 0, 100, 1, 0, 0, 0});
+    write_packet(text, kind, session, w.clock, first, md.data(), count);
+    feed.receive(w, from, text);
+  };
+  auto question = [&](i64 later) {  // The first new one within this time, but not one about the time.
+    for (i64 end = w.clock + later; w.clock < end;) {
+      w.clock += 10'000;
+      feed.wake(w);
+      for (auto& [to, m] : std::exchange(w.out, {})) {
+        Packet h;
+        memcpy(&h, m.data(), sizeof h);
+        if (h.kind == Pack::AskSnapshot || h.count) return h;
+      }
+    }
+    return Packet{};
+  };
+  feed.start(w, "");
+  hear(kRepair, Pack::Snapshot, 10, 0);
+  w.out.clear();
+  hear(kLineA, Pack::Data, 13, 2);
+  hear(kLineA, Pack::Data, 16, 1);  // 11 and 12 are missing, and 15.
+  CHECK(!question(190'000).magic);
+  Packet h = question(50'000);
+  CHECK(h.kind == Pack::AskRange && h.first == 11 && h.count == 2);
+  hear(kRepair, Pack::Data, 11, 2);
+  CHECK(!question(190'000).magic);
+  h = question(50'000);
+  CHECK(h.kind == Pack::AskRange && h.first == 15 && h.count == 1);
+  hear(kRepair, Pack::Data, 15, 1);
+  hear(kLineA, Pack::Heartbeat, 1'000'000, 0);
+  CHECK(question(250'000).kind == Pack::AskSnapshot);
+}
 // A trader with a long history logs in. It gets a slice at a time, so that an
 // answer to somebody else does not have to wait behind all of it.
 void far_behind() {
@@ -668,6 +709,7 @@ int main(int argc, char** argv) {
   forged_mark();
   half_a_command();
   two_programs();
+  asking();
   far_behind();
   for (size_t heard = 0; heard < 5; heard++) forgotten(heard);
   signal(SIGPIPE, SIG_IGN);

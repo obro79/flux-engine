@@ -701,11 +701,13 @@ def power(rig, rnd):
     rig.kill()
     truth = rig.audit()
     assert len(rig.commands[1]) == safe
-    # Damage in a file that was finished long ago is no power cut. Then it must not start.
+    # A file finished long ago that can not be read, or not all of it, is no power cut. Then it must not start.
     first = log / "V-00000001.log"
+    first.chmod(0)
+    assert rig.run("venue", "--dir", log, "--file-mb", 1).wait(10) == 1, "it started without the beginning of its log"
+    first.chmod(0o644)
     first.write_bytes(first.read_bytes()[:500_000].ljust(first.stat().st_size, b"\0"))
-    broken = rig.run("venue", "--dir", log, "--file-mb", 1)
-    assert broken.wait(10) == 1, "it started without the beginning of its log"
+    assert rig.run("venue", "--dir", log, "--file-mb", 1).wait(10) == 1, "it started with a hole in its log"
     return {"cuts": len(cuts), "commands": truth["commands"]}
 
 
