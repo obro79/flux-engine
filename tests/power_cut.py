@@ -30,6 +30,11 @@ def run(*command):
     return subprocess.run([str(c) for c in command], capture_output=True, text=True, check=True).stdout
 
 
+def new_disk(image, size):
+    how = ["-fs", "APFS", "-volname", "fluxcut", "-type", "UDIF", "-layout", "NONE"]
+    run("hdiutil", "create", "-size", size, *how, image)
+
+
 def tool(build, what, directory):
     out = subprocess.run([build / "tool", what, "--dir", directory], capture_output=True, text=True)
     return json.loads(out.stdout) if out.stdout else {}
@@ -40,8 +45,9 @@ def restart(build, directory, live):
     said = open(directory / "said", "w+")
     up = {}
     for name in ("A", "B", "engine"):
-        command = [build / "engine"] if name == "engine" else [build / "recorder", "--name", name, "--port", directory / "nobody"]
-        command += [] if name == "engine" else ["--file-mb", "4"]
+        command = [build / "engine"]
+        if name != "engine":
+            command = [build / "recorder", "--name", name, "--port", directory / "nobody", "--file-mb", "4"]
         up[name] = subprocess.Popen([*command, "--dir", directory], stderr=said)
         time.sleep(0.5)
     dead = [name for name, p in up.items() if p.poll() is not None]
@@ -62,7 +68,7 @@ def main(options):
     disk, image = work / "disk", work / "disk.dmg"
     disk.mkdir()
     attach = ("hdiutil", "attach", "-nobrowse", "-mountpoint", disk)
-    run("hdiutil", "create", "-size", "400m", "-fs", "APFS", "-volname", "fluxcut", "-type", "UDIF", "-layout", "NONE", image)
+    new_disk(image, "400m")
     run(*attach, image)
     mounted = True
     try:
