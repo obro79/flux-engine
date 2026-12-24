@@ -19,8 +19,11 @@ check: tests
 # The failure simulator: checks itself, then the pair, then the exchange.
 sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed
 	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000
+# Breaks the simulator one line at a time. Its own test has to notice each time.
+sim-planted:
+	python3 tests/sim_planted.py
 demo: all
 	python3 demo/server.py
 clean:
 	rm -rf build build-asan
-.PHONY: all tests check clean sim demo
+.PHONY: all tests check clean sim sim-planted demo
