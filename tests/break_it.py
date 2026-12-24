@@ -27,17 +27,20 @@ BUILD = Path(__file__).parent.parent / "build"
 
 
 class Rig:
-    def __init__(self, count, rate, seed, build=BUILD, engine=(), checkpoints=True, slow=False):
+    def __init__(self, count, rate, seed, build=BUILD, engine=(), checkpoints=True, spin=False, tcp=False):
         self.dir = Path(tempfile.mkdtemp(prefix="flux-"))
         self.build, self.engine, self.count = build, list(engine), count
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = str(s.getsockname()[1])
+        self.spin = ["--spin", "yes"] if spin else []
+        self.port = str(self.dir / "feed")  # A Unix socket, unless asked for TCP.
+        if tcp:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                self.port = str(s.getsockname()[1])
         self.errors = open(self.dir / "stderr", "w")
         self.up = {}
         self.exchange = subprocess.Popen(
             [build / "exchange", "--port", self.port, "--seed", str(seed), "--rate", str(rate)]
-            + ["--count", str(count), "--truth", self.dir / "truth"],
+            + ["--count", str(count), "--truth", self.dir / "truth", *self.spin],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, text=True,
         )  # fmt: skip
         for name in ("A", "B", "engine", *(["checkpoint"] if checkpoints else [])):
@@ -46,10 +49,10 @@ class Rig:
 
     def start(self, name):
         if name in "AB":
-            command = [self.build / "recorder", "--name", name, "--port", self.port, "--file-mb", "8"]
+            command = [self.build / "recorder", "--name", name, "--port", self.port, "--file-mb", "8", *self.spin]
         elif name == "engine":
             command = [self.build / "engine", "--audit-every", "200", "--stats", self.dir / "stats"]
-            command += self.engine
+            command += self.engine + self.spin
         else:
             command = [self.build / "tool", "checkpoint", "--every-ms", "200"]
         self.up[name] = subprocess.Popen([*command, "--dir", self.dir], stderr=self.errors)
@@ -218,13 +221,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("tests", nargs="*", metavar="test", help=", ".join(TESTS))
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--tcp", action="store_true", help="link over TCP, not a Unix socket")
     parser.add_argument("--build", type=Path, default=BUILD)
     parser.add_argument("--keep", action="store_true", help="keep each run's logs")
     options = parser.parse_args()
     failed = False
     for name in options.tests or TESTS:
         test, setup = TESTS[name]
-        rig = Rig(seed=options.seed, build=options.build, **setup)
+        rig = Rig(seed=options.seed, build=options.build, tcp=options.tcp, **setup)
         try:
             print(json.dumps({"test": name, "passed": True, **test(rig, random.Random(options.seed))}), flush=True)
             rig.close(options.keep)

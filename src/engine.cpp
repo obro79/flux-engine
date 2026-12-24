@@ -10,7 +10,7 @@ static void append(int fd, const std::vector<Quote>& batch) {
 
 int main(int argc, char** argv) try {
   Args args(argc, argv,
-            {{"dir", ""}, {"audit-every", "1000"}, {"checkpoint", "yes"}, {"stats", ""}, {"stall-at", "0"}, {"stall-us", "0"}});
+            {{"dir", ""}, {"audit-every", "1000"}, {"checkpoint", "yes"}, {"stats", ""}, {"stall-at", "0"}, {"stall-us", "0"}, {"spin", "no"}, {"cpu", "-1"}});
   stop_on_signals();
   const std::string dir = args.str("dir");
   const u64 audit_every = u64(args.num("audit-every")), stall_at = u64(args.num("stall-at"));
@@ -41,6 +41,8 @@ int main(int argc, char** argv) try {
   bool all = true;
   u32 dirty = 0;
   int idle = 0;
+  const bool spin = args.str("spin") == "yes";
+  if (spin) own_core(int(args.num("cpu")));
 
   while (!stopping) {
     size_t did = 0;
@@ -109,11 +111,11 @@ int main(int argc, char** argv) try {
     // File writes can block, so another thread does them.
     if (!audited.empty() && (!saving.valid() || saving.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
       if (saving.valid()) saving.get();
-      saving = std::async(std::launch::async, [audit, batch = std::exchange(audited, {})] { append(audit, batch); });
+      saving = aside([audit, batch = std::exchange(audited, {})] { append(audit, batch); });
     }
     if (did)
       idle = 0;
-    else if (++idle > 2000)
+    else if (++idle > 2000 && !spin)
       usleep(50);  // Quiet. Give the core back.
   }
   if (saving.valid()) saving.get();

@@ -4,7 +4,8 @@
 
 Delay runs from when the fake exchange meant to send a message to when the
 answer was readable. Counting from the plan, not from the actual send, keeps a
-stall from hiding the messages that were stuck behind it.
+stall from hiding the messages that were stuck behind it. Each speed runs twice:
+sleeping when idle, then spinning, which costs a whole core per program.
 """
 
 import json
@@ -15,8 +16,9 @@ import time
 import break_it
 
 
-def delay(rate, seconds=6):
-    rig = break_it.Rig(count=rate * seconds, rate=rate, seed=3, engine=["--audit-every", "0"], checkpoints=False)
+def delay(rate, spin, seconds=6):
+    engine = ["--audit-every", "0"]
+    rig = break_it.Rig(rate * seconds, rate, seed=3, engine=engine, checkpoints=False, spin=spin)
     try:
         rig.wait("the exchange to finish", rig.done, 60)
         time.sleep(0.5)
@@ -24,7 +26,7 @@ def delay(rate, seconds=6):
         rig.up["engine"].wait(10)
         stats = json.loads((rig.dir / "stats").read_text())
         us = {k: round(v / 1000, 1) for k, v in stats["sent_ns"].items() if k != "count"}
-        return {"rate": rate, "sent_to_answer_us": us, "exchange_late_ms": rig.summary["late_ms"]}
+        return {"rate": rate, "spin": spin, "sent_to_answer_us": us, "exchange_late_ms": rig.summary["late_ms"]}
     finally:
         rig.close(False)
 
@@ -59,7 +61,8 @@ def freezes():
 if __name__ == "__main__":
     if sys.argv[1] == "delay":
         for rate in (2_000, 10_000, 50_000, 100_000, 200_000):
-            print(json.dumps(delay(rate)), flush=True)
+            for spin in (False, True):
+                print(json.dumps(delay(rate, spin)), flush=True)
     else:
         for row in freezes():
             print(json.dumps(row), flush=True)
