@@ -1,0 +1,226 @@
+// A test client for the exchange. It exists to check and to time it. It is not a
+// trading strategy, and nothing it does is meant to make money.
+//
+//   --role watch   follow prices, and write down every change with --record
+//   --role move    keep changing the best price, --rate times a second
+//   --role react   when the best bid rises, send one order to sell 1 at that
+//                  price, and time the whole loop
+//   --role load    send --count random orders as fast as the exchange answers
+#include "feed.hpp"
+#include "venue_net.hpp"
+using namespace flux;
+
+namespace {
+size_t report_size(const char* p, size_t have) {
+  if (have < sizeof(Report)) return 0;
+  Report r;
+  memcpy(&r, p, sizeof r);
+  if (r.magic != kReportMagic) throw std::invalid_argument("not a report");
+  return sizeof r;
+}
+size_t packet_size(const char* p, size_t have) {
+  Packet h;
+  if (have < sizeof h) return 0;
+  memcpy(&h, p, sizeof h);
+  if (h.magic != kPacketMagic || h.count > kMaxPacketMd) throw std::invalid_argument("not a packet");
+  return sizeof h + h.count * sizeof(Md);
+}
+struct Random {
+  u64 s;
+  u64 next() {
+    s ^= s << 13, s ^= s >> 7, s ^= s << 17;
+    return s;
+  }
+  u64 below(u64 n) { return (next() >> 11) % n; }
+};
+
+// A Node's view of the world, with one connection that is remade when it breaks.
+struct Link : World {
+  int port;
+  Framing framing;
+  std::unique_ptr<Pipe> pipe;
+  i64 alarm = 0, retry = 0;
+  Link(int p, Framing f) : port(p), framing(f) {}
+  i64 now() override { return fine_ns(); }
+  void wake_at(i64 t) override { alarm = t; }
+  void append(std::string_view) override {}
+  void flush() override {}
+  void send(NodeId, std::string_view m) override {
+    if (pipe) pipe->put(m);  // Not connected: lost, and the Node will ask again.
+  }
+  bool connected() {  // True when a new connection was just made.
+    if (pipe || now() < retry) return false;
+    retry = now() + 10'000'000;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    auto to = local(port);
+    if (connect(fd, reinterpret_cast<sockaddr*>(&to), sizeof to)) return close(fd), false;
+    pipe = std::make_unique<Pipe>(fd);
+    return true;
+  }
+  void run(Node& node) {
+    if (now() >= alarm) node.wake(*this);
+    if (pipe && !pipe->read(framing, [&](std::string_view m) { node.receive(*this, kRepair, m); })) pipe.reset();
+    if (pipe && !pipe->flush()) pipe.reset();
+  }
+};
+
+struct Trader : TraderNode {
+  std::function<void(const Report&)> heard;
+  using TraderNode::TraderNode;
+  void on_report(World&, const Report& r) override {
+    if (heard) heard(r);
+  }
+};
+struct Feed : FeedNode {
+  FILE* record = nullptr;
+  i64 risen = 0;  // When the exchange took the command that raised the best bid.
+  i64 last_t = 0;
+  u32 bid = 0;
+  std::function<void(u32, i64)> rose;
+  void on_change(World&, u64 n, const Md& m) override {
+    last_t = m.t;
+    if (record) fwrite(&n, sizeof n, 1, record), fwrite(&m, sizeof m, 1, record);
+  }
+  void on_book(World&) override {
+    u32 now = best(0);
+    if (now > bid && bid && rose) rose(now, last_t);
+    bid = now;
+  }
+};
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Args args(argc, argv, {{"role", "watch"}, {"port", "7101"}, {"repair-port", "7102"}, {"feed-port-a", "7103"}, {"feed-port-b", "7104"}, {"trader", "1"}, {"rate", "1000"},
+                         {"count", "0"}, {"window", "256"}, {"seed", "1"}, {"record", ""}, {"lose-a", "0"}, {"lose-b", "0"}, {"lose-both", "0"}, {"spin", "0"}, {"until", "0"}});
+  stop_on_signals();
+  const std::string role = args.str("role");
+  const bool watch = role == "watch", move = role == "move", react = role == "react", load = role == "load";
+  if (!watch && !move && !react && !load) throw std::runtime_error("no such role");
+  const u64 count = u64(args.num("count")), window = u64(args.num("window")), last = u64(args.num("until"));
+  const std::array<u64, 2> lose{u64(args.num("lose-a")), u64(args.num("lose-b"))};  // Packets thrown away, in 1000.
+  const u64 lose_both = u64(args.num("lose-both"));
+  const bool spin = args.num("spin");
+  Random rnd{u64(args.num("seed")) * 2654435769 + 1};
+  // Loses the same packet on both lines, by choosing from what is in it.
+  auto lost_on_both = [&](const char* p, size_t size) {
+    Packet h;
+    if (!lose_both || size < sizeof h) return false;
+    memcpy(&h, p, sizeof h);
+    return h.kind == Pack::Data && (h.crc ^ u64(args.num("seed"))) * 0x9E3779B97F4A7C15u % 1000 < lose_both;
+  };
+
+  Trader trader(u16(args.num("trader")));
+  Link orders(int(args.num("port")), report_size);
+  Feed feed;
+  Link repair(int(args.num("repair-port")), packet_size);
+  std::array<int, 2> line{-1, -1};
+  if (watch || react) line = {multicast_receiver(0, int(args.num("feed-port-a"))), multicast_receiver(1, int(args.num("feed-port-b")))};
+  if (!args.str("record").empty() && !(feed.record = fopen(args.str("record").c_str(), "wb"))) fail("write record");
+
+  // react: price change at the exchange -> our order at the exchange -> our report here.
+  Histogram decide, order, loop, whole;
+  struct Asked {
+    u64 id;
+    i64 cause, sent;
+  } asked{};
+  u64 sent = 0, answered = 0, traded = 0, thrown = 0;
+  feed.rose = [&](u32 price, i64 cause) {
+    if (!react || !trader.ready() || asked.id || fine_ns() - cause > 50'000'000) return;  // One at a time.
+    Command c{};
+    c.act = Act::Ioc, c.side = 1, c.price = price, c.qty = 1;
+    i64 now = fine_ns();
+    asked = {trader.submit(orders, c), cause, now};
+    if (orders.pipe) orders.pipe->flush();
+    sent++;
+  };
+  trader.heard = [&](const Report& r) {
+    if (r.what == What::Traded) traded++;
+    if (r.request) answered++;
+    if (react && asked.id && r.request == asked.id) {
+      i64 now = fine_ns();
+      decide.add(asked.sent - asked.cause), order.add(now - asked.sent), loop.add(r.t - asked.cause), whole.add(now - asked.cause);
+      asked.id = 0;
+    }
+  };
+  if (watch || react) feed.start(repair, "");
+
+  u64 resting = 0;  // move: the id of our waiting bid, if there is one.
+  i64 due = fine_ns(), began = 0;
+  char packet[2048];
+  auto finished = [&] {
+    if (load) return sent == count && !trader.waiting();
+    if (count && move) return sent >= count && !trader.waiting();
+    if (count && react) return sent >= count && !asked.id;
+    return last && feed.good() && feed.next() > last;
+  };
+  while (!stopping && !finished()) {
+    if (!spin) {
+      std::array<pollfd, 4> p{{{line[0], POLLIN, 0}, {line[1], POLLIN, 0}, {orders.pipe ? orders.pipe->fd() : -1, POLLIN, 0}, {repair.pipe ? repair.pipe->fd() : -1, POLLIN, 0}}};
+      poll(p.data(), 4, move || load ? 0 : 1);
+    }
+    if (watch || react) {
+      repair.connected();
+      for (size_t l = 0; l < 2; l++)
+        for (int n = 0; n < 64; n++) {
+          ssize_t got = recv(line[l], packet, sizeof packet, 0);
+          if (got < 0) break;
+          if (rnd.below(1000) < lose[l] || lost_on_both(packet, size_t(got))) {
+            thrown++;
+            continue;
+          }
+          feed.receive(repair, NodeId(kLineA + l), {packet, size_t(got)});
+        }
+      repair.run(feed);
+    }
+    if (!watch) {
+      if (orders.connected()) trader.login(orders);
+      orders.run(trader);
+    }
+    i64 now = fine_ns();
+    if (move && trader.ready() && now >= due && trader.waiting() < window && (!count || sent < count)) {
+      Command c{};
+      if (resting) c.act = Act::Cancel, c.target = resting;
+      else c.act = Act::PostOnly, c.price = 1000, c.qty = 100;
+      u64 id = trader.submit(orders, c);
+      resting = resting ? 0 : id;
+      sent++;
+      due += 1'000'000'000 / std::max<i64>(1, args.num("rate"));
+      if (due < now - 100'000'000) due = now;
+      orders.pipe ? void(orders.pipe->flush()) : void();
+    }
+    while (load && trader.ready() && sent < count && trader.waiting() < window) {
+      if (!began) began = now;
+      Command c{};
+      u64 roll = rnd.below(100);
+      c.act = roll < 45 ? Act::Limit : roll < 55 ? Act::Ioc : roll < 90 ? Act::Cancel : Act::Replace;
+      c.side = u8(rnd.below(2));
+      c.price = 100'000 + u32(rnd.below(200)) - (c.side ? 50 : 150);
+      c.qty = 1 + u32(rnd.below(100));
+      c.target = sent > 1 ? sent - rnd.below(std::min<u64>(sent - 1, 50)) : 0;
+      trader.submit(orders, c);
+      sent++;
+    }
+  }
+  if (feed.record) fclose(feed.record);
+  auto n = [](u64 x) { return (unsigned long long)x; };
+  printf("{\"role\":\"%s\",\"sent\":%llu,\"answered\":%llu,\"traded\":%llu", role.c_str(), n(sent), n(answered), n(traded));
+  if (load) printf(",\"commands_per_second\":%.0f", double(count) * 1e9 / double(fine_ns() - began));
+  if (react)
+    printf(",\"price_change_to_order_sent_ns\":%s,\"order_to_report_ns\":%s,\"exchange_to_exchange_ns\":%s,\"exchange_to_report_ns\":%s", decide.json().c_str(), order.json().c_str(),
+           loop.json().c_str(), whole.json().c_str());
+  if (watch || react) {
+    auto& c = feed.counts;
+    printf(",\"next\":%llu,\"good\":%s,\"used\":%llu,\"repeated\":%llu,\"thrown\":%llu,\"asked\":%llu,\"jumps\":%llu,\"first_from_a\":%llu,\"first_from_b\":%llu,\"book\":[",
+           n(feed.next()), feed.good() ? "true" : "false", n(c.used), n(c.repeated), n(thrown), n(c.asked), n(c.jumps), n(c.won[0]), n(c.won[1]));
+    bool comma = false;
+    for (u8 s = 0; s < 2; s++)
+      for (u32 p = 1; p < kPrices; p++)
+        if (u64 q = feed.qty(s, p)) printf("%s[%u,%u,%llu]", std::exchange(comma, true) ? "," : "", s, p, n(q));
+    printf("]");
+  }
+  printf("}\n");
+  return 0;
+} catch (const std::exception& e) {
+  fprintf(stderr, "venue_client: %s\n", e.what());
+  return 1;
+}
