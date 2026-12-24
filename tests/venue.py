@@ -767,6 +767,32 @@ def hung(rig, rnd):
     return rig.audit()
 
 
+def forgotten(rig, rnd):
+    """A trader's program starts again and its oldest reports are no longer kept. It stops and says why, or, if it
+    was told to, goes on without them. Then it owns orders that it never heard of, and finds and cancels them all."""
+    rig.kill()
+    rig.options = ("--keep-reports", 1000)
+    rig.start()
+    rig.ready()
+    s = call(rig.port, 1)
+    for at in range(1, 2001, 100):  # Far fewer at once than are kept.
+        s.sendall(b"".join(command(LIMIT if i <= 30 else CANCEL, i, 1, price=i) for i in range(at, at + 100)))
+        answers(s, 100)
+    options = ("--role", "move", "--trader", 1, "--count", 10)
+    stops = rig.run("venue_client", *options, stdout=subprocess.PIPE, text=True)
+    assert stops.wait(10) == 1
+    why = "the exchange no longer keeps reports 1 to 1000 of this trader"
+    assert why in rig.log(), rig.log()
+    goes_on = rig.run("venue_client", *options, "--lost-reports", "go-on", stdout=subprocess.PIPE, text=True)
+    said, _ = goes_on.communicate(timeout=10)
+    assert goes_on.returncode == 0 and json.loads(said)["answered"] == 10, rig.log()
+    assert "without reports 1 to 1000" in rig.log() and "canceling 30 orders" in rig.log(), rig.log()
+    rig.kill()
+    truth = rig.audit()
+    assert rig.book == [], "an order that nobody knows of is still open"
+    return truth
+
+
 def power(rig, rnd):
     """The machine loses power, again and again. At most the last second may be gone, and the exchange must start."""
     rig.kill()
@@ -888,7 +914,7 @@ def sweep(rig, rnd, orders=300_000):
     return {"taken_between": between, "median_ms": middle, "worst_ms": {k: round(max(v), 1) for k, v in waits.items()}}
 
 
-ALL = (kill, snapshot, lose, rude, hung, power, crowd, spam, flood, sweep)
+ALL = (kill, snapshot, lose, rude, hung, forgotten, power, crowd, spam, flood, sweep)
 TESTS = {test.__name__: test for test in ALL}
 
 if __name__ == "__main__":

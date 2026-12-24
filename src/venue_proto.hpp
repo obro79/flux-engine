@@ -9,7 +9,8 @@
 //   replaces the one before, and a replaced one is refused from then on.
 //   Only the newest reports are kept. Whoever needs one that is gone is refused with
 //   UnknownReport, which says how to go on without it: log in as if you had report
-//   `qty` from session `previous`.
+//   `qty` from session `previous`. It may then own orders that it can not name. The
+//   welcome says how many are open, and each has the number of one of its commands.
 // Prices (UDP, the same bytes on line A and line B): Packet, then `count` Md.
 // Repair (TCP): a bare Packet asks. The answer is a Packet with its Md.
 //
@@ -39,7 +40,8 @@ struct Report {
   i64 session;  // The session this was first said in. With `number` it names one report and no other.
   i64 previous;  // The session of the report numbered one less, or 0. A chain that a stale report can not join.
                  // Welcome and Refused: of report number `qty`.
-  u32 price, open;
+  u32 price;
+  u32 open;  // What is left of the order. Welcome and Refused: how many orders the trader has in the book.
   u16 trader;
   What what;
   Why why;
