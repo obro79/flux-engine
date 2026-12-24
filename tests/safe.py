@@ -156,10 +156,10 @@ def synced(rig, rnd):
         rig.signal(i, signal.SIGTERM)
     for i in range(3):
         assert rig.up[i].wait(20) == 0, rig.log()
-    rig.store = "disk"
+    rig.store, before = "disk", now()
     for i in range(3):
         rig.start(i)
-    first_answer(rig, time.monotonic())
+    first_answer(rig, before)
     rig.whole()
     rig.store = "memory"
     for i in range(2):
@@ -169,10 +169,11 @@ def synced(rig, rnd):
     rig.rest(0.3)
     for i in range(3):
         rig.signal(i, KILL)
+    before = now()
     for i in range(3):
         rig.computer_restarted(i)
         rig.start(i)
-    first_answer(rig, time.monotonic())
+    first_answer(rig, before)
     return rig.finish()
 
 
@@ -194,9 +195,10 @@ def swapped(rig, rnd):
         rig.start(i)
         assert rig.up[i].wait(10) == 1 and f"journal of node {1 - i}" in rig.log(), rig.log()
     swap()
+    before = now()
     for i in range(3):
         rig.start(i)
-    first_answer(rig, time.monotonic())
+    first_answer(rig, before)
     return rig.finish()
 
 

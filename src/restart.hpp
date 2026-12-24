@@ -65,7 +65,7 @@ inline bool load(const std::string& path, State& s, std::array<Place, 2>& at) {
       for (auto& v : b.side) {
         get(n);
         v.resize(n);
-        memcpy(static_cast<void*>(v.data()), p, n * sizeof(Level));
+        if (n) memcpy(static_cast<void*>(v.data()), p, n * sizeof(Level));
         p += n * sizeof(Level);
       }
     }
