@@ -288,7 +288,7 @@ td {
 }
 .parts {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr 1fr auto;
 }
 .part {
   display: grid;
@@ -320,6 +320,16 @@ td {
 .part[data-tone="mend"] .state {
   color: var(--warn);
 }
+/* The third one has no number. Its state is under its name, and the longest one fits. */
+.part:nth-child(3) {
+  grid-template-columns: 124px;
+}
+.part:nth-child(3) .state {
+  text-align: left;
+}
+.part:nth-child(3) :is(.fact, .count) {
+  display: none;
+}
 .part .fact {
   color: var(--soft);
   font-size: 14px;
@@ -336,6 +346,11 @@ td {
   font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.foot[data-tone="bad"] {
+  align-self: stretch;
+  background: #2b1218;
+  color: var(--ink);
 }
 
 #refused {
