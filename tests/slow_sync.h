@@ -24,6 +24,7 @@ int watched_fcntl(int fd, int what, Rest... rest) {
     while (!access((std::string(path) + ".hang").c_str(), F_OK)) usleep(1000);
     fstat(fd, &s);
     int bad = fcntl(fd, F_FULLFSYNC);
+    if (S_ISDIR(s.st_mode)) return bad;  // That was for the names in it.
     int out = open((std::string(path) + ".synced").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     std::string size = std::to_string(s.st_size);
     if (write(out, size.data(), size.size()) < 0) bad = 1;

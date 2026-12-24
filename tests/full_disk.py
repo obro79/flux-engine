@@ -24,7 +24,7 @@ def main(options):
     work = Path(tempfile.mkdtemp(prefix="flux-full-"))
     disk, image = work / "disk", work / "disk.dmg"
     disk.mkdir()
-    new_disk(image, "40m")
+    new_disk(image, "64m")
     run("hdiutil", "attach", "-nobrowse", "-mountpoint", disk, image)
     try:
         tempfile.tempdir = str(disk)

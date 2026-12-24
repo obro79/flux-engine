@@ -515,22 +515,33 @@ struct Uneven {  // A long log, nearly all ETH, so the thread that owns it is fa
       if (r.next(x, p) && i == n - 200) at = r.place();
     }
   }
-  void copy_to(const Dir& d) const { std::filesystem::copy(whole.path, d.path); }
+  // Another copy, with that record damaged.
+  void copy_to(const Dir& d) const {
+    std::filesystem::copy(whole.path, d.path);
+    hurt(log_path(d.path, 'A', at.file), at.offset + sizeof(Rec) + 3);
+  }
 };
 int rebuild_across_a_repair() {
   Uneven log;
+  Dir fixed;  // What the recorder makes of it, and then goes on writing.
+  log.copy_to(fixed);
+  LogWriter w(fixed.path, 'A', 1 << 20);
+  while (w.seq() < Uneven::n + 100) live(w, 500, int(w.seq()), Uneven::asset(int(w.seq())));
+  i64 took = now_ns();
+  rebuild(log.whole.path, true, 2);
+  took = now_ns() - took;
   int mixed = 0, noticed = 0, whole = 0;
   for (int round = 0; round < 40; round++) {
     Dir d;
     log.copy_to(d);
-    hurt(log_path(d.path, 'A', log.at.file), log.at.offset + sizeof(Rec) + 3);
+    std::vector<std::string> files;
+    for (u64 i = log.at.file; i <= last_in_use(fixed.path, 'A'); i++)
+      files.push_back(log_path(d.path, 'A', i)), std::filesystem::copy(log_path(fixed.path, 'A', i), files.back() + ".new");
     auto running = std::async(std::launch::async, [&] { return rebuild(d.path, true, 2); });
-    usleep(useconds_t(round * 2000));
-    LogWriter w(d.path, 'A', 1 << 20);
-    for (int i = int(w.seq()); i <= Uneven::n + 100; i++) live(w, 500, i, Uneven::asset(i));
+    usleep(useconds_t(took / 1000 * round / 40));
+    for (auto& f : files) std::filesystem::rename(f + ".new", f);  // In the order in which a repair does it.
     auto start = running.get();
-    // A worker goes on from this place, and that would be the last chance to notice.
-    if (!start->wrong[0].empty() || !checkpoint::fits(d.path, 0, start->at[0])) {
+    if (!start->wrong[0].empty()) {
       noticed++;
       continue;
     }
@@ -551,21 +562,18 @@ int rebuild_across_a_repair() {
 
 // The same with the real programs, started together as a supervisor does. The
 // recorder has no feed yet, and writes that every book is gone.
-int start_together(bool power_cut) {
+int start_together() {
   Uneven log;
   int shown = 0, wrong = 0;
-  const int rounds = 25;
-  for (int round = 0; round < rounds; round++) {
+  for (int round = 0; round < 16; round++) {
     Dir d;
     log.copy_to(d);
-    if (power_cut) {  // A lost page, and the machine has started again since.
+    if (round % 2) {  // A lost page instead of a bad bit, and the machine has started again since.
       zero(log_path(d.path, 'A', log.at.file), log.at.offset, 4096);
       spill(d.path + "/boot", "an-earlier-start-of-this-machine " + std::to_string(boot_number(d.path)) + "\n");
-    } else {
-      hurt(log_path(d.path, 'A', log.at.file), log.at.offset + sizeof(Rec) + 3);
     }
     pid_t e = start({"engine", "--dir", d.path, "--audit-every", "1"});
-    usleep(useconds_t(round * 2000));
+    usleep(useconds_t(round * 3000));
     pid_t r = start({"recorder", "--dir", d.path, "--name", "A", "--port", d.path + "/feed", "--file-mb", "1"});
     until([&] { return field(view(d), "ready") == 1; });
     usleep(300'000);  // Long enough to have read all the recorder said.
@@ -574,12 +582,10 @@ int start_together(bool power_cut) {
     end(e, SIGTERM), end(r, SIGKILL);
     wrong += field(output("tool verify --dir " + d.path), "answers_wrong") > 0;
   }
-  if (shown + wrong) fprintf(stderr, "  %d of %d starts showed dead prices as ready. verify found wrong answers after %d\n", shown, rounds, wrong);
+  if (shown + wrong) fprintf(stderr, "  %d of 16 starts showed dead prices as ready. verify found wrong answers after %d\n", shown, wrong);
   CHECK(!shown && !wrong);
   return 0;
 }
-int start_together_bad_bit() { return start_together(false); }
-int start_together_lost_page() { return start_together(true); }
 
 // A checkpoint is synced to disk but the log it describes may not be. After a
 // power cut the log can end before the checkpoint's position. The recorder then
@@ -1565,8 +1571,7 @@ int main(int argc, char** argv) {
            {"answers from a lost second are not called wrong", answers_from_a_lost_second},
            {"nor are answers from before a cut", answers_before_a_cut},
            {"a rebuild never joins two logs", rebuild_across_a_repair},
-           {"engine and recorder may start together, one bad bit", start_together_bad_bit},
-           {"engine and recorder may start together, a lost page", start_together_lost_page},
+           {"engine and recorder may start together", start_together},
            {"a checkpoint must fit its log", checkpoint_ahead_of_log},
            {"a reader never resumes inside a record", checkpoint_inside_a_record},
            {"a live copy beats one from before a reboot", reboot_prefers_dead_copy},

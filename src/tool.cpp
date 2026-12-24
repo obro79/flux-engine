@@ -8,9 +8,10 @@ using namespace flux;
 
 namespace {
 // Deleting files is how a full disk is saved, but even that first needs room to
-// write down where the logs then begin. So some is kept back. A base is about 0.1 MB.
+// write down where the logs then begin. So some is kept back. With real books that
+// takes 4 MB.
 void keep_reserve(const std::string& dir) {
-  if (!std::filesystem::exists(dir + "/reserve")) make_file(dir + "/reserve", 4 << 20);
+  if (!std::filesystem::exists(dir + "/reserve")) make_file(dir + "/reserve", 16 << 20);
 }
 
 // A second reader builds the same state and saves it. The engine never pauses
