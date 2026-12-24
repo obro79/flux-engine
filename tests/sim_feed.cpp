@@ -36,13 +36,14 @@ struct Truth {
   std::vector<i64> when;  // The true time each change was logged.
   std::vector<Command> commands;
   size_t used = 0;
+  i64 session = 0;
 
   void catch_up() {
     auto disk = sim.disk(kExchange);
     if (power && disk.size() < used) book = Matcher(kRoom), md.clear(), when.clear(), commands.clear(), used = 0;
     each_command(disk.substr(used), [&](const Command& c) {
       used += sizeof c;
-      if (c.act == Act::Begin) return;
+      if (c.act == Act::Begin) return void(session = c.t);
       commands.push_back(c);
       events.clear();
       book.apply(c, events);
@@ -83,6 +84,7 @@ struct Watcher : FeedNode {
   explicit Watcher(Truth& t) : truth(t) {}
   Truth& truth;
   u64 expect = 0;
+  i64 session = 0;
   void on_change(World&, u64 n, const Md& m) override {
     truth.catch_up();
     truth.sim.check(expect && n == expect, "a receiver skipped or repeated a change");
@@ -92,6 +94,7 @@ struct Watcher : FeedNode {
   }
   void on_snapshot(World&, u64 n) override {
     truth.catch_up();
+    if (std::exchange(session, truth.session) != truth.session) expect = 0;  // A new log. Numbers start again.
     truth.sim.check(n + 1 >= expect && n <= truth.md.size(), "a snapshot went backwards or past the log");
     if (n <= truth.md.size()) compare(n);
     if (expect) jumps++;
