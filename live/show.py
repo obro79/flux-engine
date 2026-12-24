@@ -1,6 +1,7 @@
 """The live page: the market data engine and the exchange on two machines, at work.
 
     make live                          then open http://127.0.0.1:8700
+    make live CXX=clang++              on Linux
     make live RECORDING=DIR            the prices come from a recorder's log A in DIR
 
 parts.py runs the programs. This file decides what the page may say, and page.js only
@@ -58,7 +59,9 @@ def spread(values):
 
 
 def clock(t):
-    return datetime.fromtimestamp(t, ZoneInfo("America/Los_Angeles")).strftime("%-I:%M:%S %p").lower() + " Pacific"
+    """Always on one line, so with spaces that do not break."""
+    text = datetime.fromtimestamp(t, ZoneInfo("America/Los_Angeles")).strftime("%-I:%M:%S %p").lower() + " Pacific"
+    return text.replace(" ", "\N{NO-BREAK SPACE}")
 
 
 def states(parts):
@@ -376,7 +379,7 @@ class Show:
             return "mend", f"A recorder missed messages after the check at {at}. Nothing is known about those."
         if m.get("back"):
             return "good", f"Recorder A was back at {at}. None of {m['messages']:,} messages since the kill was missing."
-        alone = " Recorder A stays off: a recording can not be joined in the middle." if recorded else ""
+        alone = " A recording can not be joined, so A stays off." if recorded else ""
         return "good", f"Recorder B had all {m['messages']:,} messages since the kill, checked at {at}.{alone}"
 
     def leader_words(self, m):
@@ -387,7 +390,7 @@ class Show:
             return "mend", f"{old} is stopped."
         if "missing" not in m:
             return "mend", f"{new} answers now. Comparing what traders were told with its log."
-        at, told = clock(m["at"]), f"{m['told']:,} reports that traders had been told"
+        at, told = clock(m["at"]), f"{m['told']:,} reports told to traders"
         if not m["same"]:
             return "bad", f"The two machines had different logs at {at}."
         if m["missing"]:

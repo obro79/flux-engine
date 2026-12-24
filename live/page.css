@@ -266,7 +266,7 @@ td {
 
 .figures {
   display: grid;
-  grid-template-columns: 1.35fr 1fr 1fr;
+  grid-template-columns: 1.45fr 1fr 1fr;
   border-block: 1px solid var(--border);
 }
 .figures > div {
@@ -292,15 +292,22 @@ td {
 }
 .part {
   display: grid;
-  grid-template-columns: 1fr auto;
   align-items: baseline;
   padding: 10px 20px;
+  white-space: nowrap;
+}
+/* Two lines, each with something at both ends. */
+.part > * {
+  grid-area: 1 / 1;
+}
+.part :is(.fact, .count) {
+  grid-row: 2;
 }
 .part + .part {
   border-left: 1px solid var(--rule);
 }
 .part :is(.state, .count) {
-  text-align: right;
+  justify-self: end;
 }
 .part b {
   font-size: 18px;
@@ -322,10 +329,11 @@ td {
 }
 /* The third one has no number. Its state is under its name, and the longest one fits. */
 .part:nth-child(3) {
-  grid-template-columns: 124px;
+  width: 146px;
 }
 .part:nth-child(3) .state {
-  text-align: left;
+  grid-row: 2;
+  justify-self: start;
 }
 .part:nth-child(3) :is(.fact, .count) {
   display: none;
@@ -417,8 +425,25 @@ body:is([data-phase="ended"], [data-phase="gone"]) #status {
   .figures dd {
     font-size: 34px;
   }
+  .figures dt,
+  .cost small,
+  th {
+    font-size: 15px;
+  }
+  .moment small {
+    font-size: 14px;
+  }
   .part {
-    padding-block: 14px;
+    padding-block: 12px;
+  }
+  .part b {
+    font-size: 20px;
+  }
+  .part .state {
+    font-size: 18px;
+  }
+  .part:nth-child(3) {
+    width: 160px;
   }
   .part .count {
     font-size: 24px;

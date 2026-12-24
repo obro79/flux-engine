@@ -48,7 +48,7 @@ SURE = "Recorder B had all", "was back at", "log matched all"  # What only a che
 def ago(text):
     """How many seconds ago the time in this text was."""
     now = datetime.now(ZoneInfo("America/Los_Angeles"))
-    said = datetime.strptime(re.search(r"at (\d+:\d\d:\d\d [ap]m) Pacific", text)[1], "%I:%M:%S %p")
+    said = datetime.strptime(re.search(r"at (\d+:\d\d:\d\d\s[ap]m)\sPacific", text)[1], "%I:%M:%S\N{NO-BREAK SPACE}%p")
     return (now.hour * 3600 + now.minute * 60 + now.second - said.hour * 3600 - said.minute * 60 - said.second) % 86400
 
 
