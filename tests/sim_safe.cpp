@@ -408,12 +408,13 @@ Scenario scenario(std::string name, u32 mortal, int blank_in_10 = 0, int stays_d
   return s;
 }
 i64 some(u64 seed, u64 which, i64 most) { return i64(mix(seed, 0xA1, which) % u64(most)); }
-// Machine 0 leads and is cut off from the other two, but not from the outside. The
+// Machine 0 leads and is cut off from the other two, but not from the outside. What
+// the witness said before that arrives late, so it goes on believing for long. The
 // follower hears nobody else. Trader 1 has traded with machine 1 when it comes back
 // to machine 0, and trader 3 starts a new program there. Later machine 0 leads again.
 std::vector<Fault> old_leader(u64 seed) {
-  i64 t = kSec + some(seed, 1, kSec), back = t + 230 * kMs + some(seed, 2, 100 * kMs), end = t + kSec, again = end + 300 * kMs, reborn = t + some(seed, 3, 350 * kMs);
-  std::vector<Fault> f{{Split, 4, 5, t, end, 0, 1}, {Split, 4, 6, t, end, 0, 1}, {Split, 8, 4, t, back, 0, 1}, {Split, 8, 5, back, end, 0, 1}, {Split, 9, 4, t, end, 0, 1}};
+  i64 t = kSec + some(seed, 1, kSec), back = t + 330 * kMs + some(seed, 2, 100 * kMs), end = t + kSec, again = end + 300 * kMs, reborn = t + some(seed, 3, 500 * kMs);
+  std::vector<Fault> f{{Split, 4, 5, t, end, 0, 1}, {Split, 4, 6, t, end, 0, 1}, {Delay, 6, 4, t - 150 * kMs, t, 450 * kMs, mix(seed, 5)}, {Split, 8, 4, t, back, 0, 1}, {Split, 8, 5, back, end, 0, 1}, {Split, 9, 4, t, end, 0, 1}};
   for (NodeId line : {1u, 2u, 3u}) f.push_back({Cut, 5, line, t, end, 0, 1});
   f.push_back({Kill, 10, 0, reborn, reborn + 100 * kUs, 0, 1, false, 0});
   f.push_back({Kill, 5, 0, again, again + kSec, 0, mix(seed, 4)});

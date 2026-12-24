@@ -191,7 +191,8 @@ class Trader(threading.Thread):
 
     def __init__(self, port, who, seed, count):
         super().__init__(daemon=True)
-        self.port, self.who, self.count = port, who, count
+        self.ports = port if isinstance(port, list) else [port]  # More than one: tries the next after each trouble.
+        self.who, self.count, self.patience = who, count, 5
         self.program = seed * 1000 + who
         self.rnd = random.Random(self.program)
         self.asked, self.told = [], []
@@ -206,12 +207,13 @@ class Trader(threading.Thread):
                 except (
                     OSError
                 ):  # Broken connections and time-outs. macOS also says "invalid argument" for a broken one.
+                    self.ports = self.ports[1:] + self.ports[:1]
                     time.sleep(0.005)
         except Exception as e:  # Shown by the main thread.
             self.error = e
 
     def talk(self):
-        with socket.create_connection(("127.0.0.1", self.port), 5) as self.sock:
+        with socket.create_connection(("127.0.0.1", self.ports[0]), self.patience) as self.sock:
             self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.data = b""
             session = self.told[-1].session if self.told else 0

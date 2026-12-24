@@ -3,8 +3,8 @@
     python3 tests/safe_bugs.py             every bug
     python3 tests/safe_bugs.py login time  only bugs whose name has one of these words
 
-Each bug replaces one piece of text in a copy of src/. sim_safe must fail within its
-own default number of runs. Prints how many runs that took and which check it was.
+Each bug replaces one piece of text in a copy of src/. sim_safe must fail within 5,000
+runs of one of its parts. Prints how many runs that took and which check it was.
 """
 
 # ruff: noqa: E501  A table of source lines reads best with one line for each.
@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).parent
+RUNS = "5000"  # Of each part of sim_safe.
 SAFE, VENUE, FEED, PAIR = "safe.hpp", "venue.hpp", "feed.hpp", "pair.hpp"
 BUGS = [
     ("tells what is not released yet", SAFE, "while (applied_ < pair_.released()) {", "while (applied_ < (speaks() ? pair_.last() : pair_.released())) {"),
@@ -59,7 +60,9 @@ def plant(name, file, right, wrong):
 
 def found(box):
     """What failed first, and after how many runs of that part."""
-    with subprocess.Popen([box / "build/sim_safe"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as p:
+    with subprocess.Popen(
+        [box / "build/sim_safe", "--runs", RUNS], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    ) as p:
         for line in p.stdout:
             if hit := re.search(r"^(.*): seed (\d+) FAILS: (.*)", line):
                 p.kill()  # It would go on to cut the failure down.
