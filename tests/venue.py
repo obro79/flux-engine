@@ -588,6 +588,7 @@ from venue import LIMIT, LOGIN, call, command
 port, count, logged_in = map(int, sys.argv[2:])
 def open_one(i):
     s = call(port)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)  # All sockets share the machine's network memory.
     if logged_in:
         s.sendall(command(LOGIN, 0, 2 + i))
     s.setblocking(False)

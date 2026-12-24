@@ -1863,7 +1863,15 @@ int random_kills() {
     while (r.next(x, p)) CHECK(x.seq == ++seen);
   }
   LogWriter w(d.path, 'A', 1024);
-  CHECK(w.seq() == seen && w.damage().empty());
+  // An empty file is made again when one huge record does not fit in it. A reader that waits
+  // in the old one looks for that ten times a second. So "nothing yet" is not the end.
+  bool good = true;
+  until([&] {
+    while (r.next(x, p)) good &= x.seq == ++seen;
+    return seen >= w.seq();
+  });
+  if (w.seq() != seen) fprintf(stderr, "  the reader saw %llu records, and the writer goes on after %llu\n", (unsigned long long)seen, (unsigned long long)w.seq());
+  CHECK(good && w.seq() == seen && w.damage().empty());
   CHECK(seen > 500);  // Slow checked builds get through less.
   printf("     (400 kills, %llu records, %llu files)\n", (unsigned long long)seen, (unsigned long long)r.place().file);
   return 0;
