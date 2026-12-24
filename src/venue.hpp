@@ -17,7 +17,7 @@
 // One that hung before its first login looks new when it wakes up, and wins.
 //
 // That covers the death of the program. If the whole machine dies, the last
-// moments of the log may go with it (see pair.hpp for a second copy). Then the
+// moments of the log may go with it (safe.hpp runs it on two machines). Then the
 // exchange can not know what it lost, but it never hides it: every start is
 // written down as a new session, so a trader or follower who knows more than the
 // log does is told so.

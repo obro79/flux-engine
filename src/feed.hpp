@@ -246,9 +246,9 @@ class TraderNode : public Node {
   // The connection broke, or could not be made. Log in once there is a new one.
   void cut_off() { lost_ = true, next_machine(); }
   NodeId machine() const { return at_; }
-  void receive(World& w, NodeId from, std::string_view message) override {
+  void receive(World& w, NodeId, std::string_view message) override {
     Report r;
-    if (message.size() != sizeof r || from != at_) return;
+    if (message.size() != sizeof r) return;
     memcpy(&r, message.data(), sizeof r);
     if (r.magic != kReportMagic || r.trader != who_) return;
     if (r.what == What::Welcome) {

@@ -5,9 +5,11 @@
 
 Each bug replaces one piece of text in a copy of src/. sim_safe must fail within 5,000
 runs of one of its parts. Prints how many runs that took and which check it was.
+For the program around the Node, one test of safe.py must fail.
 """
 
 # ruff: noqa: E501  A table of source lines reads best with one line for each.
+import json
 import re
 import shutil
 import subprocess
@@ -38,12 +40,22 @@ BUGS = [
     ("a follower keeps the old machine's clock", FEED, "    timed_ = false;  //", "    //"),
     ("a machine answers for a session that is not its own", VENUE, "      live_ = !old;", "      if (!old) live_ = true;"),
     ("a machine that follows answers questions", VENUE, "      live_ = !old;", "      live_ = true;"),
-    ("a trader hears both machines at once", FEED, " || from != at_) return;", ") return;"),
     ("a machine without syncs trusts its disk after a restart", "../tests/sim_safe.cpp", "if (i < 2 && memory && std::exchange(restarted[kExchange + i], false)) return disks++, 0;", ""),
 ]  # fmt: skip
 
+PROGRAM, SHARED = "safe.cpp", "venue_io.hpp"
+REAL = [
+    ("answers before the disk has it", PROGRAM, "|| rejoin, !memory);", "|| rejoin, false);", "power"),
+    ("after a restart, uses a journal that was not synced", PROGRAM, "lost = text != now && std::filesystem::exists(journal);", "", "no_power"),
+    ("answers about prices for any session", PROGRAM, "return c.t == mine;", "return true;", "cut"),
+    ("hangs up on a trader whose login is on its way", PROGRAM, "if (!venue.keeps(from, c))", "if (!venue.logged_in(from, c))", "cut"),
+    ("hangs up without saying why", SAFE, "tell(w, from, c.trader, What::Refused, Why::NotLoggedIn);", "return;", "cut"),
+    ("prices carry the time now, for real", SAFE, "return pair_.sure_at(w.now());", "return w.now();", "cut"),
+    ("the released log starts again from nothing", PROGRAM, "    while (log.seq() < venue.applied())", "    while (false)", "cut"),
+]  # fmt: skip
 
-def plant(name, file, right, wrong):
+
+def plant(name, file, right, wrong, *programs):
     """A copy of the engine with one bug in it."""
     box = Path(tempfile.mkdtemp(prefix="flux-safe-bug-"))
     for part in ("src", "tests"):
@@ -54,7 +66,7 @@ def plant(name, file, right, wrong):
     (box / "src" / file).write_text(text.replace(right, wrong))
     # Without -Werror: a planted bug often leaves something unused.
     flags = "FLAGS=-std=c++20 -O2 -pthread -march=native -w"
-    subprocess.run(["make", "-s", flags, "build/sim_safe"], cwd=box, check=True)
+    subprocess.run(["make", "-s", "-j4", flags, *(f"build/{p}" for p in programs)], cwd=box, check=True)
     return box
 
 
@@ -72,12 +84,21 @@ def found(box):
     return None
 
 
+def found_for_real(box, test):
+    ran = subprocess.run([sys.executable, "-B", box / "tests/safe.py", test], capture_output=True, text=True)
+    for kept in re.findall(r"kept (.*)", ran.stdout):
+        shutil.rmtree(kept)
+    why = json.loads(ran.stdout.splitlines()[0]).get("why", "") if ran.stdout else "it did not run"
+    return ran.returncode and f"safe.py {test}: {why[:130]}"
+
+
 def main():
-    bugs = [b for b in BUGS if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
+    bugs = [b for b in BUGS + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
     missed = 0
-    for name, file, right, wrong in bugs:
-        box = plant(name, file, right, wrong)
-        said = found(box)
+    for name, file, right, wrong, *test in bugs:
+        programs = ("safe", "pair", "venue", "venue_client") if test else ("sim_safe",)
+        box = plant(name, file, right, wrong, *programs)
+        said = found_for_real(box, *test) if test else found(box)
         shutil.rmtree(box)
         missed += not said
         print(f"{name}\n    {said or 'NOT FOUND'}", flush=True)

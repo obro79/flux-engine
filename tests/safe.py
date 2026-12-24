@@ -19,6 +19,7 @@ import argparse
 import json
 import random
 import resource
+import shutil
 import statistics
 import subprocess
 import sys
@@ -136,6 +137,20 @@ def together(rig, rnd, times=5):
     return {"times": times, **rig.finish()}
 
 
+def power(rig, rnd, times=3):
+    """With syncs, and power is lost everywhere at full speed. Nobody may miss anything."""
+    rig.trade(rnd)
+    for _ in range(times):
+        rig.rest(rnd.uniform(0.5, 1))
+        for i in range(3):
+            pair.power_cut(rig, i)  # Kills it, and takes away what the disk was never told to keep.
+        for i in range(3):
+            rig.start(i)
+        first_answer(rig, time.monotonic())
+        rig.whole()
+    return {"times": times, **rig.finish()}
+
+
 def no_power(rig, rnd):
     """Without syncs, and power is lost everywhere. The exchange must stay down and say why."""
     rig.trade(rnd)
@@ -169,7 +184,20 @@ def chaos(rig, rnd, seconds=30):
     return {"faults": faults, **rig.finish()}
 
 
-TESTS = {test.__name__: test for test in (kill, freeze, cut, witness, together, chaos, no_power)}
+TESTS = {test.__name__: test for test in (kill, freeze, cut, witness, together, chaos, power, no_power)}
+STORE = {"power": "disk", "no_power": "memory"}  # The others are run either way.
+
+
+def watched(build):
+    """The programs again, with slow_sync.h writing down what their disk syncs really saved."""
+    out, here = build / "watched-safe", Path(__file__).parent
+    out.mkdir(exist_ok=True)
+    for name in ("safe", "pair"):
+        command = ["c++", "-std=c++20", "-O2", "-pthread", "-march=native", "-include", here / "slow_sync.h"]
+        subprocess.run([*command, here.parent / f"src/{name}.cpp", "-o", out / name], check=True)
+    for name in ("venue", "venue_client"):
+        shutil.copy(build / name, out)
+    return out
 
 
 def speed(rounds, build):
@@ -242,7 +270,10 @@ if __name__ == "__main__":
         sys.exit()
     failed = False
     for name in options.tests or TESTS:
-        rig = Rig(options.build, "memory" if name == "no_power" else options.store)
+        if name == "power" and sys.platform != "darwin":
+            print(json.dumps({"test": name, "skipped": "only macOS can tell what was synced"}), flush=True)
+            continue
+        rig = Rig(watched(options.build) if name == "power" else options.build, STORE.get(name, options.store))
         more = {"times": options.kills} if name == "kill" else {}
         try:
             result = TESTS[name](rig, random.Random(options.seed), **more)
