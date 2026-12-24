@@ -322,6 +322,12 @@ void expect(bool ok, const char* what) {
   if (!ok) throw Wrong(what);
 }
 
+// Lets time pass until something is so.
+void wait_until(Town& t, const char* what, const std::function<bool()>& so) {
+  for (i64 end = t.time() + 5000 * kMs; !so(); t.go(kMs / 10))
+    if (t.time() > end) throw Wrong(std::string("this never happened: ") + what);
+}
+
 // The machine that was away must not lead, even if the up-to-date one dies too.
 void old_copy_cannot_lead() {
   Town t(1);
@@ -473,7 +479,7 @@ void restart_syncs_first() {
   t.go(500 * kMs);
   t.crash(b, false);
   t.m[w].kill_at_sync = true;
-  while (t.m[w].node) t.go(kMs / 10);
+  wait_until(t, "the witness stores the note", [&] { return !t.m[w].node; });
   t.boot(w);
   t.go(1000 * kMs);
   expect(t.copy(a)->alone() && t.copy(a)->agreed(), "the story needs a leader alone");
@@ -537,13 +543,13 @@ void two_pasts() {
   NodeId a = wait_leader(t), b = a ^ 1, w = pair::kWitness;
   t.go(500 * kMs);
   t.m[a].cut[b] = t.m[b].cut[a] = t.m[a].cut[w] = t.m[w].cut[a] = true;
-  while (t.leader.size() < 2) t.go(kMs);
-  while (t.copy(b)->entry(t.copy(b)->last()).term != 2) t.go(kMs);
+  wait_until(t, "a takeover", [&] { return t.leader.size() == 2; });
+  wait_until(t, "a record of term 2", [&] { return t.copy(b)->entry(t.copy(b)->last()).term == 2; });
   t.crash(b, false);
   t.go(300 * kMs);
   t.boot(b);
   u64 at = t.copy(b)->last();  // Where the next leader starts comparing.
-  while (t.leader.size() < 3) t.go(kMs);
+  wait_until(t, "a third leader", [&] { return t.leader.size() == 3; });
   expect(t.copy(a)->last() > at && t.copy(a)->entry(at).term != t.copy(b)->entry(at).term, "the story needs two different pasts");
   t.m[a].cut[b] = t.m[b].cut[a] = t.m[a].cut[w] = t.m[w].cut[a] = false;
   t.go(1000 * kMs);

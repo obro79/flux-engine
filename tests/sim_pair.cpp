@@ -142,8 +142,8 @@ Scenario scenario(Extra extra) {
   Scenario s{name[extra], 5, {}, {}, {}};
   s.plan.active = 4 * kSec;
   s.plan.calm = 4 * kSec;
-  s.plan.longest = 2 * kSec;
-  s.plan.most = 12;
+  s.plan.longest = kSec;  // Many short faults find the rare bugs 3 times sooner than a few long ones.
+  s.plan.most = 20;
   s.plan.mortal = 0b111;
   s.plan.stays_dead = extra == StaysDead ? 200 : 0;
   s.body = [plan = s.plan, extra](Sim& sim) {
@@ -204,6 +204,35 @@ Scenario witness_votes_twice() {
   };
   return s;
 }
+// A vote arrives so late that the copy already asks for the next term, while the
+// other copy wins that term. If the late vote counted, both would lead.
+Scenario late_vote() {
+  Scenario s = scenario(Nothing);
+  s.name = "pair, a vote from an old term arrives late";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    i64 vote = 200 * kMs + r(1, 1000), ask = 400 * kMs + r(2, 1500);
+    return std::vector<Fault>{{Split, 0, 1, 0, 2 * kSec, 0, 1},                       // Neither hears the other.
+                              {Delay, 2, 0, vote, vote + kMs, 500 * kMs, mix(seed, 3)},  // The witness's vote for copy 0 in term 1.
+                              {Cut, 0, 2, ask, ask + 150 * kMs, 0, 1}};               // Copy 0's own request in term 2.
+  };
+  return s;
+}
+// The note "either" is delayed until after the note "only copy 0", and then copy 0
+// dies. If the witness went back to the older note, copy 1 could lead without the
+// records that copy 0 released alone.
+Scenario late_note() {
+  Scenario s = scenario(Nothing);
+  s.name = "pair, an old note arrives late";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    i64 t = 500 * kMs + r(1, 1'000'000), dies = t + 250 * kMs + r(2, 200'000);
+    return std::vector<Fault>{{Kill, 1, 0, t, t + kSec, 0, mix(seed, 3)},
+                              {Delay, 0, 2, t + 150 * kMs, t + 195 * kMs, 300 * kMs, mix(seed, 4)},
+                              {Kill, 0, 1, dies, dies + 2 * kSec, 0, 16}};
+  };
+  return s;
+}
 }  // namespace
 
 int main(int n, char** a) {
@@ -217,10 +246,12 @@ int main(int n, char** a) {
     if (std::none_of(a, a + n, [](const char* x) { return std::string(x) == "--runs"; })) mine.runs = runs;
     failed += explore(s, mine);
   };
+  look(witness_forgets(), 20'000);
+  look(witness_votes_twice(), 20'000);
+  look(late_vote(), 20'000);
+  look(late_note(), 20'000);
   look(scenario(Nothing), 100'000);
   look(scenario(StaysDead), 100'000);
   look(scenario(NewDisk), 100'000);
-  look(witness_forgets(), 20'000);
-  look(witness_votes_twice(), 20'000);
   return failed;
 }
