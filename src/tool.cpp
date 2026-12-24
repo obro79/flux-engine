@@ -25,13 +25,14 @@ int run_checkpoints(const Args& args) {
   std::array<Checked, 2> log{Checked(dir, 0, at[0]), Checked(dir, 1, at[1])};
   i64 saved = now_ns();
   std::string said;
+  std::array<bool, 2> gone{};
   while (!stopping) {
     bool did = false;
     for (size_t s = 0; s < 2; s++) {
       Rec r;
       const char* payload;
       for (int n = 0; n < 4096 && log[s].next(r, payload); n++) state->apply(int(s), r, payload), did = true;
-      if (log[s].wrong.empty() || !state->side[s].seq) continue;
+      if (log[s].wrong.empty() || std::exchange(gone[s], true)) continue;
       fprintf(stderr, "checkpoint: goes on without log %c. %s\n", char('A' + s), log[s].wrong.c_str());
       state->side[s] = Side{};
     }
@@ -54,7 +55,15 @@ int run_checkpoints(const Args& args) {
 
 // Writes down that a log now begins at this place. A replay starts there, and so
 // does an engine whose checkpoint does not fit. The other log's beginning stays.
-void set_base(const std::string& dir, size_t s, State& from, const Place& place) {
+// First the log itself goes onto the disk, up to the end of that record. After a power
+// cut a recorder cuts at the first hole, so the file before it must be whole as well.
+void set_base(const std::string& dir, size_t s, const State& from, const Place& place, const Lock& alone) {
+  for (u64 file : {place.file - 1, place.file}) {
+    const Map m = map_log(log_path(dir, char('A' + s), file));
+    Rec r;
+    const bool begins = file == place.file && good_head(m, place.offset, r);
+    if (m) m.save(0, begins ? place.offset + record_size(r.len) : m.size(), alone.fd());
+  }
   auto base = std::make_unique<State>();
   std::array<Place, 2> at{};
   checkpoint::load(dir + "/base", *base, at);
@@ -106,8 +115,7 @@ int run_prune(const Args& args) {
               at[s].seq ? "does not fit it, or it is damaged just before it. Restart its recorder first" : "was made without it, because it is damaged. See flux-tool mend");
       continue;
     }
-    m.save(0, at[s].offset + sizeof(Rec), alone.fd());  // The record that proves the new beginning must outlive a power cut.
-    set_base(dir, s, *state, at[s]);
+    set_base(dir, s, *state, at[s], alone);
     for (u64 file : log_files(dir, name)) {
       if (file >= at[s].file) break;
       if (file >= needed[s]) {
@@ -135,22 +143,25 @@ int run_mend(const Args& args) {
   if (name != "A" && name != "B") errno = 0, fail("--name is A or B");
   const size_t s = name == "B";
   Lock alone(dir, "", "a prune or a verify is running");
+  auto files = log_files(dir, name[0]);
+  // Found before reading. Every file before it already says "go on in the next one",
+  // or it stopped too early. The last may say so while this reads, if a recorder is running.
+  const u64 last = last_in_use(dir, name[0]);
+  State old;
+  std::array<Place, 2> begin{};
+  checkpoint::restore(dir, old, begin, false);  // Where everybody else begins to read, too.
   Place start;
   Rec first{};
-  u64 next = 0, damaged = 0;
-  bool ended = false;
-  auto files = log_files(dir, name[0]);
-  for (u64 file = files.empty() ? 1 : files.front(); !files.empty() && file <= files.back(); file++) {
+  u64 next = std::max<u64>(begin[s].seq, 1), damaged = 0;
+  size_t at = begin[s].offset;
+  Stop stop = Stop::End;
+  for (u64 file = begin[s].file; file <= last || stop == Stop::NextFile; file++, at = 0) {
     const Map m = map_log(log_path(dir, name[0], file));
-    if (m && !m.word(0)) break;  // Spare files.
-    if (ended) start = {}, next = 0, damaged = file - 1;  // It stopped too early.
-    size_t at = 0;
-    Stop stop = !m ? Stop::Damage : walk(m, at, next, [&](const Rec& r, size_t offset) {
+    stop = !m ? Stop::Damage : walk(m, at, next, [&](const Rec& r, size_t offset) {
       const bool begins = r.stream == kAll && r.sent && (r.kind == Open || r.kind == Close);
       if (begins && !start.seq) start = {file, offset, r.seq, r.head}, first = r;
     });
-    if (stop == Stop::Damage) start = {}, next = 0, damaged = file;
-    ended = stop == Stop::End;
+    if (stop == Stop::Damage || (stop == Stop::End && file < last)) start = {}, next = 0, damaged = file;
   }
   if (!damaged) errno = 0, fail("nothing is wrong with log " + name);
   // No such place. If no recorder is running either, begin again from nothing.
@@ -158,9 +169,10 @@ int run_mend(const Args& args) {
   if (!start.seq) stopped = std::make_unique<Lock>(dir, name, "log " + name + " never began again after the damage. Restart recorder " + name + ", then run this again");
   State state;
   if (start.seq) state.apply(int(s), first, "");
-  set_base(dir, s, state, start);
+  set_base(dir, s, state, start, alone);
   if (start.seq) std::erase_if(files, [&](u64 file) { return file >= start.file; });
   for (u64 file : files) std::filesystem::rename(log_path(dir, name[0], file), damaged_name(log_path(dir, name[0], file)));
+  sync_disk(alone.fd());  // Their old names must not come back after a power cut.
   printf("{\"log\":\"%s\",\"damaged_file\":%" PRIu64 ",\"files_put_aside\":%zu,\"starts_at\":%" PRIu64 "}\n", name.c_str(), damaged, files.size(), start.seq);
   fprintf(stderr, "Now restart the engine and the checkpoint program\n");
   return 0;
