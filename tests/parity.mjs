@@ -2,6 +2,7 @@
 // that the C++ engine had the same books after every update.
 //
 //   node tests/parity.mjs LOG_DIR
+//   node tests/parity.mjs LOG_DIR time     how fast the browser code does the same work
 import { execFileSync } from "node:child_process";
 import { openSync, readSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +13,7 @@ const VENUES = ["coinbase", "kraken", "bitstamp", "bitfinex"];
 const ASSETS = "BTC ETH SOL XRP DOGE ADA LINK AVAX LTC SUI XLM DOT".split(" ");
 const ORDER = [1, 10, 100, 5000, 20000, 5000, 200, 200, 50, 2000, 20000, 1000];
 const directory = process.argv[2];
+const timing = process.argv[3] === "time";
 
 // The browser code opens its own sockets. Give it ones we control.
 let opening;
@@ -47,6 +49,17 @@ streams.forEach(connect);
 const mix = (h, v) => Math.imul(h ^ Math.round(v * 1e8) % 1000000007, 16777619);
 
 let n = 0;
+let answering = false;
+const answers = (a) => {
+  const books = {};
+  VENUES.forEach((venue, v) => {
+    if (streams[v * 12 + a].top) books[venue] = streams[v * 12 + a].top;
+  });
+  return [
+    [1, "buy"],
+    [0, "sell"],
+  ].map(([s, side]) => [s, routeImpact(books, ORDER[a], side).route]);
+};
 function feed(seq, i, text) {
   const s = streams[i];
   if (!s.socket?.onmessage) return;
@@ -60,23 +73,15 @@ function feed(seq, i, text) {
   }
   if (!s.changed) return;
   s.updates++;
+  if (timing) return answering && answers(i % 12);
   for (const side of [s.top.bids, s.top.asks])
     for (const [price, size] of side) s.hash = mix(mix(s.hash, price), size);
   if (++n % 997) return;
-  const a = i % 12;
-  const books = {};
-  VENUES.forEach((venue, v) => {
-    if (streams[v * 12 + a].top) books[venue] = streams[v * 12 + a].top;
-  });
-  for (const [s, side] of [
-    [1, "buy"],
-    [0, "sell"],
-  ]) {
-    const { route } = routeImpact(books, ORDER[a], side);
+  for (const [s, route] of answers(i % 12))
     lines.push(`route ${n} ${s} ${route.notional.toFixed(3)} ${route.filled.toFixed(6)}`);
-  }
 }
 
+const waiting = []; // When timing, reading the files is not part of the time.
 for (const name of readdirSync(directory).filter((f) => /^A-\d+\.log$/.test(f)).sort()) {
   const fd = openSync(join(directory, name));
   const head = Buffer.alloc(48);
@@ -87,8 +92,24 @@ for (const name of readdirSync(directory).filter((f) => /^A-\d+\.log$/.test(f)).
     const padded = (length + 7) & ~7;
     if (padded > body.length) body = Buffer.alloc(padded * 2);
     if (padded && readSync(fd, body, 0, padded) !== padded) break;
-    if (head[42] === 1) feed(Number(head.readBigUInt64LE(8)), head.readUInt16LE(40), body.toString("latin1", 0, length));
+    if (head[42] !== 1) continue;
+    const message = [Number(head.readBigUInt64LE(8)), head.readUInt16LE(40), body.toString("latin1", 0, length)];
+    if (timing) waiting.push(message);
+    else feed(...message);
   }
+}
+if (timing) {
+  for (let round = 0; round < 5; round++) {
+    for (answering of [false, true]) {
+      streams.forEach((s, i) => connect(Object.assign(s, { hash: 0, updates: 0, top: null }), i));
+      const messages = answering ? waiting.slice(0, 100_000) : waiting; // Answering is slow, so time fewer.
+      const start = performance.now();
+      for (const message of messages) feed(...message);
+      const per_second = Math.round((messages.length / (performance.now() - start)) * 1000);
+      console.log(JSON.stringify({ answer_every_message: answering, messages: messages.length, per_second }));
+    }
+  }
+  process.exit();
 }
 streams.forEach((s, i) => lines.push(`book ${i} ${s.updates} ${s.hash >>> 0}`));
 globalThis.setTimeout = realTimeout;
