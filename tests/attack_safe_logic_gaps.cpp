@@ -1,4 +1,4 @@
-// Three mistakes that sim_safe does not notice, each with faults aimed at it. All three
+// Four mistakes that sim_safe does not notice, each with faults aimed at it. All four
 // parts pass today, and each fails when its line of src/ is changed as described.
 #define main sim_safe_main
 #include "sim_safe.cpp"
@@ -29,6 +29,16 @@ std::vector<Fault> speaks_before_it_looks(u64 seed) {
   for (NodeId line : {1u, 2u, 3u}) f.push_back({Cut, 5, line, t, end + 200 * kMs, 0, 1});
   return f;
 }
+// 4. pair_log.hpp, cut(): without `newest_[...] = ...n - 1;`. The lead changes twice. The old
+// leader took orders that nobody else has. The other one wins and has them dropped, but
+// no trader reaches it. Then it dies, and the first one leads again. It must take the
+// same orders once more. If it still counts them, their traders wait for ever.
+std::vector<Fault> dropped_and_back(u64 seed) {
+  i64 t = kSec + some(seed, 1, 500 * kMs), level = t + 280 * kMs + some(seed, 2, 60 * kMs), dies = level + 60 * kMs + some(seed, 3, 40 * kMs), end = dies + 800 * kMs;
+  std::vector<Fault> f{{Split, 4, 5, t, level, 0, 1}, {Split, 4, 6, t, level, 0, 1}, {Kill, 5, 0, dies, end, 0, 1, false, 0}};
+  for (NodeId trader : {8u, 9u, 10u, 11u}) f.push_back({Split, 5, trader, t, end, 0, 1});
+  return f;
+}
 // 3. safe.hpp, look(): without `mine_ = 0;`. A machine that lost the lead goes on welcoming
 // traders and drops their orders, until it hears of the next session. sim_safe looks at the
 // traders only after everything has healed. Here the old leader stays cut off, and 1.5
@@ -56,6 +66,6 @@ int main(int n, char** a) {
   name_seed_on_crash();
   Options o(n, a);
   int failed = 0;
-  for (auto& s : {aimed("gap 1, told more in the old session", told_in_the_old_session), aimed("gap 2, speaks before it looks", speaks_before_it_looks), cut_off_for_long()}) failed += explore(s, o);
+  for (auto& s : {aimed("gap 1, told more in the old session", told_in_the_old_session), aimed("gap 2, speaks before it looks", speaks_before_it_looks), cut_off_for_long(), aimed("gap 4, dropped, and it leads again", dropped_and_back)}) failed += explore(s, o);
   return failed;
 }
