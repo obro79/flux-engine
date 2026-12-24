@@ -146,15 +146,17 @@ void send_to(Client& c, Kind kind, int stream, u64 src, i64 sent, const std::str
 }  // namespace
 
 int main(int argc, char** argv) try {
-  Args args(argc, argv, {{"port", ""}, {"seed", "1"}, {"rate", "20000"}, {"count", "0"}, {"wait-clients", "2"}, {"truth", ""}});
+  Args args(argc, argv,
+            {{"port", ""}, {"seed", "1"}, {"rate", "20000"}, {"count", "0"}, {"wait-clients", "2"}, {"truth", ""},
+             {"spin", "no"}, {"cpu", "-1"}});
   stop_on_signals();
   Exchange exchange(u64(args.num("seed")));
+  const bool spin = args.str("spin") == "yes";
+  if (spin) own_core(int(args.num("cpu")));
   double rate = double(args.num("rate"));
   const u64 count = u64(args.num("count"));
-  int door = socket(AF_INET, SOCK_STREAM, 0), one = 1;
-  setsockopt(door, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-  auto at = local(int(args.num("port")));
-  if (bind(door, reinterpret_cast<sockaddr*>(&at), sizeof at) || listen(door, 8)) fail("listen");
+  int door = open_link(args.str("port"), true);
+  if (door < 0) fail("listen");
   fcntl(door, F_SETFL, O_NONBLOCK);
   fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
 
@@ -167,11 +169,15 @@ int main(int argc, char** argv) try {
   u64 lose = 0;
   bool running = false, ended = false;
   double due = 0;  // When the next message should leave, whether or not we manage it.
-  i64 beat = 0;
+  i64 beat = 0, looked = 0;
   std::string typed;
   while (!stopping) {
     i64 now = now_ns();
-    if (int fd = accept(door, nullptr, nullptr); fd >= 0) {
+    // Everything but sending is looked at once a millisecond. Asking the system
+    // each time round would make this program late, and blame the engine for it.
+    const bool look = now - looked > 1'000'000;
+    if (look) looked = now;
+    if (int fd = look ? accept(door, nullptr, nullptr) : -1; fd >= 0) {
       char name = '?';
       fcntl(fd, F_SETFL, 0);
       if (recv(fd, &name, 1, MSG_WAITALL) == 1) {
@@ -183,9 +189,9 @@ int main(int argc, char** argv) try {
         close(fd);
       }
     }
-    if (!running && i64(clients.size()) >= args.num("wait-clients")) running = true, due = double(now);
+    if (!running && i64(clients.size()) >= args.num("wait-clients")) running = true, due = double(now_ns());
     char in[256];
-    if (ssize_t n = read(0, in, sizeof in); n > 0) typed.append(in, size_t(n));
+    if (ssize_t n = look ? read(0, in, sizeof in) : 0; n > 0) typed.append(in, size_t(n));
     for (size_t end; (end = typed.find('\n')) != std::string::npos; typed.erase(0, end + 1)) {
       std::istringstream line(typed.substr(0, end));
       std::string verb, who;
@@ -244,9 +250,12 @@ int main(int argc, char** argv) try {
     for (size_t k = 0; k < clients.size();) {
       Client& c = clients[k];
       u16 want;
-      ssize_t n = recv(c.fd, &want, sizeof want, 0);
-      if (n == sizeof want && want < kStreams) all(c, want);
-      bool gone = n == 0 || (n < 0 && errno != EAGAIN);
+      bool gone = false;
+      if (look) {
+        ssize_t n = recv(c.fd, &want, sizeof want, 0);
+        if (n == sizeof want && want < kStreams) all(c, want);
+        gone = n == 0 || (n < 0 && errno != EAGAIN);
+      }
       while (!gone && c.sent < c.out.size()) {
         ssize_t w = send(c.fd, c.out.data() + c.sent, c.out.size() - c.sent, 0);
         if (w > 0) c.sent += size_t(w);
@@ -264,7 +273,7 @@ int main(int argc, char** argv) try {
         k++;
       }
     }
-    if (!running || ended || due > double(now) + 200'000) usleep(100);
+    if (!spin && (!running || ended || due > double(now) + 200'000)) usleep(100);
   }
   return 0;
 } catch (const std::exception& e) {

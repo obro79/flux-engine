@@ -5,9 +5,12 @@
 using namespace flux;
 
 int main(int argc, char** argv) try {
-  Args args(argc, argv, {{"dir", ""}, {"name", ""}, {"port", ""}, {"file-mb", "256"}, {"sync-ms", "1000"}});
+  // --port is a number, or a path for a Unix socket.
+  Args args(argc, argv,
+            {{"dir", ""}, {"name", ""}, {"port", ""}, {"file-mb", "64"}, {"sync-ms", "1000"}, {"spin", "no"}, {"cpu", "-1"}});
   stop_on_signals();
   const char name = args.str("name").at(0);
+  const bool spin = args.str("spin") == "yes";  // Costs a whole core, and removes the wait to be woken.
   const i64 sync_ns = args.num("sync-ms") * 1'000'000;
   LogWriter log(args.str("dir"), name, u64(args.num("file-mb")) << 20);
   Shared<Requests> requests(args.str("dir") + "/" + name + ".requests", true);
@@ -16,10 +19,12 @@ int main(int argc, char** argv) try {
   fprintf(stderr, "recorder %c: starting after record %llu%s%s\n", name, (unsigned long long)log.seq(),
           log.damage().empty() ? "" : ". DAMAGED file cut, copy kept at ", log.damage().c_str());
 
+  if (spin) own_core(int(args.num("cpu")));
+
   int fd = -1;
   size_t have = 0;
   std::vector<char> buf(4 << 20);
-  i64 heard = 0, ticked = 0, synced = now_ns(), retry = 0, wait = 20'000'000;
+  i64 heard = 0, ticked = 0, synced = now_ns(), retry = 0, wait = 20'000'000, looked = 0;
   auto mark = [&](Kind kind, u16 stream) {
     Rec r{};
     r.kind = kind;
@@ -40,10 +45,9 @@ int main(int argc, char** argv) try {
   while (!stopping) {
     i64 now = now_ns();
     if (fd < 0 && now >= retry) {
-      auto to = local(int(args.num("port")));
-      fd = socket(AF_INET, SOCK_STREAM, 0);
-      if (connect(fd, reinterpret_cast<sockaddr*>(&to), sizeof to) || send(fd, &name, 1, 0) != 1) {
-        close(fd);
+      fd = open_link(args.str("port"), false);
+      if (fd < 0 || send(fd, &name, 1, 0) != 1) {
+        if (fd >= 0) close(fd);
         fd = -1;
         retry = now + wait;
         wait = std::min<i64>(wait * 2, 2'000'000'000);
@@ -55,7 +59,7 @@ int main(int argc, char** argv) try {
     }
     if (fd >= 0) {
       pollfd p{fd, POLLIN, 0};
-      poll(&p, 1, 20);
+      if (!spin) poll(&p, 1, 20);
       ssize_t n = recv(fd, buf.data() + have, buf.size() - have, 0);
       now = now_ns();
       if (n > 0) {
@@ -105,8 +109,13 @@ int main(int argc, char** argv) try {
         hang_up("feed closed");
       } else if (now - heard > 2'000'000'000) {
         hang_up("feed silent for two seconds");
+      } else {
+        log.tidy();
       }
-      for (u16 i = 0; i < kStreams && fd >= 0; i++) {
+      // Requests are rare and can wait a millisecond. Messages cannot.
+      const bool look = now - looked > 1'000'000;
+      if (look) looked = now;
+      for (u16 i = 0; i < kStreams && look && fd >= 0; i++) {
         u32 want = requests->want[i].load(std::memory_order_relaxed);
         if (want != asked[i] && send(fd, &i, sizeof i, 0) == sizeof i) asked[i] = want;
       }
@@ -118,7 +127,7 @@ int main(int argc, char** argv) try {
     if (sync_ns && now - synced > sync_ns) synced = now, log.sync();
   }
   mark(Close, kAll);
-  log.sync();
+  log.sync(true);
   return 0;
 } catch (const std::exception& e) {
   fprintf(stderr, "recorder: %s\n", e.what());
