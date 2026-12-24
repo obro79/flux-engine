@@ -349,9 +349,21 @@ td {
 #refused:empty {
   display: none;
 }
-/* Whatever is not from right now is grey. */
-body:not([data-phase="running"]) main {
+body[data-phase="starting"] main {
   opacity: 0.45;
+}
+/* When the programs are gone, so is everything that was said about them. */
+body:is([data-phase="ended"], [data-phase="gone"]) main {
+  visibility: hidden;
+}
+body:is([data-phase="ended"], [data-phase="gone"]) #status {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  margin: 0;
+  color: var(--ink);
+  font-size: 28px;
 }
 @media (min-height: 800px) and (min-width: 1400px) {
   body {

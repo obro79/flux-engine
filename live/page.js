@@ -92,7 +92,7 @@ function showMoment(side, m) {
 }
 
 const PHASE = { starting: "Starting the programs.", running: "Live on this laptop" };
-let why = "Not connected. Nothing here is live.";
+let why = "Not connected. Start it with: make live"; // Or what the last state said.
 function show(s) {
   document.body.dataset.phase = s.phase;
   put($("status"), s.why ?? PHASE[s.phase]);
