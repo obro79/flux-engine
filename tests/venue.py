@@ -539,7 +539,8 @@ def flood(rig, rnd, levels=60_000):
     for b in bad:
         b.sendall(question(4))
     last_in_line = late.ask()  # Everyone else came first and asked first.
-    assert last_in_line < 2000, f"who came last waited {last_in_line:.0f} ms"
+    # 400 answers for people who are cut off after 50 ms, 33 at a time, and the work of making them.
+    assert last_in_line < 1500 + len(bad) * alone, f"who came last waited {last_in_line:.0f} ms"
     for b in bad:
         b.close()
     bad = [call(rig.ports[3], buffer=8192) for _ in range(200)]

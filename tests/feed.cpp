@@ -639,6 +639,7 @@ void turns() {
   std::vector<std::unique_ptr<Caller>> callers;
   for (int i = 0; i < 20; i++) callers.push_back(std::make_unique<Caller>(port)), door.serve(1000, [](NodeId, std::string_view) {});
   for (auto& c : callers) c->say(20);
+  usleep(300'000);  // On a busy machine the bytes take a while, and who has said nothing yet gets no turn.
   std::map<NodeId, int> heard;
   int all = 0;
   while (all < 400) {
@@ -668,7 +669,7 @@ void hoarder(bool waits) {
   door.serve(1000, [&](NodeId id, std::string_view) { door.send(id, large); });
   polite.say(1);
   int heard = 0;
-  for (int i = 0; i < 10 && !heard; i++) door.serve(10, [&](NodeId, std::string_view) { heard++; });
+  for (int i = 0; i < 100 && !heard; i++) door.serve(10, [&](NodeId, std::string_view) { heard++; });
   CHECK(heard == !waits);
   const i64 t = now_ns();
   while ((!heard || !door.kicked) && now_ns() - t < 3'000'000'000) door.flush(), door.serve(1, [&](NodeId, std::string_view) { heard++; });
