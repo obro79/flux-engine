@@ -232,11 +232,11 @@ class Show:
         return found
 
     def market_fresh(self):
-        seen = self.run.seen
+        seen = self.run.looked
         return bool(seen) and seen["checked"] > 0 and (now_ns() - seen["at"]) / 1e6 < OLD_MS
 
     def engine(self):
-        seen = self.run.seen
+        seen = self.run.looked
         if not self.run.alive("engine"):
             return "Stopped"
         works = self.market_fresh() and seen["ready"] and (now_ns() - seen["beat"]) / 1e6 < OLD_MS
@@ -244,7 +244,7 @@ class Show:
 
     def market(self):
         """The prices of one coin and what they rest on, or None if they are not from right now."""
-        seen = self.run.seen
+        seen = self.run.looked
         if self.engine() != "Working" or not any(seen["venues"]):
             return None
         venues = [

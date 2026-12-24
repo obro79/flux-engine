@@ -135,7 +135,7 @@ class Parts(programs.Run):
     def watch_coin(self, coin):
         """Another coin means another look.cpp, which begins at the last checkpoint."""
         old = self.up.get("look")
-        self.coin, self.seen = coin, None  # Its newest line.
+        self.coin, self.looked = coin, None  # Its newest line. Not `seen`, which is what Run keeps for view().
         self.answers, self.delays = [], []  # Its last answers, and the delays of those that were measured, in us.
         self.commands["look"] = ["look", "--dir", self.dir, "--coin", str(coin)]
         self.start("look", stdout=subprocess.PIPE)
@@ -148,7 +148,7 @@ class Parts(programs.Run):
         new = line.pop("answers")
         self.answers = (self.answers + new)[-3000:]
         self.delays = (self.delays + [(seen - sent) / 1000 for sent, seen, _, measured in new if measured])[-5000:]
-        self.seen = line
+        self.looked = line
 
     def heard_from_traders(self, line):
         self.took = (self.took + line["took_us"])[-2000:]
