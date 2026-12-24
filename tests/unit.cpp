@@ -1,4 +1,6 @@
 // Small tests with no processes: torn files, damaged messages, saved state.
+#include <sys/resource.h>
+
 #include <map>
 #include <random>
 #include <thread>
@@ -826,6 +828,21 @@ int work_is_really_put_aside() {
   return 0;
 }
 
+// The live path must not pay for the first write to each page of a new file.
+int new_files_are_ready_to_write() {
+  Dir d;
+  const Map m = make_file(d.path + "/x", 1 << 20);
+  auto faults = [] {
+    rusage u;
+    getrusage(RUSAGE_SELF, &u);
+    return u.ru_minflt;
+  };
+  const long before = faults();
+  for (size_t at = 0; at < m.size(); at += 4096) m.data()[at] = 1;
+  CHECK(faults() - before < 100);  // It has 256 pages, or 64 on a Mac.
+  return 0;
+}
+
 int delays() {
   Histogram h;
   for (i64 i = 1; i <= 100000; i++) h.add(i);
@@ -846,7 +863,7 @@ int main() {
            {"no half written answers", no_half_written_answers},
            {"saved state", saved_state}, {"split is the same", split_is_the_same},
            {"damage stops its owner", damage_stops_its_owner}, {"damaged headers stop everyone", damaged_headers},
-           {"rebuild while growing", rebuild_while_growing}, {"work is really put aside", work_is_really_put_aside}, {"delays", delays}}) {
+           {"rebuild while growing", rebuild_while_growing}, {"work is really put aside", work_is_really_put_aside}, {"new files are ready to write", new_files_are_ready_to_write}, {"delays", delays}}) {
     int r = 1;
     try {
       r = test();
