@@ -140,7 +140,7 @@ class Run:
         self.dir = Path(tempfile.mkdtemp(prefix="flux-demo-"))
         self.errors = open(self.dir / "stderr", "w")  # noqa: SIM115
         self.up, self.helper = {}, None
-        self.group = 0  # The exchange leads a process group and the rest join it, for the helper.
+        self.group = 0  # The exchange leads a process group and all others join it, for the helper.
         self.ended = threading.Event()  # No program may be started any more. The logs are still there.
         self.deleted = False  # Now they are gone too.
         self.seen = None  # The last answer from the engine's status, and when we got it.
@@ -174,10 +174,11 @@ class Run:
         with self.starting:  # Never after end() or close(), so nothing can slip past them.
             if self.ended.is_set():
                 raise Ended
-            self.up[name] = self.spawn(self.commands[name], self.group, **({"stdin": subprocess.DEVNULL} | pipes))
+            self.up[name] = self.spawn(self.commands[name], **({"stdin": subprocess.DEVNULL} | pipes))
 
-    def spawn(self, command, group, **pipes):
+    def spawn(self, command, **pipes):
         program = self.build / command[0]
+        group = 0 if self.ended.is_set() else self.group  # Once the run has ended its group is gone.
         return subprocess.Popen([program, *command[1:]], stderr=self.errors, process_group=group, **pipes)
 
     def alive(self, name):
@@ -216,7 +217,7 @@ class Run:
             if self.deleted:
                 raise Ended
             command = ["tool", what, "--dir", self.dir]
-            p = self.up[what] = self.spawn(command, 0, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+            p = self.up[what] = self.spawn(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
         try:
             out, _ = p.communicate(timeout=seconds)
             return json.loads(out)  # "verify" also exits with 1 when it finds a loss, so read what it said.
