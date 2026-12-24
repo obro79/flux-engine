@@ -95,10 +95,11 @@ class Pair : public Node {
   // client's records in order, once. False if it was not taken. Clients get here by
   // message. A program in the same Node may call it, and after each call to the pair
   // it looks at released(), at role() and term() in case the lead was lost, and at
-  // newest_from(), which goes back by itself when a new leader drops a record.
-  bool put_forward(World& w, NodeId client, u64 n, std::string_view data) {
+  // newest_from(), which goes back by itself when a new leader drops a record. It can
+  // have a record taken `even_if_full`, for the few without which nothing goes on.
+  bool put_forward(World& w, NodeId client, u64 n, std::string_view data, bool even_if_full = false) {
     if (role_ != Leader || n != newest_from(client) + 1) return false;
-    const char* why = data.size() > kMaxRecord ? "is too big" : log_.bytes() + data.size() > config_.max_bytes ? "does not fit in memory" : nullptr;
+    const char* why = data.size() > kMaxRecord ? "is too big" : !even_if_full && log_.bytes() + data.size() > config_.max_bytes ? "does not fit in memory" : nullptr;
     if (why) refused_ = "record " + std::to_string(n) + " of client " + std::to_string(client) + ", " + std::to_string(data.size()) + " bytes, " + why;
     if (why) return false;
     put(w, {state_.term, n, client, u32(data.size())}, data);
