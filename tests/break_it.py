@@ -148,8 +148,11 @@ class Rig:
     def remember(self, *more):
         """Gives every log file a second name, so that Python can still read those that are pruned."""
         for file in [*self.dir.glob("[AB]-*.log"), *(self.dir / name for name in more)]:
-            if not (self.history / file.name).exists():
-                (self.history / file.name).hardlink_to(file)
+            kept = self.history / file.name
+            if kept.exists() and not kept.samefile(file):
+                kept.unlink()  # It was an empty spare. A recorder that starts makes new ones.
+            if not kept.exists():
+                kept.hardlink_to(file)
 
     def close(self, keep):
         for p in [*self.up.values(), self.exchange]:
@@ -305,7 +308,9 @@ def prune(rig, rnd):
 
 
 def saved(rig, rnd):
-    """A finished file must reach the disk at once, also when the feed never leaves a quiet moment."""
+    """A new file is on the disk before it has its name, a finished one at once, the one in use every second.
+
+    The feed never leaves a quiet moment."""
     if sys.platform != "darwin":
         rig.wait("the exchange to finish", rig.done)
         return {"skipped": "only macOS can watch the sync"}
@@ -314,7 +319,7 @@ def saved(rig, rnd):
     command = ["c++", "-std=c++20", "-O1", "-march=native", "-pthread", "-include", here / "slow_sync.h"]
     subprocess.run([*command, here.parent / "src/recorder.cpp", "-o", recorder], check=True)
     rig.kill("A")
-    command = [recorder, "--name", "A", "--port", rig.port, "--file-mb", "1", "--dir", rig.dir]
+    command = [recorder, "--name", "A", "--port", rig.port, "--file-mb", "1", "--dir", rig.dir, "--sync-ms", "200"]
     rig.up["A"] = subprocess.Popen(command, stderr=rig.errors)
 
     def used(n):
@@ -323,13 +328,19 @@ def saved(rig, rnd):
 
     first = max(int(file.name[2:10]) for file in rig.dir.glob("A-*.log") if used(int(file.name[2:10])))
     late = []
-    for n in range(first, first + 4):
+    for n in range(first, first + 6):
         rig.wait(f"file {n + 1}", lambda n=n: used(n + 1))
         start = time.monotonic()
         rig.wait(f"file {n} to be saved", lambda n=n: (rig.dir / f"A-{n:08}.log.synced").exists())
         late.append(round((time.monotonic() - start) * 1000))
+        if n > first:  # The very first was there before this recorder.
+            assert (rig.dir / f"A-{n + 1:08}.log.new.synced").exists(), (
+                f"file {n + 1} had its name before it was on the disk"
+            )
     assert max(late) < 400, f"a finished file waited {max(late)} ms to be saved"
-    return {"saved_after_ms": late}
+    parts = len(list(rig.dir.glob("A-*.part")))
+    assert parts > 2, f"only {parts} files were saved while they were in use"
+    return {"saved_after_ms": late, "saved_in_use": parts}
 
 
 def flood(rig, rnd):
