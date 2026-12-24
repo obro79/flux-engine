@@ -222,7 +222,8 @@ class Run:
         """
         new = self.tool("view", 5) or {}
         new |= {k: age(new.get(k)) for k in AGES}
-        if new["engine_age_ms"] is not None:
+        coin = new.get("quotes", [{"unreadable": True}])[0]  # Bitcoin, the only one we show.
+        if new["engine_age_ms"] is not None and not new.get("unreadable_workers") and not coin.get("unreadable"):
             self.seen = now_ns(), new
             return new
         if not self.seen:

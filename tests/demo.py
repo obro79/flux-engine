@@ -547,8 +547,13 @@ def wrong_answers(v, change):
 def unreadable_status(v, change):
     """An engine paused while it writes its status cannot be read. The page goes on from its last answer."""
     age = programs.now_ns() / 1e6 + 1e6  # Older than the clock, which is how a time never written reads.
-    zeros = f's/_age_ms":[0-9.]*/_age_ms":{age:.3f}/g; s/"ready":1/"ready":0/'
-    for script in ("exit 1", """echo '{"unreadable":true}'; exit 1""", f'"$real" "$@" | sed \'{zeros}\'; exit'):
+    edits = [
+        f's/_age_ms":[0-9.]*/_age_ms":{age:.3f}/g; s/"ready":1/"ready":0/',  # Nothing could be read.
+        's/"published"/"unreadable_workers":1,"published"/; s/"ready":1/"ready":0/',  # One worker of two.
+        's/{"asset":"BTC"[^}]*}/{"asset":"BTC","unreadable":true,"venues":0}/',  # Only the bitcoin price.
+    ]
+    edits = [f""""$real" "$@" | sed '{e}'; exit""" for e in edits]
+    for script in ("exit 1", """echo '{"unreadable":true}'; exit 1""", *edits):
         v.until("all well", lambda s: s["parts"]["engine"] == "ok")
         change("view", script)
         s = v.until("the engine to show", lambda s: s["parts"]["engine"] == "frozen", 5)

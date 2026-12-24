@@ -27,7 +27,7 @@ LINES = 30  # History lines kept, newest first. page.html says this number too.
 IDLE = 30  # Seconds without a viewer before everything stops.
 SILENT_MS = 1000  # A recorder this long without a real message is not saving. One comes every 0.5 ms.
 OLD_MS = 500  # A price this old is not called current.
-FRESH = 10  # Seconds. If nothing newer than this is checked, the totals are not called current.
+FRESH = 15  # Seconds. If nothing newer than this is checked, the totals are not called current. A burst is 10 s.
 
 # A run ends here, so its logs stay small and checks quick. New presses stop, and
 # faults still open get a minute to finish. The hard limits below never wait.
