@@ -196,8 +196,8 @@ class Outside : public World {
     }
     if (gone || l.fd < 0) return l.hang_up();
     l.in.erase(l.in.begin(), l.in.begin() + i64(at));
-    // Its sender hears nothing from us until all of it is here. An empty message
-    // says that it is arriving, or he would hang up and start again, for ever.
+    // A copy with a blank disk says nothing by itself until all of it is here. An empty
+    // message says that it is arriving, or its sender would hang up and start again, for ever.
     if (peer && !l.in.empty()) send(l.id, {});
   }
   // Clients send whole log records, a Rec and its payload. Check before one is stored for good.

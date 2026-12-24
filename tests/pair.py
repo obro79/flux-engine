@@ -722,6 +722,13 @@ def slow_line(rig, rnd, rate=12_500_000, size=30_000_000):
     }
     # A machine that stalls on its disk can lose the lead meanwhile. The next leader sends it back.
     assert 0.9 < facts["megabytes_sent"] / (size / 1e6) < facts["leaders"] + 0.5, f"a leader sent it twice: {facts}"
+    # The same to a blank disk. Such a copy asks for no votes, so it is silent while it receives.
+    b = 1 - rig.leader()
+    rig.signal(b, KILL)
+    rig.wait("the leader to go on alone", rig.alone)
+    shutil.rmtree(rig.dir / str(b))
+    rig.start(b, rejoin=True)
+    rig.wait("the new disk to be filled", lambda: not rig.alone(), 30)
     return {**facts, **rig.finish()}
 
 
