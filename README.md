@@ -2,6 +2,7 @@
 
 A market data engine and a small exchange, in C++20 with no libraries.
 Both write every input to a numbered log first and rebuild everything else from it, and the tests kill, cut, freeze and damage them to see what survives.
+AI agents wrote nearly all of it, directed by a student: [how it was built](HOW-IT-WAS-BUILT.md).
 
 ```
  MARKET DATA
