@@ -325,12 +325,37 @@ void every_bit() {
   }
   for (size_t size = 0; size < text.size(); size++) CHECK(!read_packet({text.data(), size}, h, body));
 }
+// Aimed at one rare order of events. The exchange lost the end of its log and
+// gave report 2 a new meaning. The old report 2 arrives late, before the new 3.
+// The trader must not go on as if its copy of 2 were the exchange's.
+void stale_report() {
+  struct Still : World {
+    int logins = 0;
+    i64 now() override { return 1; }
+    void send(NodeId, std::string_view m) override { logins += m.size() == sizeof(Command) && Act(m[offsetof(Command, act)]) == Act::Login; }
+    void wake_at(i64) override {}
+    void append(std::string_view) override {}
+    void flush() override {}
+  } w;
+  Clicker c(1, 1, 0);
+  auto hear = [&](u64 number, i64 session, i64 previous, What what) {
+    c.receive(w, kExchange, bytes(Report{number, 0, 0, 0, 0, session, previous, 0, 0, 1, what, Why::None, 0, 0, kReportMagic}));
+  };
+  c.start(w, "");
+  hear(1, 100, 0, What::Accepted);
+  hear(0, 200, 0, What::Welcome);
+  CHECK(w.logins == 1 && c.told.size() == 1);
+  hear(2, 100, 100, What::Traded);  // From the lost part.
+  hear(3, 200, 200, What::Traded);  // Its number fits. Its past does not.
+  CHECK(w.logins == 2 && c.told.size() == 2);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
   u64 worlds = argc > 1 ? strtoull(argv[1], nullptr, 10) : 40;
   seed = argc > 2 ? strtoull(argv[2], nullptr, 10) : 1;
   every_bit();
+  stale_report();
   for (u64 i = 0; i < worlds; i++, seed++) world(i < 3);
   printf("ok   %llu worlds, %llu kills, %llu jumps by snapshot, %llu commands lost to power cuts, %llu traders told so\n", (unsigned long long)worlds, (unsigned long long)all_kills,
          (unsigned long long)all_jumps, (unsigned long long)all_lost, (unsigned long long)all_refused);
