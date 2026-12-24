@@ -83,7 +83,7 @@ for (const state of readFileSync(0, "utf8").trim().split("\n")) {
   if (state === "gone") line.onerror();
   else line.onmessage({ data: state });
   const read = { now: toned("now"), sent: toned("sent"), lost: toned("lost"), wrong: toned("wrong"), cost: toned("cost") };
-  for (const part of ["partA", "partB", "partEngine"]) read[part] = box(part).state.textContent;
+  for (const part of ["partA", "partB", "partEngine"]) read[part] = box(part).querySelector().textContent;
   for (const id of ["checked", "behind", "rate", "costNote", "bookAge"]) read[id] = box(id).textContent;
   console.log(JSON.stringify({ ...read, saving: saving.map((b) => b.textContent), lines: box("faults").kids.map((k) => k.textContent) }));
 }

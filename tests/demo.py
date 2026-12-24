@@ -502,6 +502,16 @@ def late_proof(v, change):
     return {}
 
 
+def stale_proof(v, change):
+    """A check that read the logs before a drop proves nothing about it, however late its answer comes."""
+    change("verify", 'touch "$0.read.$$"; out=$("$real" "$@"); sleep 2; echo "$out"; exit')
+    before = set(v.stage.build.glob("tool.read.*"))
+    v.until("a check to start", lambda s: set(v.stage.build.glob("tool.read.*")) - before)
+    time.sleep(0.5)
+    assert v.break_it("drop", "both")["proof"]["lost_here"] == faults.DROP
+    return {}
+
+
 def never_starts(v, change):
     """If no check of a new run ever works, the page says so instead of "Starting a fresh run"."""
     change("verify", "exit 1")
@@ -711,7 +721,8 @@ TESTS = {
     for f in (
         reads_log, facts, bad_input, one_part, real_loss, truthful_now, blame, two_at_once, noticed, by_itself,
         cut_short, hung_recorder, never_back, broken_proof, next_run, run_ends, nobody_watching, slow_engine,
-        hung_checker, late_proof, never_starts, second_look, wrong_answers, unreadable_status, limits, leaves_nothing,
+        hung_checker, late_proof, stale_proof, never_starts, second_look, wrong_answers, unreadable_status, limits,
+        leaves_nothing,
     )
 }  # fmt: skip
 

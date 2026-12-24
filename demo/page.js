@@ -217,7 +217,7 @@ function showTally(s, sure = s.sure) {
   $("lost").dataset.tone = t.lost ? "bad" : sure ? "good" : "old";
   $("wrong").dataset.tone = t.wrong ? "bad" : sure ? "good" : "old";
   const age = s.age_s === undefined ? "" : `Everything up to ${s.age_s.toFixed(0)} s ago is checked. `;
-  const gap = t.unsure ? ` The end of ${t.unsure === 1 ? "one earlier run" : `${t.unsure} earlier runs`} could not be checked, so more may be lost.` : "";
+  const gap = t.unsure ? ` The end of ${t.unsure === 1 ? "one earlier run" : `${t.unsure} earlier runs`} could not be checked, so messages may have been lost there.` : "";
   put($("checked"), `${age}${whole(t.answers)} answers worked out again so far.${gap}`);
 }
 
