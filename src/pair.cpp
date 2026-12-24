@@ -196,8 +196,8 @@ class Outside : public World {
     }
     if (gone || l.fd < 0) return l.hang_up();
     l.in.erase(l.in.begin(), l.in.begin() + i64(at));
-    // Its sender hears nothing from us until all of it is here. An empty message
-    // says that it is arriving, or he would hang up and start again, for ever.
+    // A copy with a blank disk says nothing by itself until all of it is here. An empty
+    // message says that it is arriving, or its sender would hang up and start again, for ever.
     if (peer && !l.in.empty()) send(l.id, {});
   }
   // Clients send whole log records, a Rec and its payload. Check before one is stored for good.
@@ -282,6 +282,7 @@ int main(int argc, char** argv) try {
     }
     if (std::string what = node.take_refusal(); !what.empty()) world.complain(what);
     while (log && log->seq() < node.released()) pair::add_released(*log, node);
+    if (log) log->tidy();  // Makes the next files of R on another thread. A pause here would cost the lead.
   }
   return 0;
 } catch (const std::exception& e) {

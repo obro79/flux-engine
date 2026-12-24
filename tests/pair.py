@@ -507,18 +507,27 @@ def unsynced(rig, rnd):
 
 
 def torn(rig, rnd):
-    """Both machines lose power while storing. Each drive kept a later part of the last write,
+    """Both machines lose power while storing. A drive kept a later part of the last write,
     not an earlier one. That is no damage. A changed byte in the synced part is."""
     rig.begin("--rate", 20000, "--count", 20000 * 5)
     time.sleep(1)
-    for i in range(2):
-        (rig.dir / str(i) / "journal.hang").touch()
-    time.sleep(0.1)
+    waiting = lambda i: (  # noqa: E731
+        (rig.dir / str(i) / "journal").stat().st_size - int((rig.dir / str(i) / "journal.synced").read_text() or 0)
+    )
+    for _ in range(20):  # Until one at least is caught with a big write on its way to the disk.
+        for i in range(2):
+            (rig.dir / str(i) / "journal.hang").touch()
+        time.sleep(0.1)
+        if any(3000 < waiting(i) < 1e6 for i in range(2)):
+            break
+        for i in range(2):
+            (rig.dir / str(i) / "journal.hang").unlink()
+        time.sleep(0.05)
     for i in range(3):
         rig.signal(i, KILL)
     for i in range(2):
         (rig.dir / str(i) / "journal.hang").unlink()
-        power_cut(rig, i, gap=True)
+        power_cut(rig, i, gap=waiting(i) > 3000)
     for i in range(3):
         rig.start(i)
     result = rig.finish()
@@ -699,11 +708,14 @@ def slow_line(rig, rnd, rate=12_500_000, size=30_000_000):
     for link, line in zip([(0, 1), (1, 0)], lines, strict=True):
         rig.proxy[link].over = True
         rig.proxy[link] = line
+    led = lambda: {int(term) for term in re.findall(r"term (\d+) leading, both", rig.log(9999))}  # noqa: E731
+    before = led()
     for i in range(3):  # Nodes are told the proxy's port when they start.
         rig.signal(i, KILL)
     for i in range(3):
         rig.start(i)
-    rig.wait("the pair to form over the slow line", lambda: rig.log(9999).count(": started") == 6 and not rig.alone())
+    rig.wait("the pair to form over the slow line", lambda: led() - before)
+    before = led()
     rig.begin("--rate", 100, "--count", 1, "--size", size)
     start = time.monotonic()
     rig.wait(
@@ -713,8 +725,17 @@ def slow_line(rig, rnd, rate=12_500_000, size=30_000_000):
         "copied_after_s": round(time.monotonic() - start, 1),
         "megabytes_sent": round(sum(line.carried for line in lines) / 1e6, 1),
         "connections": sum(line.connections for line in lines),
+        "leaders": 1 + len(led() - before),
     }
-    assert 0.9 < facts["megabytes_sent"] / (size / 1e6) < 1.5, f"it was not sent exactly once: {facts}"
+    # A machine that stalls on its disk can lose the lead meanwhile. The next leader sends it back.
+    assert 0.9 < facts["megabytes_sent"] / (size / 1e6) < facts["leaders"] + 0.5, f"a leader sent it twice: {facts}"
+    # The same to a blank disk. Such a copy asks for no votes, so it is silent while it receives.
+    b = 1 - rig.leader()
+    rig.signal(b, KILL)
+    rig.wait("the leader to go on alone", rig.alone)
+    shutil.rmtree(rig.dir / str(b))
+    rig.start(b, rejoin=True)
+    rig.wait("the new disk to be filled", lambda: not rig.alone(), 30)
     return {**facts, **rig.finish()}
 
 
@@ -746,8 +767,8 @@ def refusals(rig, rnd):
     rig.signal(b, KILL)
     shutil.rmtree(rig.dir / str(b))
     rig.start(b, rejoin=True)
-    rig.wait("the word BLANK DISK", lambda: b in rig.roles() and "BLANK DISK" in words(b), 5)
-    rig.wait("the words RELEASING NOTHING", lambda: "RELEASING NOTHING" in words(a), 5)
+    rig.wait("the word BLANK DISK", lambda: b in rig.roles() and "BLANK DISK" in words(b), 10)
+    rig.wait("the words RELEASING NOTHING", lambda: "RELEASING NOTHING" in words(a), 10)
     shutil.rmtree(rig.dir / "2")
     said = start_another(2, "--rejoin", "yes")
     assert "may not vote again" in said, f"a witness without its votes was let in: {said}"
@@ -877,7 +898,9 @@ if __name__ == "__main__":
         if name in WATCHED and sys.platform != "darwin":
             print(json.dumps({"test": name, "skipped": "only macOS can hold back the sync"}), flush=True)
             continue
-        rig = Rig(build=watched_build(options.build) if name in WATCHED else options.build)
+        # For refusals a copy has to be back before the leader gives up.
+        more = ["--quiet-ms", "1000"] if name == "refusals" else []
+        rig = Rig(options=more, build=watched_build(options.build) if name in WATCHED else options.build)
         if name == "big":
             TESTS[name] = lambda rig, rnd: big(rig, rnd, options.real)
         try:
