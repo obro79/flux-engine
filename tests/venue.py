@@ -49,9 +49,13 @@ def command(act, number, who, price=5000, qty=1, side=0, target=0, program=0):
     return COMMAND.pack(0, number, target, program, price, qty, who, act, side, MAGIC)
 
 
-def call(port, who=0):
+def call(port, who=0, buffer=None):
     """A plain connection, logged in if `who` is given. Has to be used at least every five seconds."""
-    s = socket.create_connection(("127.0.0.1", port), 5)
+    s = socket.socket()
+    if buffer:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, buffer)
+    s.settimeout(5)
+    s.connect(("127.0.0.1", port))
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     if who:
         s.sendall(command(LOGIN, 0, who))
@@ -404,8 +408,7 @@ def rude(rig, rnd):
     except ConnectionResetError:
         pass
     # Asks for its whole history again and again, and never reads a byte of it.
-    lazy = call(rig.port)
-    lazy.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    lazy = call(rig.port, buffer=4096)
     say(lazy, LOGIN, 0, who=1)
     crowd = play(rig, rnd, 20_000, lambda: time.sleep(0.05))
     truth = settle(rig, crowd)
@@ -415,8 +418,6 @@ def rude(rig, rnd):
 
 def crowd(rig, rnd):
     """More idle connections than the exchange will hold, on both ports, while it goes on trading and changing log files."""
-    mine = resource.getrlimit(resource.RLIMIT_NOFILE)
-    resource.setrlimit(resource.RLIMIT_NOFILE, (4096, mine[1]))
     rig.ready()
     trader, number = call(rig.port, 1), 0
     idle = [call(port) for port in (rig.port, rig.ports[3]) for _ in range(MOST_CONNECTIONS + 50)]
@@ -451,7 +452,6 @@ def crowd(rig, rnd):
     # Where even asking for more is not allowed, it must not start.
     poor = rig.run("venue", "--dir", rig.dir / "other", files="-n 300")
     assert poor.wait(10) == 1 and "may not open" in rig.log()
-    resource.setrlimit(resource.RLIMIT_NOFILE, mine)
     return {"open": len(idle), "turned_away": turned_away, "log_files": files, "slowest_100_ms": round(worst, 1), "commands": truth["commands"]}
 
 
@@ -461,7 +461,7 @@ def question(kind, first=0, count=0, session=0):
     return PACKET.pack(*h)
 
 
-def flood(rig, rnd, levels=20_000):
+def flood(rig, rnd, levels=60_000):
     """Clients ask for thousands of snapshots and read none of them. Another asks politely."""
     rig.ready()
     s = call(rig.port, 1)
@@ -485,12 +485,15 @@ def flood(rig, rnd, levels=20_000):
         return (time.time() - t) * 1000
 
     alone, before, most, waits = min(ask() for _ in range(5)), memory(), 0, []
-    bad = [call(rig.ports[3]) for _ in range(50)]
+    began = time.time()
+    # One answer for each would be 384 MB. Small buffers, because the machine's network memory is shared.
+    bad = [call(rig.ports[3], buffer=8192) for _ in range(200)]
     for b in bad:
         b.sendall(question(4) * 1000)
-    for _ in range(20):
+    while time.time() - began < 2:
         waits.append(ask())
         most = max(most, memory())
+        time.sleep(0.01)
     assert most - before < 200, f"the exchange grew from {before} to {most} MB"
     middle = statistics.median(waits)
     assert middle < 300, f"a polite client waited {middle:.0f} ms"
@@ -541,6 +544,7 @@ if __name__ == "__main__":
     parser.add_argument("--build", type=Path, default=BUILD)
     parser.add_argument("--keep", action="store_true", help="keep each run's files")
     options = parser.parse_args()
+    resource.setrlimit(resource.RLIMIT_NOFILE, (4096, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))  # For our own sockets.
     failed = False
     for name in options.tests or TESTS:
         rig = Rig(options.build)

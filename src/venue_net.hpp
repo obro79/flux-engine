@@ -75,23 +75,32 @@ class Pipe {
 
  public:
   bool more = false;      // Whole messages may be waiting in in_.
-  i64 moved = fine_ns();  // When a byte last went either way.
+  i64 since = fine_ns();  // When it last said something, or was first owed what it has not read yet.
 
   explicit Pipe(int fd) : fd_(fd) { tune(fd); }
   Pipe(const Pipe&) = delete;
   ~Pipe() { close(fd_); }
   int fd() const { return fd_; }
-  size_t backlog() const { return out_.size() - sent_; }
-  void put(std::string_view m) { out_.append(m); }
+  size_t held() const { return out_.size(); }  // 0 once everything is sent.
+  void put(std::string_view m) {
+    if (out_.empty()) since = fine_ns();
+    out_.append(m);
+  }
   // Both return false when the connection is finished.
   bool flush() {
-    while (backlog()) {
-      ssize_t n = ::send(fd_, out_.data() + sent_, backlog(), 0);
-      if (n < 0) return errno == EAGAIN || errno == EINTR;
+    while (sent_ < out_.size()) {
+      ssize_t n = ::send(fd_, out_.data() + sent_, out_.size() - sent_, 0);
+      if (n < 0) {
+        bool later = errno == EAGAIN || errno == EINTR || errno == ENOBUFS;  // The last: the whole machine is short of buffers.
+        // Give back the memory of what is sent, but not on every call, because
+        // the rest has to be copied.
+        if (sent_ > out_.size() / 2) out_ = out_.substr(sent_), sent_ = 0;
+        return later;
+      }
       sent_ += size_t(n);
-      moved = fine_ns();
     }
     out_.clear(), sent_ = 0;
+    if (out_.capacity() > in_.size()) out_ = {};  // Keep a small one. Do not sit on a large one.
     return true;
   }
   // Hands out whole messages for as long as go_on() says so. What is left stays
@@ -122,7 +131,7 @@ class Pipe {
     if (n == 0) return false;
     if (n < 0) return errno == EAGAIN || errno == EINTR;
     have_ += size_t(n);
-    moved = fine_ns();
+    since = fine_ns();
     return true;
   }
 };
@@ -133,26 +142,30 @@ class Pipe {
 // Whatever one client does must not hurt the others:
 //   crowds         only so many connections are open at once, so that there are
 //                  always files left for the log. One that says nothing for five
-//                  seconds is closed. Honest clients speak every second.
+//                  seconds, or leaves an answer unread for as long, is closed.
+//                  Honest clients speak every second.
 //   floods         a connection gets a short slice of each round. And while it
-//                  leaves answers unread, its next question has to wait.
-//   slow readers   what is waiting to be sent has one limit for the whole door.
-//                  Past it, whoever has the most waiting is cut off. It can come
-//                  back and ask for what it missed.
+//                  leaves answers unread, its next question has to wait. Its
+//                  part of the kernel's buffers is small too: the kernel has 256 MB
+//                  for the whole machine, and our price packets need some of it.
+//   slow readers   past 64 MB of answers waiting, for everyone together, no more
+//                  questions are taken, and whoever has not caught up within a
+//                  quarter of a second is cut off. So is anyone who is 64 MB behind
+//                  alone. They can come back and ask for what they missed.
 class Door {
  public:
   static constexpr size_t kMost = 512;  // Connections. Twice the number of traders there can be.
 
  private:
   static constexpr size_t kUnread = 64 << 10, kLimit = 64 << 20;
-  static constexpr i64 kSlice = 200'000, kSilent = 5'000'000'000;
+  static constexpr i64 kSlice = 200'000, kHurry = 250'000'000, kSilent = 5'000'000'000;
   using Open = std::map<NodeId, std::unique_ptr<Pipe>>;
   int fd_;
   Framing framing_;
   NodeId next_ = 16;
   Open open_;
   std::vector<pollfd> polls_;
-  size_t held_ = 0;  // Bytes waiting to be sent, for everyone together.
+  size_t held_ = 0;  // Memory taken by what waits to be sent, for everyone together.
 
  public:
   u64 kicked = 0;
@@ -174,9 +187,9 @@ class Door {
   void serve(int ms, const std::function<void(NodeId, std::string_view)>& on_message) {
     polls_.assign(1, {fd_, POLLIN, 0});
     for (auto& [id, p] : open_) {
-      bool listens = p->backlog() <= kUnread;
+      bool listens = p->held() <= kUnread;
       if (p->more && listens) ms = 0;
-      polls_.push_back({p->fd(), short((listens ? POLLIN : 0) | (p->backlog() ? POLLOUT : 0)), 0});
+      polls_.push_back({p->fd(), short((listens ? POLLIN : 0) | (p->held() ? POLLOUT : 0)), 0});
     }
     if (poll(polls_.data(), nfds_t(polls_.size()), ms) < 0) return;
     size_t k = 1;
@@ -185,34 +198,29 @@ class Door {
       bool ok = true;
       if (p.more || polls_[k].revents & ~POLLOUT) {
         i64 end = fine_ns() + kSlice;
-        ok = p.read(framing_, [&] { return p.backlog() <= kUnread && held_ <= kLimit && fine_ns() < end; }, [&](std::string_view m) { on_message(i->first, m); });
+        ok = p.read(framing_, [&] { return p.held() <= kUnread && held_ <= kLimit && fine_ns() < end; }, [&](std::string_view m) { on_message(i->first, m); });
       }
       i = ok ? std::next(i) : open_.erase(i);
     }
     if (!polls_[0].revents) return;
     int fd = accept(fd_, nullptr, nullptr);
     if (fd < 0) return;
-    if (open_.size() < kMost) open_.emplace(next_++, std::make_unique<Pipe>(fd));
-    else close(fd);
+    if (open_.size() == kMost) return void(close(fd));
+    open_.emplace(next_++, std::make_unique<Pipe>(fd));
+    int size = 64 << 10;  // Now that it is open, because opening asks for much more.
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size);
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
   }
   void flush() {
     i64 now = fine_ns();
+    bool full = held_ > kLimit;
     held_ = 0;
-    auto most = open_.end();
     for (auto i = open_.begin(); i != open_.end();) {
       Pipe& p = *i->second;
-      if (!p.flush() || now - p.moved > kSilent) {
-        i = open_.erase(i);
-        continue;
-      }
-      held_ += p.backlog();
-      if (most == open_.end() || p.backlog() > most->second->backlog()) most = i;
-      ++i;
-    }
-    if (held_ > kLimit) {
-      held_ -= most->second->backlog();
-      open_.erase(most);
-      kicked++;
+      bool ok = p.flush() && p.held() <= kLimit && now - p.since <= (full && p.held() ? kHurry : kSilent);
+      if (!ok) kicked++;
+      held_ += ok ? p.held() : 0;
+      i = ok ? std::next(i) : open_.erase(i);
     }
   }
 };

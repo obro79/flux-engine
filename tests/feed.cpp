@@ -393,6 +393,7 @@ void forged_mark() {
   venue.receive(w, 16, bytes(order(1, 0, Act::Login)));
   w.clock = 2000, w.log.clear();
   for (int i = 0; i < 3; i++) venue.receive(w, 16, bytes(order(1, 1, Act::Begin)));
+  venue.receive(w, 16, bytes(order(0, 0, Act::Login)));
   venue.receive(w, 16, bytes(order(0, 1, Act::Begin)));
   w.out.clear(), venue.wake(w);
   Report r;
