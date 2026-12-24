@@ -38,6 +38,7 @@ struct Random {  // Small, fast and the same everywhere.
 class Exchange {
   std::array<Market, kStreams> market_;
   std::string text_;
+  size_t pad_;
   Random rnd_;
   i64 clock_ = 1'800'000'000'000'000'000;  // The exchange's own time.
   static constexpr size_t kLevels = 40, kShown = 25;
@@ -74,6 +75,7 @@ class Exchange {
     snprintf(b, sizeof b, "],\"checksum\":%u,\"timestamp\":\"%04d-%02d-%02dT%02d:%02d:%02d.%09lldZ\"}]}", kraken_checksum(m.book),
              d.tm_year + 1900, d.tm_mon + 1, d.tm_mday, d.tm_hour, d.tm_min, d.tm_sec, (long long)(m.book.stamp % 1'000'000'000));
     text_ += b;
+    text_.resize(std::max(text_.size(), pad_), ' ');
   }
   std::vector<Level> shown(const Book& b, int s) const {
     auto& v = b.side[s];
@@ -82,7 +84,7 @@ class Exchange {
   i64 size() { return i64(1 + rnd_.below(2'000'000'000)); }
 
  public:
-  explicit Exchange(u64 seed) : rnd_{seed * 2654435769 + 1} {
+  Exchange(u64 seed, size_t pad) : pad_(pad), rnd_{seed * 2654435769 + 1} {
     constexpr std::array<double, kAssets> price{46850, 1514, 58.7, .769, .049, .126, 5.1, 9.2, 41, .77, .1138, 1.9};
     for (int i = 0; i < kStreams; i++) {
       Market& m = market_[size_t(i)];
@@ -147,10 +149,10 @@ void send_to(Client& c, Kind kind, int stream, u64 src, i64 sent, const std::str
 
 int main(int argc, char** argv) try {
   Args args(argc, argv,
-            {{"port", ""}, {"seed", "1"}, {"rate", "20000"}, {"count", "0"}, {"wait-clients", "2"}, {"truth", ""},
+            {{"port", ""}, {"seed", "1"}, {"rate", "20000"}, {"count", "0"}, {"wait-clients", "2"}, {"truth", ""}, {"pad", "0"},
              {"spin", "no"}, {"cpu", "-1"}});
   stop_on_signals();
-  Exchange exchange(u64(args.num("seed")));
+  Exchange exchange(u64(args.num("seed")), size_t(args.num("pad")));  // Real messages can be several KB.
   const bool spin = args.str("spin") == "yes";
   if (spin) own_core(int(args.num("cpu")));
   double rate = double(args.num("rate"));

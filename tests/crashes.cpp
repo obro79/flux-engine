@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 
 #include <random>
+#include <thread>
 
 #include "shared.hpp"
 #include "wire.hpp"
@@ -95,11 +96,6 @@ void live(LogWriter& w, int price, int n, int asset = 0) {  // Message `n` of a 
   w.add(r, text.data());
 }
 const size_t kSize = record_size(u32(book(100, 1).size()));
-u64 last_in_use(const std::string& dir, char name) {
-  auto files = log_files(dir, name);
-  while (!map_log(log_path(dir, name, files.back())).word(0)) files.pop_back();
-  return files.back();
-}
 // Reads all there is. Returns what a reader has to say about it, if anything.
 std::string read_on(LogReader& r) {
   Rec x;
@@ -129,7 +125,7 @@ void tick(State& s, int side, u64 seq, i64 t) {
 }
 
 std::vector<pid_t> started;  // Whatever a test leaves running is stopped after it.
-pid_t start(std::vector<std::string> args, rlim_t file_limit = 0) {
+pid_t start(std::vector<std::string> args, rlim_t file_limit = 0, const std::string& said = "") {
   args[0] = programs + "/" + args[0];
   pid_t pid = fork();
   if (pid) return started.push_back(pid), pid;
@@ -138,7 +134,7 @@ pid_t start(std::vector<std::string> args, rlim_t file_limit = 0) {
     setrlimit(RLIMIT_FSIZE, &l);
     signal(SIGXFSZ, SIG_IGN);  // A full disk is an error from write, not a signal.
   }
-  if (!getenv("LOUD")) freopen("/dev/null", "w", stderr);
+  if (!getenv("LOUD")) freopen(said.empty() ? "/dev/null" : said.c_str(), "w", stderr);
   std::vector<char*> v;
   for (auto& a : args) v.push_back(a.data());
   v.push_back(nullptr);
@@ -167,6 +163,7 @@ std::string output(const std::string& command, int* code = nullptr) {
   return s;
 }
 std::string view(const Dir& d) { return output("tool view --dir " + d.path); }
+std::string mend(const Dir& d, int* code) { return output("tool mend --name A --dir " + d.path + " 2>&1", code); }
 bool has(const std::string& s, const std::string& what) { return s.find(what) != std::string::npos; }
 double field(const std::string& json, const std::string& name) {
   auto at = json.find("\"" + name + "\":");
@@ -210,7 +207,7 @@ int power_cut_hole() {
   while (kept.next(r, p)) n++;
   kept.check_end();
   CHECK(n == lost);
-  CHECK(more_after(map_log(w.damage()), page * 2, lost));  // The other records are still in the copy.
+  CHECK(more_after(map_log(w.damage()), lost * size, lost));  // The other records are still in the copy.
   return 0;
 }
 
@@ -326,10 +323,73 @@ int unreadable_file() {
     CHECK(has(read_all(d.path, 'A'), "missing or cannot be read"));
     int code = 0;
     CHECK(has(output("tool verify --dir " + d.path, &code), "\"damaged\":[1,0]") && code);
+    {
+      Lock running(d.path, "A", "");  // As its recorder would have it. A restart puts this right.
+      CHECK(has(mend(d, &code), "Restart recorder A") && code);
+    }
     LogWriter w(d.path, 'A', 4096);
     CHECK(w.seq() < before && !w.damage().empty() && read_all(d.path, 'A').empty());
     if (how == 1 || how == 2) CHECK(std::filesystem::exists(path + ".damaged"));  // It was not empty for sure, so it is kept.
   }
+  return 0;
+}
+
+// The end of one file and the first page of the next were lost, while later pages of
+// that one were not. It looks like a spare file to whoever sees only its first word.
+int file_with_a_lost_first_page() {
+  Dir d;
+  std::string text(4096 - sizeof(Rec), 'x');
+  {
+    LogWriter w(d.path, 'A', 65536);
+    for (int i = 0; i < 22; i++) w.add(rec(text.size()), text.data());  // 15 in the first file, 7 in the second.
+  }
+  zero(log_path(d.path, 'A', 1), 14 * 4096, 2 * 4096);
+  zero(log_path(d.path, 'A', 2), 0, 4096);
+  auto evidence = slurp(log_path(d.path, 'A', 2));
+  LogWriter w(d.path, 'A', 65536);
+  CHECK(w.seq() == 14 && !w.damage().empty() && slurp(log_path(d.path, 'A', 2) + ".damaged") == evidence);
+  return 0;
+}
+
+// One of the empty files made ahead cannot be read, or the first record of the last file
+// but one is bad. The record before that is known, so there is no reason not to start.
+int start_despite_a_bad_file() {
+  for (int how = 0; how < 3; how++) {
+    Dir d;
+    {
+      LogWriter w(d.path, 'A', 4096);
+      for (int i = 1; i <= 50; i++) live(w, 100, i);
+      for (int i = 0; i < 300; i++) w.tidy(), usleep(1000);
+    }
+    const u64 used = last_in_use(d.path, 'A'), last = log_files(d.path, 'A').back();
+    CHECK(used == 3 && last >= used + 2);
+    if (how == 0) std::filesystem::resize_file(log_path(d.path, 'A', last), 0);
+    if (how == 1) hurt(log_path(d.path, 'A', used - 1), 20);               // Its header,
+    if (how == 2) hurt(log_path(d.path, 'A', used - 1), sizeof(Rec) + 3);  // or its contents.
+    LogWriter w(d.path, 'A', 4096);
+    CHECK(w.seq() == (how ? (4096 - 8) / kSize : 50) && !w.damage().empty() && read_all(d.path, 'A').empty());
+  }
+  return 0;
+}
+
+// The recording made by import_frames.py is one file that ends with its last record. A
+// recorder that went on there would write its mark past the end of the file.
+int imported_recording_is_left_alone() {
+  Dir d;
+  std::string text(4096 - sizeof(Rec), 'x');
+  {
+    LogWriter w(d.path, 'A', 65536);
+    for (int i = 0; i < 8; i++) w.add(rec(text.size()), text.data());
+  }
+  for (u64 i = 2; i <= log_files(d.path, 'A').back(); i++) std::filesystem::remove(log_path(d.path, 'A', i));
+  std::filesystem::resize_file(log_path(d.path, 'A', 1), 8 * 4096);
+  std::string why;
+  try {
+    LogWriter w(d.path, 'A', 65536);
+  } catch (const std::exception& e) {
+    why = e.what();
+  }
+  CHECK(has(why, "no room") && read_all(d.path, 'A').empty());
   return 0;
 }
 
@@ -387,8 +447,8 @@ int interrupted_repair_is_still_loud() {
   return 0;
 }
 
-// A power cut leaves part of a big record in a file that does not count as in use.
-// The recorder then goes on with small ones. Nobody may ever see what lay there.
+// A power cut leaves the later part of a big record in a file whose first page was lost.
+// The recorder then goes on with small ones. Nobody may ever read what lay there.
 int old_bytes_in_a_spare_file() {
   Dir d;
   std::string page(4096 - sizeof(Rec), 'x'), big(20000, 'x');
@@ -401,7 +461,7 @@ int old_bytes_in_a_spare_file() {
   zero(log_path(d.path, 'A', 2), 0, 4096);          // and the page where that record starts, were lost.
   spill(log_path(d.path, 'A', 3) + ".new", std::string(65536, 'z'));  // Killed while making a file. It has no name yet.
   LogWriter w(d.path, 'A', 65536);
-  CHECK(w.seq() == 15 && w.damage().empty());  // One second of loss is allowed.
+  CHECK(w.seq() == 15 && !w.damage().empty());  // A finished record was lost, so it says so.
   LogReader r(d.path, 'A');
   for (int i = 0; i < 1000; i++) {
     live(w, 100, i + 1);
@@ -523,10 +583,10 @@ struct Uneven {  // A long log, nearly all ETH, so the thread that owns it is fa
 };
 int rebuild_across_a_repair() {
   Uneven log;
-  Dir fixed;  // What the recorder makes of it, and then goes on writing.
+  Dir fixed;  // What the recorder makes of it, and then goes on writing. It ends at the same number, but not with the same record.
   log.copy_to(fixed);
   LogWriter w(fixed.path, 'A', 1 << 20);
-  while (w.seq() < Uneven::n + 100) live(w, 500, int(w.seq()), Uneven::asset(int(w.seq())));
+  while (w.seq() < Uneven::n + 1) live(w, 500, int(w.seq()), Uneven::asset(int(w.seq())));
   i64 took = now_ns();
   rebuild(log.whole.path, true, 2);
   took = now_ns() - took;
@@ -1176,9 +1236,7 @@ int pruned_logs() {
   CHECK(output("tool prune --dir " + d.path).empty());  // No checkpoint, so it must refuse.
   for (int round = 0; round < 3; round++) {
     CHECK(run({}));
-    pid_t c = start({"tool", "checkpoint", "--every-ms", "50", "--dir", d.path});
-    usleep(400'000);
-    end(c, SIGKILL);
+    CHECK(save_checkpoint(d));
     auto before = log_files(d.path, 'A').size();
     CHECK(field(output("tool prune --dir " + d.path), "deleted") > 0);
     CHECK(log_files(d.path, 'A').size() < before && log_files(d.path, 'A').front() > 1);
@@ -1285,6 +1343,59 @@ int prune_wants_a_checkpoint_that_fits() {
   return 0;
 }
 
+// What the disk has of a log after a power cut at the worst moment: only what a tool built
+// with slow_sync.h has put there.
+bool watched_tool_built() {
+  static const int bad = system(("c++ -std=c++20 -O1 -march=native -pthread -include " + programs + "/../tests/slow_sync.h " + programs + "/../src/tool.cpp -o " + programs + "/tool_watched").c_str());
+  return !bad;
+}
+void power_cut(const Dir& d, char name) {
+  const size_t page = size_t(getpagesize());
+  for (u64 file : log_files(d.path, name)) {
+    const auto path = log_path(d.path, name, file);
+    if (std::filesystem::exists(path + ".whole")) continue;
+    const size_t saved = size_t(atol(slurp(path + ".part").c_str())), from = (saved + page - 1) / page * page, all = std::filesystem::file_size(path);
+    if (from < all) zero(path, from, all - from);
+  }
+}
+
+// Prune deletes what came before the place where a log now begins. So that place has to be
+// on the disk first: all of its record, which can be larger than a page, and the file
+// before it, if that one is still there. A recorder cuts at the first hole it finds.
+int power_cut_after_a_prune() {
+#if defined(__APPLE__)
+  CHECK(watched_tool_built());
+  for (bool engine : {false, true}) {
+    Dir d;
+    std::string big(40'000, 'x');  // A Coinbase snapshot is far larger.
+    {
+      LogWriter a(d.path, 'A', 65536), b(d.path, 'B', 65536);
+      for (auto* w : {&a, &b}) {
+        for (int i = 1; i <= 900; i++) live(*w, 100, i);
+        w->add(rec(big.size(), u16(Coinbase * kAssets), Coinbase, now_ns()), big.data());
+      }
+    }
+    CHECK(save_checkpoint(d));
+    std::unique_ptr<Lock> running;
+    if (engine) {  // One is just starting, so nothing is deleted, but the logs begin later all the same.
+      running = std::make_unique<Lock>(d.path, "engine", "");
+      Shared<Board> board(d.path + "/board", true);
+      board->workers = 1;
+    }
+    CHECK((field(output("tool_watched prune --dir " + d.path), "deleted") > 0) == !engine);
+    running.reset();
+    std::filesystem::remove(d.path + "/checkpoint");  // Only the base is left.
+    for (char name : {'A', 'B'}) power_cut(d, name);
+    LogWriter a(d.path, 'A', 65536), b(d.path, 'B', 65536);
+    CHECK(a.seq() == 901 && b.seq() == 901);
+    for (int i = 901; i <= 950; i++) live(a, 200, i), live(b, 200, i);
+    pid_t e = start({"engine", "--dir", d.path});
+    CHECK(until([&] { return field(view(d), "bid") == 200; }) && alive(e) && has(view(d), "\"damaged\":[0,0]"));
+  }
+#endif
+  return 0;
+}
+
 // The messages of prune say what is really the matter.
 int prune_says_why() {
   Pair x;
@@ -1315,12 +1426,11 @@ int old_damage_does_not_last() {
   hurt(log_path(x.d.path, 'A', file), sizeof(Rec) + 3);
   x.more();
   CHECK(save_checkpoint(x.d) && x.prune() > 0);
-  auto mend = [&](int* code) { return output("tool mend --name A --dir " + x.d.path + " 2>&1", code); };
   int code = 0;
-  CHECK(has(mend(&code), "Restart recorder A") && code);  // Its books never began again after the damage.
+  CHECK(has(mend(x.d, &code), "Restart recorder A") && code);  // Its books never began again after the damage.
   x.restart();
   x.more();
-  CHECK(has(mend(&code), "\"damaged_file\":" + std::to_string(file)) && !code);
+  CHECK(has(mend(x.d, &code), "\"damaged_file\":" + std::to_string(file)) && !code);
   CHECK(std::filesystem::exists(log_path(x.d.path, 'A', file) + ".damaged"));
   std::filesystem::remove(x.d.path + "/audit");
   pid_t e = x.engine();
@@ -1330,18 +1440,158 @@ int old_damage_does_not_last() {
   auto v = output("tool verify --dir " + x.d.path, &code);
   CHECK(!code && field(v, "answers_wrong") == 0 && field(v, "answers_checked") > 0 && field(v, "missing") == 0);
   CHECK(save_checkpoint(x.d) && x.prune() > 0 && log_files(x.d.path, 'A').front() > file);
-  CHECK(has(mend(&code), "nothing is wrong") && code);
+  CHECK(has(mend(x.d, &code), "nothing is wrong") && code);
   return 0;
 }
 
-// The recorder cannot start either, because the number of the next record is lost.
+// Can a program that starts now read log A to its end?
+std::string readable(const Dir& d) {
+  State state;
+  std::array<Place, 2> at{};
+  checkpoint::restore(d.path, state, at, false);
+  LogReader r(d.path, 'A', at[0]);
+  return read_on(r);
+}
+// Whatever stops the readers of a log, mend has to see it too, and put it right.
+int mend_sees_what_readers_see() {
+  for (int how = 0; how < 5; how++) {
+    Pair x;
+    x.more(110);
+    auto file = [&](u64 i) { return log_path(x.d.path, 'A', i); };
+    if (how == 0) std::filesystem::remove(file(1));
+    if (how == 1) zero(file(1), 0, 4096);
+    if (how == 2) zero(file(3), 0, 4096);
+    if (how == 3) {  // Only the mark that says there is a next file. No number is missing.
+      size_t end = 0;
+      u64 next = 0;
+      CHECK(walk(map_log(file(2)), end, next) == Stop::NextFile);
+      zero(file(2), end, 8);
+    }
+    if (how == 4) {  // A pruned log begins inside its first file. The damage is before that place, and the recorder cuts it off.
+      CHECK(save_checkpoint(x.d) && x.prune() > 0);
+      State s;
+      std::array<Place, 2> base{};
+      CHECK(checkpoint::load(x.d.path + "/base", s, base) && base[0].offset > 2 * kSize);
+      hurt(file(base[0].file), kSize + sizeof(Rec) + 3);
+    }
+    x.restart();
+    x.more();
+    CHECK(!readable(x.d).empty());
+    int code = 0;
+    auto said = mend(x.d, &code);
+    if (code) fprintf(stderr, "  %d: readers: %s. mend: %s", how, readable(x.d).c_str(), said.c_str());
+    CHECK(!code && readable(x.d).empty());
+    pid_t e = x.engine();
+    CHECK(x.at_end() && has(view(x.d), "\"damaged\":[0,0]"));
+    end(e, SIGTERM);
+    CHECK(has(mend(x.d, &code), "nothing is wrong"));
+  }
+  return 0;
+}
+
+// mend reads a log while its recorder writes, and that is not damage. The file that was the
+// last one when it began may be finished, and followed by others, before it gets there.
+int mend_of_a_growing_log() {
+  Dir d;
+  LogWriter w(d.path, 'A', 4 << 20);
+  std::atomic<bool> stop = false;
+  std::thread writer([&] {
+    for (int i = 1; !stop; i++) {
+      live(w, 100, i);
+      if (i % 500 == 0) w.tidy(), usleep(500);
+    }
+  });
+  std::string why;
+  for (int i = 0; i < 60 && why.empty(); i++) {
+    int code = 0;
+    if (auto said = mend(d, &code); !has(said, "nothing is wrong")) why = said;
+  }
+  stop = true;
+  writer.join();
+  if (!why.empty()) fprintf(stderr, "  after %llu good records: %s", (unsigned long long)w.seq(), why.c_str());
+  CHECK(why.empty());
+  return 0;
+}
+
+// The place where a mended log begins was written by a recorder that has only just
+// started, so it may not be on the disk yet.
+int power_cut_after_a_mend() {
+#if defined(__APPLE__)
+  CHECK(watched_tool_built());
+  Pair x;
+  x.more();
+  hurt(log_path(x.d.path, 'A', 1), sizeof(Rec) + 3);
+  x.restart();
+  int code = 1;
+  output("tool_watched mend --name A --dir " + x.d.path, &code);
+  CHECK(!code);
+  const u64 kept = x.a->seq();
+  x.more();
+  x.a.reset();
+  power_cut(x.d, 'A');
+  x.restart();
+  CHECK(x.a->seq() > kept);
+  x.more();
+  CHECK(readable(x.d).empty());
+#endif
+  return 0;
+}
+
+// Everybody who reads old files shares a lock that prune must have alone. A recorder
+// that starts lists the files too, and may not then find one of them gone.
+int recorder_starts_during_a_prune() {
+  Pair x;
+  x.more();
+  x.a.reset();
+  auto pruning = std::make_unique<Lock>(x.d.path, "", "");
+  auto starting = std::async(std::launch::async, [&] { return LogWriter(x.d.path, 'A', 4096).seq(); });
+  CHECK(starting.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout);
+  pruning.reset();
+  CHECK(starting.get() == 101);
+  return 0;
+}
+int nobody_reads_during_a_prune() {
+  Pair x;
+  x.more();
+  CHECK(save_checkpoint(x.d));
+  {
+    Lock reader(x.d.path, "", "", LOCK_SH);
+    int code = 0;
+    output("tool prune --dir " + x.d.path, &code);
+    CHECK(code && log_files(x.d.path, 'A').front() == 1);
+  }
+  auto pruning = std::make_unique<Lock>(x.d.path, "", "");
+  CHECK(output("tool verify --dir " + x.d.path).empty());
+  pid_t e = x.engine();
+  usleep(500'000);
+  CHECK(alive(e) && !std::filesystem::exists(x.d.path + "/board"));  // It waits, and has said nothing yet.
+  pruning.reset();
+  CHECK(x.at_end());
+  return 0;
+}
+
+// Also when it could never read any of that log.
+int checkpoint_without_a_log_says_so() {
+  Pair x;
+  x.more();
+  std::filesystem::remove(log_path(x.d.path, 'A', 1));
+  pid_t c = start({"tool", "checkpoint", "--every-ms", "20", "--dir", x.d.path}, 0, x.d.path + "/said");
+  const bool told = until([&] { return has(slurp(x.d.path + "/said"), "without log A"); });
+  end(c, SIGKILL);
+  CHECK(told);
+  return 0;
+}
+
+// The recorder cannot start either, because no file says which number it begins with.
 // Then the log begins again from nothing, and its old files are kept.
 int log_without_a_number() {
   Pair x;
   x.more();
+  CHECK(save_checkpoint(x.d) && x.prune() > 0);  // Or it would begin with number 1.
+  x.more(50);
   x.a.reset();
   u64 last = last_in_use(x.d.path, 'A');
-  hurt(log_path(x.d.path, 'A', last - 1), 20);
+  for (u64 file = log_files(x.d.path, 'A').front(); file < last; file++) hurt(log_path(x.d.path, 'A', file), 20);
   try {
     LogWriter w(x.d.path, 'A', 4096);
     CHECK(false);
@@ -1563,6 +1813,9 @@ int main(int argc, char** argv) {
            {"a hole in an older file stops readers", power_cut_older_file},
            {"a reader past a cut is told", reader_past_the_cut},
            {"a file that cannot be read is damage to everyone", unreadable_file},
+           {"a file with a lost first page is reported and kept", file_with_a_lost_first_page},
+           {"a recorder starts as long as one file is good", start_despite_a_bad_file},
+           {"an imported recording is left alone", imported_recording_is_left_alone},
            {"a second cut keeps what the first one kept", second_cut_keeps_the_first_evidence},
            {"an interrupted repair is still reported", interrupted_repair_is_still_loud},
            {"old bytes in a spare file are never read", old_bytes_in_a_spare_file},
@@ -1599,9 +1852,16 @@ int main(int argc, char** argv) {
            {"pruned logs still restart and verify", pruned_logs},
            {"prune keeps what a slow engine still needs", prune_under_a_slow_engine},
            {"a prune before the repair leaves a usable log", prune_before_the_repair},
+           {"where a pruned log begins survives a power cut", power_cut_after_a_prune},
            {"guard: prune wants a checkpoint that fits", prune_wants_a_checkpoint_that_fits},
            {"prune gives the real reason", prune_says_why},
            {"old damage in one log does not last for ever", old_damage_does_not_last},
+           {"mend sees whatever stops a reader", mend_sees_what_readers_see},
+           {"mend never takes a growing log for a damaged one", mend_of_a_growing_log},
+           {"where a mended log begins survives a power cut", power_cut_after_a_mend},
+           {"a recorder that starts waits for prune", recorder_starts_during_a_prune},
+           {"guard: nobody reads old files during a prune", nobody_reads_during_a_prune},
+           {"checkpoints without a log are reported", checkpoint_without_a_log_says_so},
            {"a log that lost its number begins again", log_without_a_number},
            {"guard: damage after a prune", damage_after_a_prune},
            {"a frozen feed does not freeze the recorder", frozen_feed_program},
