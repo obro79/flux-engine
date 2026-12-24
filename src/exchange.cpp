@@ -201,7 +201,7 @@ int main(int argc, char** argv) try {
         if (verb == "damage") c.damage = true;
       }
     }
-    for (int n = 0; n < 16 && running && !ended && due <= double(now); n++) {
+    for (int n = 0; n < 256 && running && !ended && due <= double(now); n++) {
       int i;
       const std::string& text = exchange.update(i);
       for (auto& c : clients) {
