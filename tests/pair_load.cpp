@@ -71,7 +71,8 @@ int main(int argc, char** argv) try {
   };
   std::vector<Gap> gaps;
   i64 start = now_ns(), last_new = 0, asked = 0, moved = start;
-  u64 last_term = 0;
+  u64 last_term = 0, heard_term = 0;
+  bool again = false;
   std::string filler(size_t(args.num("size")), 'x');
 
   auto submit = [&](u64 first, u64 end) {
@@ -86,11 +87,11 @@ int main(int argc, char** argv) try {
       for (auto& c : copy) frame(c, all);
     }
   };
-  auto follow = [&](bool again) {
+  auto follow = [&](bool restart) {
     pair::Msg m{};
     m.kind = pair::Say::Follow;
     m.seq = seen;
-    m.yes = again;
+    m.yes = restart;
     for (auto& c : copy) frame(c, with(m));
   };
   auto wrong = [](const std::string& what) { errno = 0, fail("WRONG: " + what); };
@@ -103,6 +104,7 @@ int main(int argc, char** argv) try {
     auto [who, first] = speakers.try_emplace(head.term, from);
     if (who->second != from) wrong("both copies released in term " + std::to_string(head.term));
     i64 now = now_ns();
+    if (head.term > heard_term) heard_term = head.term, again = true;  // A new leader needs what the old one never released.
     u64 seq = head.seq - 1, before = seen;
     pair::each_entry(m.substr(sizeof head), [&](const pair::EntryHead& h, std::string_view data) {
       u32 crc = crc32(data.data(), data.size(), crc32(&h, sizeof h));
@@ -168,6 +170,7 @@ int main(int argc, char** argv) try {
         waiting.emplace_back(reinterpret_cast<const char*>(&r), sizeof r).append(filler + std::to_string(made));
       }
     }
+    if (std::exchange(again, false)) before = back;
     if (made > before) submit(before + 1, made);
     if (now - asked > 50'000'000) {
       asked = now;
