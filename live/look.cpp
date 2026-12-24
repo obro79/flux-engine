@@ -4,13 +4,15 @@
 //
 // It reads each answer from the board, as any trading program would. Then it takes
 // the same records from the two logs, works the answer out again and compares the two.
-// So a price it prints is one that two programs agree on. It prints a line every
-// 100 ms, and nothing else ever waits for it.
+// So a price it prints is one that two programs agree on. If they differ it prints no
+// cost, and counts it. It prints a line every 100 ms, and nothing else ever waits for it.
 //
 // The delay runs from when the exchange meant to send a message to when an answer
 // that used it was read here. Looking without a rest would cost a whole core. So it
-// looks that way only for the first part of each line's time, and only messages sent
-// then are measured. A slow answer still counts, however late it comes.
+// looks that way only for the first 25 ms of each tenth of a second, and measures the
+// messages that were due in the first 20 ms of it. Only the time when a message was due
+// decides that. So a slow answer still counts, however late it comes. One that comes
+// while this rests looks a little slower than it was, never faster.
 #include <algorithm>
 #include <cinttypes>
 #include <cstdio>
@@ -27,11 +29,12 @@ constexpr i64 kLine = 100'000'000, kMeasured = 20'000'000, kWatched = 25'000'000
 struct Answered {
   i64 sent, seen;
   int from;       // The recorder whose copy the answer used.
-  bool measured;  // Seen without a rest, so the delay is right.
+  bool measured;  // It was due while this looks without a rest.
 };
 
 class Follower {
   const int coin_;
+  const i64 began_ = now_ns();  // Older messages were answered before anybody looked.
   std::unique_ptr<State> state_;
   std::array<Checked, 2> log_;
   std::array<u64, kVenues> newest_{};  // The last message of each market that was answered.
@@ -39,6 +42,7 @@ class Follower {
  public:
   u64 checked = 0, wrong = 0;
   Quote quote{};  // The last answer that was checked.
+  bool agreed = false;  // It came out the same.
 
   // Starts from a saved state and how far that had read each log.
   Follower(const std::string& dir, int coin, std::unique_ptr<State> state, const std::array<Place, 2>& at)
@@ -49,7 +53,7 @@ class Follower {
   const Book& book(size_t s, int venue) const { return state_->side[s].book[size_t(venue * kAssets + coin_)]; }
 
   // Goes to where both logs were when this answer was made, and checks it.
-  void check(const Quote& q, i64 seen, i64 measured_from, std::vector<Answered>& out) {
+  void check(const Quote& q, i64 seen, std::vector<Answered>& out) {
     for (size_t s = 0; s < 2; s++)
       if (state_->side[s].seq > q.pos[s] && q.pos[s]) return;  // The checkpoint was made after this answer. The next will do.
     for (size_t s = 0; s < 2; s++) {
@@ -63,11 +67,12 @@ class Follower {
         const size_t v = r.stream / kAssets;
         if (r.src <= newest_[v]) continue;  // The other copy was first.
         newest_[v] = r.src;
-        out.push_back({r.sent, seen, q.from[v], r.sent >= measured_from && r.sent < measured_from + kMeasured});
+        out.push_back({r.sent, seen, q.from[v], r.sent >= began_ && r.sent % kLine < kMeasured});
       }
     }
     checked++;
-    wrong += state_->quote(coin_) != q;
+    agreed = state_->quote(coin_) == q;
+    wrong += !agreed;
     quote = q;
   }
 };
@@ -83,7 +88,7 @@ void print(const Board& board, const Follower& f, const std::vector<Answered>& a
   }
   const Quote& q = f.quote;
   printf("{\"at\":%" PRId64 ",\"beat\":%" PRId64 ",\"ready\":%s,\"checked\":%" PRIu64 ",\"wrong\":%" PRIu64 ",\"cost\":%" PRId64 ",\"filled\":%" PRId64 ",\"order\":%" PRId64 ",\"venues\":[", now, beat,
-         ready ? "true" : "false", f.checked, f.wrong, q.buy_cost, q.buy_filled, kOrder[q.asset]);
+         ready ? "true" : "false", f.checked, f.wrong, q.buy_cost, f.agreed ? q.buy_filled : 0, kOrder[q.asset]);
   for (int v = 0; v < kVenues; v++) {
     const int from = f.checked ? q.from[v] : 2;
     if (v) printf(",");
@@ -110,19 +115,20 @@ int main(int argc, char** argv) try {
   Follower follower(args.str("dir"), coin, std::move(state), at);
   std::vector<Answered> answers;
   Quote last{};
-  for (i64 began = now_ns(); !stopping;) {
+  for (i64 printed = 0; !stopping;) {
     Quote q;
     if (board->quote[coin].read(q) && q != last) {
       const i64 seen = now_ns();
       last = q;
-      follower.check(q, seen, began, answers);
+      follower.check(q, seen, answers);
     }
     const i64 now = now_ns();
-    if (now - began >= kLine) {
+    if (now % kLine < kWatched) continue;
+    if (now / kLine != printed) {
       print(*board, follower, answers);
       answers.clear();
-      began = now_ns();
-    } else if (now - began > kWatched) {
+      printed = now / kLine;
+    } else {
       usleep(100);
     }
   }
