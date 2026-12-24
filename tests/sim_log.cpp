@@ -183,8 +183,10 @@ int main(int n, char** a) {
   name_seed_on_crash();
   if (n > 1 && a[1] == std::string("hunt")) return hunt(2'000'000);
   bool one = n > 1 && isdigit(a[1][0]);
+  u64 bug = one ? number("BUG", a[1]) : 0;
+  if (bug >= kBugs) return fprintf(stderr, "there are bugs 1 to %d, and 0 for the correct code\n", kBugs - 1), 2;
   Options o(n - one, a + one);
-  if (one) return explore(scenario(Bug(std::stoi(a[1]) % kBugs)), o);
+  if (one) return explore(scenario(Bug(bug)), o);
   int bad = explore(scenario(None), o);
   for (int b = 1; b < kBugs; b++) {
     Tally t = search(scenario(Bug(b)), o.first, o.runs, o.threads);

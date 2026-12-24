@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <bit>
+#include <charconv>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +49,7 @@ inline Outcome run_once(const Scenario& s, u64 seed, const std::vector<Fault>& f
   running_seed = seed;
   Sim sim(seed, faults, trace);
   s.body(sim);
+  sim.check(sim.counts().events, "nothing happened in this run");
   return {sim.failure(), sim.time(), sim.digest(), sim.counts()};
 }
 // The same twice, to catch a node that is not repeatable: it read a real clock,
@@ -110,18 +112,21 @@ inline Shrunk shrink(const Scenario& s, u64 seed, const std::vector<Fault>& all,
 }
 
 inline std::string describe_fault(const Fault& f) {
-  char b[200], end[40] = "for good";
-  if (f.until != kNever) snprintf(end, sizeof end, "for %.3f ms", double(f.until - f.at) / 1e6);
-  int n = snprintf(b, sizeof b, "at %9.6f s %s, %-15s ", double(f.at) / 1e9, end, kTroubleName[f.what]);
-  size_t left = sizeof b - size_t(n);
-  std::string to = f.b == kAnyone ? "anyone" : std::to_string(f.b);
-  if (f.what < Kill)
-    n = snprintf(b + n, left, f.what <= Repeat ? "%u to %s, %lld in 1000" : f.what == Delay ? "%u to %s, up to %lld ns" : "%u to %s", f.a, to.c_str(), (long long)f.amount);
-  else if (f.what >= Slow)
-    n = snprintf(b + n, left, f.what == Drift ? "node %u, %lld parts per million" : "node %u, %lld ns each", f.a, (long long)f.amount);
-  else
-    n = snprintf(b + n, left, "node %u, after %u %s", f.a, f.calls_later, f.at_flush ? "flushes" : "calls");
-  return b;
+  char b[80];
+  auto ms = [&](i64 t) { return snprintf(b, sizeof b, "%.6f", double(t) / 1e6), std::string(b); };
+  std::string s = "at " + ms(f.at / 1000) + " s " + (f.until == kNever ? "for good" : "for " + ms(f.until - f.at) + " ms") + ", " + kTroubleName[f.what] + ", ";
+  if (f.what < Kill) s += std::to_string(f.a) + " to " + (f.b == kAnyone ? "anyone" : std::to_string(f.b));
+  else s += "node " + std::to_string(f.a);
+  if (f.what == Lose || f.what == Repeat) s += ", " + std::to_string(f.amount) + " in 1000";
+  if (f.what == Delay) s += ", up to " + ms(f.amount) + " ms";
+  if (f.what == Slow) s += ", " + ms(f.amount) + " ms each time";
+  if (f.what == Drift) s += ", " + std::to_string(f.amount) + " parts per million";
+  if (f.what < Kill || f.what > Freeze) return s;
+  if (!f.at_flush && !f.calls_later) s += ", at once";
+  else s += ", just before " + std::string(f.at_flush ? "flush " : "call ") + std::to_string(f.calls_later + 1) + " from then";
+  constexpr const char* left[]{"nothing", "all", "a part, cut at any byte,", "all but some sectors"};
+  if (f.what == Power) s += ", leaves " + std::string(left[f.left]) + " of what was not flushed";
+  return s;
 }
 
 struct Tally {
@@ -208,6 +213,15 @@ inline Shrunk print_failure(const Scenario& s, u64 seed, const std::string& fail
   return k;
 }
 
+// A whole number and nothing else. std::stoull reads "1e6" as 1 and "-1" as 2^64 - 1.
+inline u64 number(const char* option, const char* text) {
+  u64 v = 0;
+  const char* end = text + strlen(text);
+  auto [stopped, error] = std::from_chars(text, end, v);
+  if (error == std::errc() && stopped == end && v <= 1'000'000'000'000'000'000) return v;  // So that --first plus --runs cannot wrap round.
+  fprintf(stderr, "%s needs a whole number up to 10^18, not '%s'\n", option, text);
+  exit(2);
+}
 // The command line every scenario shares:
 //   --runs N --first SEED --threads N   look for failures
 //   --seed SEED                         repeat one run and show everything
@@ -217,13 +231,12 @@ struct Options {
   int threads = int(std::max(1u, std::thread::hardware_concurrency()));
   Options(int n, char** a) {
     for (int i = 1; i < n; i += 2) {
-      if (i + 1 == n) fprintf(stderr, "%s needs a number\n", a[i]), exit(2);
       std::string k = a[i];
-      u64 v = std::stoull(a[i + 1]);
+      u64 v = number(a[i], i + 1 < n ? a[i + 1] : "");
       if (k == "--runs") runs = v;
       else if (k == "--first") first = v;
       else if (k == "--seed") seed = v;
-      else if (k == "--threads") threads = int(v);
+      else if (k == "--threads") threads = int(std::min<u64>(v, 1000));
       else fprintf(stderr, "bad option %s\n", a[i]), exit(2);
     }
     // Looking at nothing must not count as finding nothing.
@@ -244,8 +257,10 @@ inline int explore(const Scenario& s, const Options& o) {
   }
   Tally t = search(s, o.first, o.runs, o.threads);
   print_tally(s, t);
+  bool all_done = t.runs == o.runs;  // Or it has to say why not.
   if (!t.failure.empty()) print_failure(s, t.failed_seed, t.failure);
+  else if (!all_done) printf("%s: only %llu of %llu runs were done\n", s.name.c_str(), (unsigned long long)t.runs, (unsigned long long)o.runs);
   fflush(stdout);
-  return !t.failure.empty();
+  return !t.failure.empty() || !all_done;
 }
 }  // namespace flux::sim

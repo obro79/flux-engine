@@ -1,5 +1,7 @@
-// Second attack on the simulator. Every part prints what it saw; the exit code
-// is the number of parts that failed.   build/sim_attack
+// What the second review of the simulator found, kept as a slower and wider check
+// than sim_self. Parts 1, 2, 3 and 5 failed before the repair. Every part prints
+// what it saw, and the exit code is the number of parts that failed.
+//   build/sim_attack
 #include <sys/wait.h>
 
 #include <map>
@@ -79,7 +81,11 @@ Scenario torn_fifth(u32 kinds) {
 // 2. Looking at nothing, or at far less than asked, must not be a pass.
 int explored(std::vector<const char*> args) {
   Scenario s{"broken at every seed from 2", 2, {}, {}, {}};
-  s.body = [](Sim& sim) { sim.check(sim.seed() < 2, "broken"); };
+  s.body = [](Sim& sim) {
+    for (int i = 0; i < 2; i++) sim.add("batch", [] { return std::make_unique<Batch>(); });
+    while (sim.step(kMs)) {}
+    sim.check(sim.seed() < 2, "broken");
+  };
   fflush(stdout);
   pid_t child = fork();
   if (!child) {
@@ -92,7 +98,7 @@ int explored(std::vector<const char*> args) {
   return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-// 3. A check that fails inside a piece of work that was frozen half way.
+// 3. Told in order: a check that fails inside a piece of work that was frozen half way.
 void story_in_order() {
   struct Bad : Node {
     Sim& sim;
@@ -202,7 +208,7 @@ int main() {
   }
   int none = explored({"--runs", "-1"}), one = explored({"--runs", "1e6"}), comma = explored({"--runs", "1,000"}), right = explored({"--runs", "1000"});
   printf("a scenario broken from seed 2 on: --runs 1000 exits %d, --runs -1 exits %d, --runs 1e6 exits %d, --runs 1,000 exits %d\n", right, none, one, comma);
-  verdict(right == 1 && none && one && comma, "looking at nothing, or at one run instead of a million, is not a pass");
+  verdict(right == 1 && none == 2 && one == 2 && comma == 2, "looking at nothing, or at one run instead of a million, is not a pass");
   story_in_order();
   promises();
   drifts();
