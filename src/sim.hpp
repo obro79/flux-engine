@@ -132,6 +132,7 @@ class Sim : World {
     return c;
   }
   u64 most_events = 2'000'000;
+  std::function<void(NodeId)> before_loss;  // A last look at the storage of a machine about to lose some.
   std::function<std::string(std::string_view)> describe;  // Turns a message into words for the trace.
 
  private:
@@ -297,6 +298,7 @@ class Sim : World {
     for (u32 i : m.inbox)
       if (i != kWakeUp) free_.push_back(i);
     m.inbox.clear();
+    if (f.what == Power && before_loss) before_loss(id);
     if (f.what == Power) lose_machine(m, id, f.luck, when);
     note(f.what == Power ? "loses its machine" : "is killed", id);
     m.up_at = f.until;
