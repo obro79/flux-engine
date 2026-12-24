@@ -275,7 +275,7 @@ class Rig:
         out = [
             self.build / ("pair" if i == 2 else "safe"),
             "--id",
-            i if id is None else id,
+            i,
             "--dir",
             dir or self.dir / str(i),
         ]
