@@ -1,77 +1,68 @@
 # How this engine was built
 
-AI agents wrote the code, the tests and the documents here, this page included.
-The commits carry the student's name because the agents worked on the student's laptop. It does not mean that the student wrote them.
+**AI agents wrote nearly all of the code, the tests and the documents here, this page included.**
+The student asked for all the parts to be built and chose the direction. The agents made the designs, wrote the code and reviewed it.
 
-This page does not claim that the student can explain the code.
+Most commits carry the student's name because the agents worked on the student's laptop. That does not mean that the student wrote them.
+Nothing here shows what the student can explain, and this page makes no claim about it.
+What was asked and decided was said in a chat that is not in the repository, so a reader cannot check it.
 
-What the student decided: to rebuild an existing market data project in C++, with speed and recovery as the aim.
-To say yes when the agents proposed the other parts (the exchange, the pair, the simulator and the break-it page). And when to publish and merge.
-The agents made the designs and chose what to test. All this was said in a chat that is not in the repository, so a reader can not check it.
-
-The pace can be checked: 260 commits, 45 of them merges, from 7:56pm PT on December 23 to 1:22pm PT on December 24, 2026. They added about 23,000 lines, 7,100 of them in `src/`.
-Nobody can check that much by reading in that time. So the question is what else was done to find out where it was wrong.
+The pace can be checked: 238 commits, 38 of them merges, from 7:56pm PT on December 23 to 2:56pm PT on December 24, 2026
+(`git rev-list --count 371f7aa`, and the same with `--merges`. `git log` shows the times an hour later, because the laptop was at UTC-7). That commit holds about 25,000 lines, 7,100 of them in `src/`.
+Nobody can check that much by reading it in that time. So the question is what else was done to find out where it was wrong.
 
 ## How the work was organised
 
 ```
- student: the aim
+ student: what to build
     │
     ▼
- one agent writes a part ───► another agent gets the code and the writer's own report
-    ▲                            │ tries to break what the report promises, and leaves tests that fail
-    │                            │ often plants bugs in a copy, to see if the tests notice
-    └────── what it found ◄──────┘
-    │ fixed, or written down as a limit
+ one agent writes a part ───► another agent tries to break what the first one promises.
+    ▲                            It leaves tests that fail, and plants bugs in a copy
+    │                            to see if the tests notice
+    └─── fixed, or written down as a limit ◄───┘
+    │
     ▼
- one branch for all parts ───► tests run again there ───► student: publish, merge
+ all parts together ───► the tests run again
 ```
 
-The reviewers were AI agents too, and so was the one that put the parts together. Nothing in the chat or in the history shows that a person reviewed the code.
+The reviewers were AI agents too, and so was the one that put the parts together. Nothing in the history shows that a person reviewed the code.
 
-Most fixes came with a test, but not all. The quicker sorting of connections in the exchange was only measured.
-And not everything was fixed. For example, a trader's program that hangs before its first login still wins when it wakes up, although another has replaced it (`src/venue.hpp` says so).
+## What the reviewers found
 
-## What the reviews found
+Reviewers committed tests that failed, and the fixes came after. These commits are in this repository. `git show` prints each one
+(`b3f99b4` has no parent here, so it prints the whole folder. Look at its `tests/attack_venue.py`):
 
-| Part | Review reports | Broke a promise | Other real bugs | Smaller things | Bugs planted by reviewers | Not noticed by the tests |
-|---|---|---|---|---|---|---|
-| Market data engine | 9 | 27 | 25 | 35 | 153 | 53 |
-| Exchange | 3 | 7 | 6 | 10 | 54 | 11 |
-| Two copies of one log (the pair) | 3 | 4 | 10 | 14 | 20 | 16 |
-| Failure simulator | 3 | 9 | 6 | 12 | 111 | 67 |
-| Break-it page | 3 | 7 | 14 | 12 | 46 | 29 |
-| Exchange on two machines | 2 | 2 | 2 | 7 | 36 | 15 |
-| **All** | **23** | **56** | **63** | **90** | **420** | **191** |
-
-**How this was counted.** The engine was built inside the [Flux](https://github.com/obro79/Flux) repository, and the commit numbers on this page are from there. Commits: `git rev-list --count 69cadd1..ab22e70`, and the same with `--merges`. Lines: `git diff --shortstat 69cadd1 ab22e70 -- engine`.
-The table was added up from the 23 reports. They are not in this repository, so the table can not be checked from here. Some of their failing tests are in its history, for example in `dbcb17a`, `a2172b9` and `43d6f61`.
-
-- The reviewer chose the column. Every finding in the first two was marked as shown with a run. A promise can be one made by a test or a document.
-- Two reviewers sometimes found the same thing, and then it counts twice.
-- Planted bugs are from the 15 reports that gave both numbers. 17 of the simulator's 111 were planted in the exchange, to see if the simulator finds them.
-- Not every one of the 191 is a hole: some change nothing that matters, and some reviewers ran only the nearest tests.
+| Commit | Part | What the reviewer left |
+|---|---|---|
+| `b3f99b4` | Exchange | Eight tests that failed |
+| `34ed0c9`, `05ea54e` | The log and the engine | Eleven failing tests, and ten more from another reviewer |
+| `e332803` | The log | After an imitated power cut, nothing started again |
+| `6e4bd93` | Failure simulator | Six failing parts, after it had been repaired once |
+| `cdc6fe8` | The log and the engine | A third review: ten tests that failed |
+| `a1eebcd` | Two copies of one log | A returning copy could stop the service, and four planted bugs that no test noticed |
+| `c71315f`, `dad6bdd` | Exchange as two copies | Five failing tests on the real programs, and three planted bugs that the simulator missed |
 
 ## Four bugs worth knowing
 
-**A takeover had to be a new session.** Both machines apply the same orders in the same order, so the design said that a price follower could go on after a takeover as if nothing had happened.
-But the follower judges the age of a price by the sender's clock, and the new machine has a different clock. Old prices could have passed for good ones. Now the new machine starts a new session, and the follower compares clocks again.
+**Old records came back after a power cut.** A new log file could get the disk space of a deleted one, and then showed whole records from the deleted file.
+Their checksums were right, because they had been good records once. Now a file is filled with zeros and saved before it gets its name ([design 2](DESIGN.md#2-a-file-is-whole-and-on-the-disk-before-it-has-a-name)).
 
-**Old records came back after a power cut.** A new log file could get the disk space of a deleted one, and after an imitated power cut it showed whole records from the deleted file.
-Their checksums were right, because they had been good records once. In the reviewer's test, where old files were deleted while everything ran, 8 of 8 copies of the disk failed to start again. Now a file is filled with zeros and saved before it gets its name, so every file is written twice.
+**A program that had been replaced came back.** The rule was that the newest connection may trade (`cfcc123`). So when a hung program woke up and connected again,
+it threw out its own replacement (`d8b61d1`). Now a replaced program stays out for good (`2f8c268`). One that hung before its first login still wins, and `src/venue.hpp` says so.
 
-**A fix made the simulator worse.** After it, one random number chose both the moment when a machine died and what its disk lost, so most combinations never came up.
-One planted bug took 9,376 runs to find (the middle of 9 tries). Before the fix it was 285. With a separate number for each question it was 341.
+**An empty disk vouched for an old leader.** A machine with a new disk had forgotten that it once led. It confirmed the leader it had replaced, whose old prices then passed for good (`0d9bcf7`, fixed in `61e2bbe`).
 
-**A fix that could make a follower deaf.** After a power cut the exchange gave old change numbers to new changes, and followers kept wrong prices. The first fix gave each start its own session name, and a follower remembered old names to ignore.
-A late packet could make it ignore the live session for good. The simulator showed it before that version was committed, so the history does not have it. `DESIGN.md` lists it as tried and rejected.
+**A fix made the simulator worse.** After it, one random number chose both the moment when a machine died and what its disk lost, so most combinations never came up (`b7e232f`).
 
 ## What went wrong with working this way
 
-- **Tests that failed only on a busy machine.** All agents shared one laptop. A flood test failed in 6 of 11 tries, and in 1 of 3 with the older code. On a less busy machine all 10 tries passed, 5 with each. Several tests now wait for an event and not for a fixed time.
-- **Agents broke each other's build.** One moved a field in `shared.hpp` (`2a460d5`) while another wrote a test that used it (`8544437`). After the merge `make check` failed for everyone who started from there, until `0a9b520`.
-- **Numbers that did not repeat.** The exchange was first reported at 2.1 million commands a second. A second measurement gave 1.6 million.
-- **Claims that were false until somebody checked.** One check of the README and the design notes found 16 that were wrong or said too much. A report said that every planted bug was caught. A reviewer then planted 38, and 14 got through.
-- **Checks go stale.** `tests/safe_bugs.py` lists 41 planted bugs. Since the merge `3e906a0` one of them does not compile, so a full run stops there and the 15 after it are not tried.
-  Since `ab22e70` another is no longer noticed in 5,000 runs of each part: the follower that keeps the old machine's clock, which is the first bug above. Before that commit it was found in run 2,726. Both were still so in the afternoon of December 24.
+- **Checks went stale.** `tests/safe_bugs.py` plants 41 bugs. After a merge one of them no longer compiled, and after a later change to the code another was no longer noticed.
+  Commit `edb8753` repaired both: the first builds again, and the second has a scenario aimed at it. On December 24 those two were run alone on Linux, and both were noticed. No full run of the 41 since then is recorded.
+  `tests/pair_bugs.py` still has the first fault: entry 25 of 64 does not compile, so a full run stops there. Its recorded results, all 64 noticed, are from before that.
+- **Tests that failed only on a busy machine.** All agents shared one laptop, and several tests waited for a fixed time. Many commits since then make them wait for an event.
+- **Agents broke each other's work.** One changed the shared memory layout (`f8f1519`) while another wrote a crash test that used it (`f717a1a`). `afff137` made the test build again.
+- **The documents claimed too much.** Agents later checked all three pages against the code, and what nobody could trace was taken out. That includes this page's own table of review counts,
+  which said how many planted bugs the tests had missed at first. The reports behind it are not in this repository.
 - **The last fixes were not reviewed.** What was changed after the last review of each part has been tested, but has had no review of its own.
+- **Not everything was fixed.** The limits are in the [README](README.md#what-it-does-not-do) and under [known weak places](DESIGN.md#known-weak-places).
