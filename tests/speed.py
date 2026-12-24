@@ -82,7 +82,8 @@ def freezes():
 def recorder(count=2_000_000, size=400):
     """The most one recorder can store: feed it as fast as it will take it, with nothing else running."""
     payload = b"x" * size
-    batch = (struct.pack("<IHBBqQII", size, 0, 1, 1, 0, 0, zlib.crc32(payload), 0) + payload) * 1000
+    head = struct.pack("<IHBBqQI", size, 0, 1, 1, 0, 0, zlib.crc32(payload))
+    batch = (head + struct.pack("<I", zlib.crc32(head)) + payload) * 1000
     with tempfile.TemporaryDirectory(prefix="flux-") as home, socket.socket(socket.AF_UNIX) as door:
         door.bind(f"{home}/feed")
         door.listen()
