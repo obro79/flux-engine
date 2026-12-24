@@ -100,6 +100,7 @@ class Town {
   };
 
   Machine m[kNodes];
+  int fuse[kMachines] = {};  // Lose power after this many more steps.
   double lose = 0, repeat = 0;
   i64 slow = kMs;
   std::map<u64, std::pair<u64, u64>> truth;  // number -> what it was the first time anyone released it
@@ -182,6 +183,8 @@ class Town {
   void run(NodeId i, const std::function<void()>& f) {
     f();
     check(i);
+    // The nastiest moments are between two steps, so crash there too.
+    if (i < kMachines && fuse[i] && !--fuse[i] && m[i].node) crash(i, true);
   }
   void carry(NodeId from, NodeId to, std::string text) {
     if (from != to && (m[from].cut[to] || chance() < lose)) return;
@@ -227,6 +230,7 @@ class Town {
 // Heals everything and expects every record to come out exactly once.
 void settle(Town& t) {
   t.lose = t.repeat = 0;
+  for (int& f : t.fuse) f = 0;
   t.slow = kMs;
   for (NodeId i = 0; i < kNodes; i++) {
     for (bool& c : t.m[i].cut) c = false;
@@ -256,7 +260,7 @@ void random_run(u64 seed, Totals& sum) {
   while (faults--) {
     t.go(t.between(0, i64(20 + pace * 1500)) * kMs);
     NodeId a = NodeId(t.rnd() % kMachines), b = (a + 1 + NodeId(t.rnd() % 2)) % kMachines;
-    switch (t.rnd() % 8) {
+    switch (t.rnd() % 10) {
       case 0: t.crash(a, false); break;
       case 1: t.crash(a, true); break;
       case 2: t.m[a].cut[b] = true; break;
@@ -264,6 +268,7 @@ void random_run(u64 seed, Totals& sum) {
       case 4: t.freeze(a); break;
       case 5: t.thaw(a); break;
       case 6: for (auto& x : t.m) for (bool& c : x.cut) c = false; break;
+      case 7: case 8: t.fuse[a] = int(t.between(1, 200)); break;
       default: t.boot(a);
     }
     if (t.rnd() % 3 == 0) t.boot(NodeId(t.rnd() % kMachines));
@@ -391,6 +396,28 @@ void vote_survives() {
     expect(!ask(after, 1), "it forgot its vote");
   }
 }
+// Both copies wrote different records under the same numbers. Only one of them
+// was released, and the other must give way.
+void two_pasts() {
+  Town t(8);
+  NodeId a = wait_leader(t), b = a ^ 1, w = pair::kWitness;
+  t.go(500 * kMs);
+  t.m[a].cut[b] = t.m[b].cut[a] = t.m[a].cut[w] = t.m[w].cut[a] = true;
+  expect((t.go(300 * kMs), wait_leader(t)) == b, "the other copy did not take over");
+  t.go(50 * kMs);
+  t.crash(b, false);
+  t.go(300 * kMs);
+  t.boot(b);
+  while (t.leader.size() < 3) t.go(kMs);
+  u64 at = t.copy(b)->last();
+  expect(t.copy(a)->last() > at && t.copy(a)->entry(at).term != t.copy(b)->entry(at).term, "the story needs two different pasts");
+  t.m[a].cut[b] = t.m[b].cut[a] = t.m[a].cut[w] = t.m[w].cut[a] = false;
+  t.go(1000 * kMs);
+  expect(!t.copy(b)->alone(), "the pair did not form again");
+  t.crash(b, true);
+  expect(wait_leader(t) == a, "the mended copy could not take over");
+  settle(t);
+}
 void torn_end() {
   Town t(5);
   t.go(1000 * kMs);
@@ -437,6 +464,7 @@ int main(int argc, char** argv) {
            {"blank disk waits", blank_disk_waits},
            {"lying disk is refilled", lying_disk_is_refilled},
            {"vote survives", vote_survives},
+           {"two pasts", two_pasts},
            {"torn end", torn_end},
            {"frozen leader gives way", frozen_leader_gives_way}}) try {
       story();
