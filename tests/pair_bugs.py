@@ -3,12 +3,14 @@
     python3 tests/pair_bugs.py             every bug, and writes tests/pair_bugs.txt
     python3 tests/pair_bugs.py vote note   only bugs whose name has one of these words
 
-Each bug replaces one piece of text in a copy of src/. sim_pair must fail within
-its own default number of runs. It is tried from three far apart first seeds,
-because one lucky seed proves little. pair_node, the second simulation with its
-fixed stories, is run once as well.
+Each bug replaces one piece of text in a copy of src/. For the rules, sim_pair must
+fail within its own default number of runs. It is tried from three far apart first
+seeds, because one lucky seed proves little. pair_node, the second simulation with
+its fixed stories, is run once as well. For the program around the rules, one test
+of pair.py must fail. That one works on real processes, sockets and files.
 """
 
+import json
 import re
 import shutil
 import subprocess
@@ -18,7 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 FIRST = (1, 1_000_001, 2_000_001)
-RULES, LOG, FORMAT = "pair.hpp", "pair_log.hpp", "pair_msg.hpp"
+RULES, LOG, FORMAT, PROGRAM = "pair.hpp", "pair_log.hpp", "pair_msg.hpp", "pair.cpp"
 # Four more were tried and are not here, because they turned out to be harmless.
 #   A voter answers a request for an old term: its answer carries the newer term,
 #   and the asker gives up when it sees that.
@@ -66,22 +68,40 @@ BUGS = [
 ]  # fmt: skip
 
 
-def build(bug):
-    name, file, right, wrong = bug
+# The same, and the test of pair.py that must fail.
+REAL = [
+    ("starts on a journal with damaged synced bytes", PROGRAM, "if (pair::damaged(stored)) fail", "if (false) fail", "torn"),
+    ("calls every bad place in the journal damage", FORMAT, "return stored.find(stored_form(kSynced, {}), whole(stored)) != std::string_view::npos;", "return whole(stored) < stored.size();", "torn"),
+    ("does not sync at restart", RULES, "flush(w);  // Rule 1.", "must_store_ = false, durable_ = last();  // Rule 1.", "unsynced"),
+    ("does not look at a newer note that is shown", RULES, " || (shown.newer_than(state_.note) && shown.allows(who))", "", "witness"),
+    ("does not say that the witness is gone", PROGRAM, "now - node.heard_witness() < 2 * config.quiet", "true", "witness"),
+    ("forgets that the disk is blank", PROGRAM, "while (rejoin && !config.blank)", "while (false)", "blank"),
+    ("looks only at the newest file of R", PROGRAM, "mend_released_log(args.str(\"dir\")), ", "", "holes"),
+    ("refuses without a word", PROGRAM, "    complaint_ = what, complained_ = now();\n    fprintf", "    complaint_ = what, complained_ = now();\n    if (false) fprintf", "big"),
+    ("no message over 4 MB", FORMAT, "kMaxMessage = kBatch + kMaxRecord + 1024", "kMaxMessage = 4 << 20", "big"),
+]  # fmt: skip
+
+
+def plant(name, file, right, wrong):
+    """A copy of the engine with one bug in it."""
     box = Path(tempfile.mkdtemp(prefix="flux-bug-"))
-    shutil.copytree(HERE.parent / "src", box / "src")
+    for part in ("src", "tests"):
+        shutil.copytree(HERE.parent / part, box / part)
+    shutil.copy(HERE.parent / "Makefile", box)
     text = (box / "src" / file).read_text()
     assert text.count(right) == 1, f"{name}: the text to replace is there {text.count(right)} times"
     (box / "src" / file).write_text(text.replace(right, wrong))
-    for test in ("sim_pair", "pair_node"):
-        command = ["c++", "-std=c++20", "-O2", "-pthread", "-march=native", "-I", box / "src", HERE / f"{test}.cpp", "-o", box / test]
-        subprocess.run(command, check=True, stderr=subprocess.DEVNULL)
-    return name, box
+    return box
+
+
+def make(box, *programs):
+    # Without -Werror: a planted bug often leaves something unused.
+    subprocess.run(["make", "-s", "-j4", "FLAGS=-std=c++20 -O2 -pthread -march=native", *(f"build/{p}" for p in programs)], cwd=box, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def runs_until_found(box, first):
     """How many runs were needed by the first part of sim_pair that found it, and what it said."""
-    with subprocess.Popen([box / "sim_pair", "--first", str(first)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as p:
+    with subprocess.Popen([box / "build/sim_pair", "--first", str(first)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as p:
         for line in p.stdout:
             if found := re.search(r"^(.*): seed (\d+) FAILS: (.*)", line):
                 p.kill()  # It would go on to cut the failure down.
@@ -91,24 +111,41 @@ def runs_until_found(box, first):
     return None, "NOT FOUND"
 
 
+def simulated(box):
+    make(box, "sim_pair", "pair_node")
+    tries = []
+    while len(tries) < len(FIRST) and (not tries or tries[-1][0]):  # No need to miss it three times.
+        tries.append(runs_until_found(box, FIRST[len(tries)]))
+    node = subprocess.run([box / "build/pair_node"], capture_output=True, text=True, timeout=600)
+    said = re.search(r"^FAIL (.*)", node.stdout, re.M)
+    counts = " / ".join("never" if runs is None else f"{runs:,}" for runs, _ in tries)
+    return tries[-1][0], f"sim_pair, runs: {counts}. {tries[0][1]}\n    pair_node: {said[1] if said else 'not found'}"
+
+
+def for_real(box, test):
+    make(box, "pair", "pair_load")
+    ran = subprocess.run([sys.executable, "-B", box / "tests/pair.py", test], capture_output=True, text=True)
+    why = json.loads(ran.stdout.splitlines()[0]).get("why", "NOT FOUND")
+    for kept in re.findall(r"kept (.*)", ran.stdout):
+        shutil.rmtree(kept)
+    return ran.returncode, f"pair.py {test}: {why[:110]}"
+
+
 def main():
-    bugs = [b for b in BUGS if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
+    bugs = [b for b in BUGS + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
     lines, missed = [], 0
-    for name, box in map(build, bugs):
-        tries = []
-        while len(tries) < len(FIRST) and (not tries or tries[-1][0]):  # No need to miss it three times.
-            tries.append(runs_until_found(box, FIRST[len(tries)]))
-        node = subprocess.run([box / "pair_node", "1", "300"], capture_output=True, text=True, timeout=600)
-        said = re.search(r"^FAIL (.*)", node.stdout, re.M)
+    for name, file, right, wrong, *test in bugs:
+        box = plant(name, file, right, wrong)
+        found, said = for_real(box, *test) if test else simulated(box)
         shutil.rmtree(box)
-        missed += any(runs is None for runs, _ in tries)
-        counts = " / ".join("never" if runs is None else f"{runs:,}" for runs, _ in tries)
-        lines.append(f"{name}\n    sim_pair, runs: {counts}. {tries[0][1]}\n    pair_node: {said[1] if said else 'not found'}")
+        missed += not found
+        lines.append(f"{name}\n    {said}")
         print(lines[-1], flush=True)
-    if len(bugs) == len(BUGS):
-        head = f"Written by tests/pair_bugs.py. {len(bugs)} bugs, one line each. Runs sim_pair needed to find it,\nstarting at seeds {', '.join(f'{f:,}' for f in FIRST)}, and what it said the first time.\n\n"
+    if len(bugs) == len(BUGS + REAL):
+        seeds = ", ".join(f"{f:,}" for f in FIRST)
+        head = f"Written by tests/pair_bugs.py: {len(bugs)} bugs, and what found each.\nRuns needed by sim_pair are given for first seeds {seeds}, with what it said the first time.\n\n"
         (HERE / "pair_bugs.txt").write_text(head + "\n".join(lines) + "\n")
-    print(f"{len(bugs) - missed} of {len(bugs)} found from every first seed")
+    print(f"{len(bugs) - missed} of {len(bugs)} found")
     return missed
 
 

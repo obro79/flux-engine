@@ -113,6 +113,7 @@ size_t each_stored(std::string_view stored, F&& f) {
 // even keep the bytes behind it. Nothing there was ever promised, so whoever
 // owns the file cuts it at whole(). But if a synced mark comes after the bad
 // place, bytes the disk had confirmed have changed. That is damage, and needs a person.
+// (A client could send a record with a mark inside it. At worst that is a false alarm.)
 inline size_t whole(std::string_view stored) {
   return each_stored(stored, [](u64, std::string_view) {});
 }

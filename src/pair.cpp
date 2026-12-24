@@ -8,8 +8,6 @@
 // read a recorder's log can follow the pair on either machine.
 #include "pair.hpp"
 
-#include <sys/uio.h>
-
 #include <fstream>
 #include <memory>
 #include <random>

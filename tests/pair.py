@@ -73,6 +73,10 @@ class Proxy(threading.Thread):
                 if self.mode == "close":
                     for a in list(links):
                         drop(a)
+                    try:  # The system may have taken a connection for us, with bytes in it.
+                        self.server.accept()[0].close()
+                    except OSError:
+                        pass
                 time.sleep(0.002)
                 continue
             for key, _ in select.select(0.01):
@@ -461,7 +465,8 @@ def torn(rig, rnd):
     data[len(data) // 2] ^= 1
     journal.write_bytes(data)
     rig.start(0)
-    assert rig.up[0].wait(10) == 1 and "is damaged at byte" in rig.log(), "damage to synced bytes was accepted"
+    rig.wait("the copy with damage to synced bytes to refuse", lambda: rig.up[0].poll() == 1, 5)
+    assert "is damaged at byte" in rig.log()
     return result
 
 
