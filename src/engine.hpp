@@ -36,8 +36,8 @@ inline constexpr std::array<size_t, kVenues> kProven{25, 10, 25, 25};
 inline constexpr i64 kStale = 1'000'000'000;
 
 // Work is shared out by whole assets, because one answer needs all four of an
-// asset's venues. These are percentages of the engine's time, measured on an
-// hour of real messages. BTC alone is 22, so no split can beat 100 / 22 = 4.5x.
+// asset's venues. These are percentages of the engine's time, measured on 14
+// minutes of real messages. BTC alone is 22, so no split can beat 100 / 22 = 4.5x.
 inline constexpr std::array<int, kAssets> kLoad{22, 14, 9, 10, 8, 6, 8, 3, 6, 5, 7, 3};
 inline constexpr u32 kEveryAsset = (1u << kAssets) - 1;
 
