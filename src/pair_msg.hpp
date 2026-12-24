@@ -44,8 +44,9 @@ struct Msg {
                  // Follow: the last record it has. Release: the first record here.
   u64 seq_term;  // Append, Confirm: the term of record `seq`.
   u64 released;  // Append, Release: everything up to here is final.
+  u64 asked;     // Append: counts up. Confirm: the number of the one it answers.
 };
-static_assert(sizeof(Msg) == 72);
+static_assert(sizeof(Msg) == 80);
 
 // Append, Submit and Release end with records: a head and its bytes, repeated.
 struct EntryHead {

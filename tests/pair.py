@@ -707,7 +707,7 @@ def slow_line(rig, rnd, rate=12_500_000, size=30_000_000):
         "megabytes_sent": round(sum(line.carried for line in lines) / 1e6, 1),
         "connections": sum(line.connections for line in lines),
     }
-    assert 0.9 < facts["megabytes_sent"] / (size / 1e6) < 1.5, f"it was not sent once: {facts}"
+    assert 0.9 < facts["megabytes_sent"] / (size / 1e6) < 1.5, f"it was not sent exactly once: {facts}"
     return {**facts, **rig.finish()}
 
 

@@ -147,7 +147,7 @@ class Pair : public Node {
 
   void wake(World& w) override {
     if (role_ == Leader) {
-      bool beat = w.now() >= next_beat_, waiting = in_flight(w);
+      bool beat = w.now() >= next_beat_, waiting = in_flight();
       if (beat) next_beat_ = w.now() + config_.beat, append_to(w, kWitness, false);
       // Send first, then store, so both disks work at the same time. Everything
       // that arrived since the last round goes in one message and one store.
@@ -204,7 +204,7 @@ class Pair : public Node {
     for (auto& h : heard_) h = w.now() - config_.quiet;
     heard_[from] = w.now();
     floor_ = last();
-    blank_ = 0;
+    blank_ = sent_ = 0;
     for (auto& [id, r] : readers_) r = {r.have, r.have, false};
     lose_place();
     write_note(w, me_);
@@ -279,14 +279,13 @@ class Pair : public Node {
     agreed_ = false;
     next_beat_ = w.now();  // Tell both at once.
   }
-  void lose_place() { match_ = 0, probe_ = last(), sent_ = 0; }
+  void lose_place() { match_ = 0, probe_ = last(); }
   bool here(World& w) const { return w.now() - heard_[other_] < config_.quiet; }
-  // One batch at a time. What arrives meanwhile makes the next batch bigger. If the
-  // partner still speaks but never answers this one, it was lost, and is sent again.
-  // If it is only slow, the partner falls silent first. So wait longer than that, or
-  // a slow line would carry the same batch again and again.
-  bool in_flight(World& w) const { return here(w) && sent_ > probe_ && w.now() - sent_at_ < 2 * config_.quiet; }
-  bool can_stream(World& w) const { return here(w) && match_ == probe_ && probe_ < last() && !in_flight(w); }
+  // One batch at a time. What arrives meanwhile makes the next batch bigger. A batch
+  // was lost if the partner answers something that was asked after it. However long
+  // that takes: with a timer, a slow line would carry the same batch again and again.
+  bool in_flight() const { return sent_ > probe_ && answered_ < batch_; }
+  bool can_stream(World& w) const { return here(w) && match_ == probe_ && probe_ < last() && !in_flight(); }
   void append_to(World& w, NodeId to, bool records) {
     Msg m{};
     m.kind = Say::Append;
@@ -296,7 +295,8 @@ class Pair : public Node {
     m.seq = probe_;
     m.seq_term = log_.term_at(probe_);
     std::string body;
-    if (records) sent_ = probe_, body = log_.batch(sent_, last()), sent_at_ = w.now();
+    m.asked = ++asked_;
+    if (records) batch_ = asked_, sent_ = probe_, body = log_.batch(sent_, last());
     say(w, to, m, body);
   }
   void confirmed(World& w, NodeId from, const Msg& m) {
@@ -311,13 +311,13 @@ class Pair : public Node {
       blank_ = m.blank;
       if (blank_) lose_place(), write_note(w, me_);
     }
+    answered_ = std::max(answered_, m.asked);
     if (m.yes) {
       heard_[from] = w.now();
       match_ = probe_ = std::max(match_, m.seq);
     } else if (u64 seq = log_.last_at_most(m.seq, m.seq_term); seq >= match_) {
       // The logs differ here. Step back to where they could agree.
       probe_ = seq;
-      sent_ = 0;
       append_to(w, other_, false);
     }
     // Otherwise this is an old message, or a disk that lost what it confirmed.
@@ -328,6 +328,7 @@ class Pair : public Node {
   void told(World& w, NodeId from, const Msg& m, std::string_view body) {
     Msg reply{};
     reply.kind = Say::Confirm;
+    reply.asked = m.asked;
     if (m.term < state_.term) return say(w, from, reply);  // A stale leader learns the new term from this.
     if (role_ == Leader) return;                           // Cannot happen: one leader per term.
     role_ = Follower;
@@ -392,7 +393,7 @@ class Pair : public Node {
   void be_patient(World& w) { patience_ = w.now() + config_.quiet + (me_ ? config_.quiet / 4 : 0); }
   void schedule(World& w) {
     if (role_ == Leader) {
-      bool work = !in_flight(w) && (durable_ < last() || can_stream(w));
+      bool work = !in_flight() && (durable_ < last() || can_stream(w));
       w.wake_at(work ? w.now() : next_beat_);
     } else if (me_ != kWitness) {
       w.wake_at(patience_);
@@ -420,11 +421,14 @@ class Pair : public Node {
   // Only while leading:
   u64 match_ = 0;    // The other copy has stored everything up to here.
   u64 probe_ = 0;    // Where it is asked to compare its log with ours. Equal to match_ once they agree.
-  u64 sent_ = 0;     // The last record on its way to it.
+  u64 sent_ = 0;     // The last record on its way to it, in the batch below.
+  u64 asked_ = 0;    // Counts the messages that need an answer.
+  u64 batch_ = 0;    // Which of them carried the last batch.
+  u64 answered_ = 0;  // The newest one that the other copy has answered.
   u64 floor_ = 0;    // The end of our log when we won. Any of it may have been released.
   u64 blank_ = 0;    // The other copy's blank disk, if it has one.
   bool agreed_ = false;  // The witness has stored the current note.
-  i64 sent_at_ = 0, next_beat_ = 0;
+  i64 next_beat_ = 0;
   i64 heard_[3] = {};
 };
 }  // namespace flux::pair

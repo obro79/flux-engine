@@ -108,6 +108,8 @@ class Town {
   int fuse[kMachines] = {};  // Lose power after this many more steps.
   double lose = 0, repeat = 0;
   i64 slow = kMs;
+  i64 per_byte = 0;  // Not 0: every line is 30 ms long and needs this many ns for each byte.
+  u64 carried = 0;   // Bytes, between the two copies.
   std::map<u64, std::pair<u64, u64>> truth;  // number -> what it was the first time anyone released it
   std::map<u64, NodeId> leader;              // term -> who led it
   u64 stale_leads = 0, alone = 0, takeovers = 0, blank_disks = 0;
@@ -214,6 +216,11 @@ class Town {
     if (from != to && (m[from].cut[to] || chance() < lose)) return;
     for (int n = chance() < repeat ? 2 : 1; n; n--) {
       i64 delay = chance() < 0.01 ? between(0, slow * 100) : between(10'000, slow);
+      if (i64& free = line_free_[from][to]; per_byte) {
+        free = std::max(free, now_) + i64(text.size()) * per_byte;
+        delay = free - now_ + 30 * kMs;
+        if (from < 2 && to < 2) carried += text.size();
+      }
       at(now_ + delay, to, [this, from, to, text, l = m[to].life] {
         if (m[to].node && l == m[to].life) m[to].node->receive(m[to], from, text);
       });
@@ -249,6 +256,7 @@ class Town {
   u64 count_ = 0;
   std::priority_queue<Event> queue_;
   u64 checked_[2] = {}, last_life_[2] = {};
+  i64 line_free_[kNodes][kNodes] = {};  // When each has carried everything it was given.
 };
 
 // Heals everything and expects every record to come out exactly once. Or, if a
@@ -510,6 +518,47 @@ void catches_up_under_load() {
   t.go(5000 * kMs);
   expect(!t.copy(a)->alone(), "under steady load the leader stayed alone");
 }
+// A big record needs a second on the line. Answers to older questions still arrive
+// meanwhile, then nothing does. The leader must not send it a second time.
+void slow_line_carries_a_record_once() {
+  Town t(5);
+  NodeId a = wait_leader(t), b = a ^ 1;
+  t.go(500 * kMs);
+  t.crash(3, false);
+  t.per_byte = 100;
+  t.go(500 * kMs);
+  t.carried = 0;
+  expect(!t.copy(a)->alone() && t.copy(a)->put_forward(t.m[a], 77, 1, std::string(10'000'000, 'x')), "the story needs a healthy pair");
+  t.go(500 * kMs);
+  expect(t.copy(a)->alone(), "the story needs a partner that is silent for longer than the quiet time");
+  t.go(3000 * kMs);
+  expect(t.copy(b)->last() == t.copy(a)->last() && !t.copy(a)->alone(), "the record never reached the other copy");
+  expect(t.carried < 11'000'000, "the line carried it more than once");
+}
+// A copy leads, sends a long batch that is lost, and loses the lead and those records.
+// When it leads again it must not go on waiting for the answer to that batch.
+void leads_again_afresh() {
+  Town t(4);
+  NodeId a = wait_leader(t), b = a ^ 1;
+  t.go(500 * kMs);
+  t.crash(3, false);
+  t.go(200 * kMs);  // Nothing else is on its way now.
+  for (NodeId x : {b, pair::kWitness}) t.m[a].cut[x] = t.m[x].cut[a] = true;
+  for (u64 n = 1; n <= 5000; n++) t.copy(a)->put_forward(t.m[a], 77, n, "lost");
+  const u64 longest = t.copy(a)->last();
+  t.go(500 * kMs);
+  t.boot(3);
+  for (NodeId x : {b, pair::kWitness}) t.m[a].cut[x] = t.m[x].cut[a] = false;
+  t.go(1000 * kMs);
+  expect(t.copy(b)->role() == Pair::Leader && t.copy(a)->last() < longest, "the story needs a copy that lost its records");
+  t.crash(b, false);
+  t.go(1000 * kMs);
+  expect(t.copy(a)->role() == Pair::Leader && t.copy(a)->last() < longest, "the story needs a copy that leads again");
+  const u64 done = t.copy(a)->released();
+  t.go(500 * kMs);
+  expect(t.copy(a)->released() > done + 300, "a copy that leads again releases nothing");
+  settle(t);
+}
 // What a program that shares a Node with the pair relies on, such as an exchange: it
 // puts a command forward, learns when it is final, and learns that the lead was lost.
 void shares_a_node() {
@@ -719,6 +768,8 @@ int main(int argc, char** argv) {
            {"refilled copy remembers", refilled_copy_remembers},
            {"deaf copy does no harm", deaf_copy_does_no_harm},
            {"catches up under load", catches_up_under_load},
+           {"slow line carries a record once", slow_line_carries_a_record_once},
+           {"leads again afresh", leads_again_afresh},
            {"shares a node", shares_a_node},
            {"restart syncs first", restart_syncs_first},
            {"refusals are reported", refusals_are_reported},

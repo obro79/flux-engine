@@ -72,6 +72,9 @@ BUGS = [
     ("does not store that the disk was refilled", RULES, "state_.blank = 0, save(w);", "state_.blank = 0;"),
     ("helps to replace a leader it can hear", RULES, "idle && may_lead(from, m.note)", "may_lead(from, m.note)"),
     ("what a silent copy confirmed before still counts", RULES, "lose_place();\n      if (either) write_note(w, me_);", "if (either) lose_place(), write_note(w, me_);"),
+    ("takes any answer for a sign that a batch was lost", RULES, "answered_ = std::max(answered_, m.asked)", "answered_ = asked_"),
+    ("never notices that a batch was lost", RULES, "sent_ > probe_ && answered_ < batch_", "sent_ > probe_"),
+    ("waits for a batch from an earlier lead", RULES, "blank_ = sent_ = 0;", "blank_ = 0;"),
     ("a follower takes records too", RULES, "role_ != Leader || n != newest_from", "n != newest_from"),
 ]  # fmt: skip
 
@@ -89,7 +92,6 @@ REAL = [
     ("keeps nothing of an old R", FILES, "std::filesystem::create_hard_link(", "if (false) std::filesystem::create_hard_link(", "old_files"),
     ("throws a damaged R away instead of writing it again", FILES, "log.seq() < end;", "end = 0, false;", "readers"),
     ("only whole messages are a sign of life", PROGRAM, "if (peer && !l.in.empty()) send(l.id, {});", "", "slow_line"),
-    ("does not wait for a slow line", RULES, "sent_at_ < 2 * config_.quiet", "sent_at_ < config_.quiet / 2", "slow_line"),
     ("uses a message with a wrong checksum", PROGRAM, "if (crc32(m.data(), m.size()) != f.crc) return", "if (false) return", "refusals"),
     ("two programs may own one journal", FILES, "fd_ < 0 || flock(fd_, LOCK_EX | LOCK_NB)", "fd_ < 0", "refusals"),
     ("a witness that lost its votes may vote again", PROGRAM, "if (rejoin && me == pair::kWitness)", "if (false)", "refusals"),
