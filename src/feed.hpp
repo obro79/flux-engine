@@ -16,16 +16,20 @@ namespace flux {
 class FeedNode : public Node {
  public:
   struct Counts {
-    u64 used, repeated, damaged, asked, jumps;  // A jump: too far behind, so a snapshot replaced some changes.
-    u64 won[2];                                 // Which line brought each change first.
+    u64 used, repeated, damaged, asked, jumps, sessions;  // A jump: a snapshot after the first one.
+    u64 won[2];                                           // Which line brought each change first.
   } counts{};
 
-  // True when the book holds every change known to exist and the exchange has
-  // been heard from lately. Otherwise the prices must not be used.
-  bool good() const { return joined_ && newest_ < next_ && !silent_; }
+  // True when the book holds every change known to exist, and the exchange said
+  // something less than 100 ms ago. "Ago" is by when it was SENT, so neither
+  // silence nor a slow receiver working through old packets passes for fresh.
+  // Otherwise the prices must not be used. As of the last time this Node was told
+  // anything, so a program that was frozen must let it catch up first.
+  bool good() const { return joined_ && newest_ < next_ && !stale_; }
   u32 best(u8 side) const { return side ? prices_[1].lowest() : prices_[0].highest(); }
   u64 qty(u8 side, u32 price) const { return qty_[side][price]; }
   u64 next() const { return next_; }
+  i64 session() const { return session_.name; }
 
   void start(World& w, std::string_view) override { check(w); }
   void wake(World& w) override { check(w); }
@@ -33,11 +37,16 @@ class FeedNode : public Node {
     Packet h;
     std::string_view body;
     if (!read_packet(message, h, body)) return void(counts.damaged++);
-    if (h.session < session_) return;
-    if (h.session > session_) forget(h.session);  // The exchange began a new log. Every number starts again.
-    heard_ = w.now();
-    silent_ = false;
-    u64 before = next_;
+    if (h.session == session_.previous && h.session) return;  // A straggler. Ours is known to have replaced it.
+    // One from longer ago takes us back for a moment, and the next live packet
+    // mends that. Guessing which of two sessions is older could leave us deaf.
+    if (h.session != session_.name) change_session(h, w.now());
+    if (from == kLineA || from == kLineB) fresh_ = std::max(fresh_, h.sent);
+    // This answer was sent after we asked. So its clock said `sent` at a moment
+    // when ours said `asked` or later, whatever either clock is set to. Only a
+    // question asked since we moved to this session counts: a session that is
+    // over can not answer one, so it can never pass for good.
+    if (h.asked && h.asked >= moved_at_) offset_ = h.asked - h.sent, timed_ = true, time_again_ = w.now() + kTiming;
     if (h.kind == Pack::Data) {
       for (u32 i = 0; i < h.count; i++) hold(h.first + i, md_at(body, i), from);
       if (h.count) newest_ = std::max(newest_, h.first + h.count - 1);
@@ -48,7 +57,8 @@ class FeedNode : public Node {
     }
     if (joined_)
       for (; number_[next_ % kWindow] == next_; next_++) use(w, held_[next_ % kWindow]);
-    if (next_ != before && good()) on_book(w);
+    see_age(w.now());
+    if (good() && std::exchange(told_, next_) != next_) on_book(w);  // Also when it only now became good.
     check(w);
   }
 
@@ -61,13 +71,32 @@ class FeedNode : public Node {
   static constexpr u64 kWindow = 1 << 16;          // Changes held while waiting for an earlier one.
   static constexpr i64 kPatience = 200'000;        // The other line gets this long before we ask.
   static constexpr i64 kAgain = 5'000'000;         // Then we ask again.
-  static constexpr i64 kSilence = 100'000'000;     // Ten missed heartbeats.
+  static constexpr i64 kStale = 100'000'000;       // Ten missed heartbeats.
+  static constexpr i64 kTiming = 1'000'000'000;    // Clocks drift, so compare them again this often.
+  static constexpr i64 kNever = -(i64(1) << 62);   // Not 0: a machine that just started has a clock near 0.
 
-  void forget(i64 session) {
-    session_ = session;
-    joined_ = false;
-    next_ = newest_ = asked_at_ = 0;
+  void see_age(i64 now) { stale_ = !timed_ || now - offset_ - fresh_ >= kStale; }
+  void ask(World& w, Pack kind, u32 count) {
+    write_packet(ask_, kind, session_, w.now(), next_, nullptr, count);
+    w.send(kRepair, ask_);
+    counts.asked++;
+  }
+
+  // The exchange restarted. If its log kept everything we used, we carry on. If
+  // we are past the point where the new session began, our last changes no longer
+  // exist, and if we missed a whole session we can not tell. Then start afresh.
+  // Changes held for later may be from the lost part, so those always go.
+  void change_session(const Packet& h, i64 now) {
+    bool kept = joined_ && h.previous == session_.name && next_ <= h.since;
+    counts.sessions++;
+    session_ = {h.session, h.previous, h.since};
     std::fill(number_.begin(), number_.end(), 0);
+    if (!kept) joined_ = false, next_ = told_ = 0;
+    newest_ = h.since - 1;
+    asked_at_ = time_again_ = 0;
+    fresh_ = kNever;
+    timed_ = false;  // Its machine's clock may have started again.
+    moved_at_ = now;
   }
   void hold(u64 n, const Md& m, NodeId from) {
     u64& there = number_[n % kWindow];
@@ -88,7 +117,8 @@ class FeedNode : public Node {
     on_change(w, next_, m);
   }
   void load(World& w, const Packet& h, std::string_view body) {
-    if (joined_) counts.jumps++;
+    if (loaded_) counts.jumps++;
+    loaded_ = true;
     joined_ = true;
     for (u8 s = 0; s < 2; s++)
       while (u32 p = best(s)) qty_[s][p] = 0, prices_[s].erase(p);
@@ -100,19 +130,18 @@ class FeedNode : public Node {
   // Decides whether to ask for something, and when to look again.
   void check(World& w) {
     i64 now = w.now();
+    see_age(now);
+    if (joined_ && now >= time_again_) ask(w, Pack::AskRange, 0), time_again_ = now + (timed_ ? kTiming : kAgain);
     if (joined_ && newest_ < next_) {
       asked_at_ = 0;
-      silent_ = now - heard_ >= kSilence;
-      return w.wake_at(silent_ ? now + kSilence : heard_ + kSilence);
+      return w.wake_at(std::min(time_again_, stale_ ? now + kStale : fresh_ + offset_ + kStale));
     }
     if (!asked_at_ || missing_ != next_) missing_ = next_, asked_at_ = joined_ ? now + kPatience : now;
     if (now >= asked_at_) {
       u64 n = next_;
       while (n <= newest_ && n < next_ + kMaxAsk && number_[n % kWindow] != n) n++;
       bool far = !joined_ || newest_ - next_ >= kWindow;
-      write_packet(ask_, far ? Pack::AskSnapshot : Pack::AskRange, session_, next_, nullptr, u32(n - next_));
-      w.send(kRepair, ask_);
-      counts.asked++;
+      ask(w, far ? Pack::AskSnapshot : Pack::AskRange, u32(n - next_));
       asked_at_ = now + (far ? 10 * kAgain : kAgain);  // A snapshot is large. Asking twice gets two.
     }
     w.wake_at(asked_at_);
@@ -122,9 +151,12 @@ class FeedNode : public Node {
   std::array<std::vector<u64>, 2> qty_{std::vector<u64>(kPrices), std::vector<u64>(kPrices)};
   std::vector<Md> held_ = std::vector<Md>(kWindow);
   std::vector<u64> number_ = std::vector<u64>(kWindow);
-  bool joined_ = false, silent_ = true;
-  i64 session_ = 0, heard_ = 0, asked_at_ = 0;
-  u64 next_ = 0, newest_ = 0, missing_ = 0;
+  bool joined_ = false, loaded_ = false, timed_ = false, stale_ = true;
+  Session session_;
+  i64 asked_at_ = 0, moved_at_ = 0;
+  i64 fresh_ = kNever;               // When the newest packet was sent, by the exchange's clock.
+  i64 offset_ = 0, time_again_ = 0;  // Our clock less the exchange's, at the least.
+  u64 next_ = 0, newest_ = 0, missing_ = 0, told_ = 0;
   std::string ask_;
 };
 
@@ -164,22 +196,27 @@ class TraderNode : public Node {
     memcpy(&r, message.data(), sizeof r);
     if (r.magic != kReportMagic || r.trader != who_) return;
     if (r.what == What::Welcome) {
-      session_ = r.t;
       welcome_ = true, lost_ = false;
       last_ = std::max(last_, r.order);
       resent_ = r.order;
       return resend(w, r.order);
     }
     if (r.what == What::Refused) {
-      if (r.why == Why::WrongSession) throw std::runtime_error("the exchange has a different log from the one this trader knows");
+      if (r.why == Why::UnknownReport) throw std::runtime_error("this trader was told things that the exchange's log no longer has");
       if (r.why == Why::NotLoggedIn && !lost_) login(w);
       // One lost command makes every later one refused. Answer only the first.
       if (r.why == Why::NumberGap && std::exchange(resent_, r.order) != r.order) resend(w, r.order);
       return;  // AlreadyDone: its report is on the way or already here.
     }
-    if (r.number > seen_ + 1 && !lost_) return login(w);  // One went missing. Have them all sent again from there.
-    if (r.number != seen_ + 1) return;                    // Seen before.
+    if (r.number <= seen_) return;  // Seen before.
+    if (r.number > seen_ + 1 || r.previous != session_) {
+      // One went missing, or ours is from a part of the log that is gone. Either
+      // way the exchange can tell: name our last report and see if it agrees.
+      if (!lost_) login(w);
+      return;
+    }
     seen_++;
+    session_ = r.session;
     while (r.request && !pending_.empty() && pending_.front().id <= r.request) pending_.pop_front();
     quiet_until(w);
     on_report(w, r);
@@ -198,7 +235,7 @@ class TraderNode : public Node {
   u16 who_;
   std::deque<Command> pending_;
   u64 last_ = 0, seen_ = 0, resent_ = 0;
-  i64 session_ = 0;
+  i64 session_ = 0;  // Of the last report seen.
   bool welcome_ = false, lost_ = true;
 };
 }  // namespace flux

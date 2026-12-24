@@ -27,21 +27,24 @@ struct Random {
 };
 struct Crash {};
 constexpr u32 kRoom = 8192;
-u64 all_kills = 0, all_jumps = 0;
+u64 all_kills = 0, all_jumps = 0, all_lost = 0, all_refused = 0;
 
 struct Watcher : FeedNode {
   std::vector<std::pair<u64, Md>> got;
   u64 expect = 0;  // 0 until the first snapshot.
+  u64 last = 0;
   int books = 0;
-  u64 known = 0;  // The newest change any message has told us of, worked out by the test.
-  i64 heard = 0;
+  std::map<i64, u64> known;  // For each session, the newest change any message has told us of.
+  i64 heard = 0, sent = 0;
   void on_change(World&, u64 n, const Md& m) override {
     CHECK(expect && n == expect);  // No gap and no repeat.
     expect++;
     got.emplace_back(n, m);
   }
   void on_snapshot(World&, u64 n) override {
-    CHECK(!expect || n >= expect);
+    bool moved = std::exchange(last, counts.sessions) != counts.sessions;
+    CHECK(!expect || n >= expect || moved);  // Only another session may take us back.
+    if (moved) got.clear();                  // What came before may be gone from the log.
     expect = n + 1;
   }
   void on_book(World&) override {
@@ -53,6 +56,7 @@ struct Watcher : FeedNode {
 struct Clicker : TraderNode {
   Random rnd;
   u32 left;
+  bool refused = false;
   std::vector<Command> asked;
   std::vector<Report> told;
   Clicker(u16 who, u64 s, u32 n) : TraderNode(who), rnd{s}, left(n) {}
@@ -61,7 +65,7 @@ struct Clicker : TraderNode {
     told.push_back(r);
   }
   void act(World& w) {
-    if (!ready() || !left || waiting() > 20) return;
+    if (!ready() || !left || refused || waiting() > 20) return;
     left--;
     Command c{};
     u64 roll = rnd.below(10);
@@ -88,21 +92,29 @@ struct Pretend {
     NodeId me;
     u64 alarm = 0;  // Only the newest one counts.
     Seat(Pretend* x, NodeId id) : p(x), me(id) {}
-    i64 now() override { return p->clock; }
+    i64 now() override { return p->clock + (me == kExchange || me == kRepair ? p->clock_base : 0); }
     void send(NodeId to, std::string_view m) override { p->post(me, to, m); }
-    void wake_at(i64 t) override { p->mail.push({std::max(t, p->clock + 1), alarm = ++p->order, me, me, ""}); }
+    void wake_at(i64 t) override { p->mail.push({std::max(t - now(), i64(1)) + p->clock, alarm = ++p->order, me, me, ""}); }
     void append(std::string_view r) override { p->store(r); }
-    void flush() override {}
+    void flush() override { p->flushed = p->stored.size(); }
   };
   Random rnd;
   u64 lose_a, lose_b, lose, repeat, late, crash;  // Chances in 1000. `crash` in 100,000.
+  std::map<i64, i64> base_of;  // What it was in each session.
+  i64 clock_base = 0;  // How far the exchange machine's clock is from everyone else's.
   i64 clock = 1'000'000, dark_until = 0;  // The first watcher hears nothing until then.
+  i64 slow_from = 0;  // For a while, everything reaches the second watcher very late.
   u64 order = 0, crashes = 0;
   std::priority_queue<Mail> mail;
   std::map<NodeId, std::unique_ptr<Seat>> seat;
   std::map<NodeId, Node*> node;
   std::string stored;
-  size_t followed = 0;
+  size_t flushed = 0;  // What would survive the loss of the whole machine.
+  bool power = false;  // Whether that may happen here.
+  u64 lost = 0;
+  int newcomers = 0;
+  size_t followed = 0, before = 0;  // `before`: in the log when the repair service started.
+
   std::unique_ptr<VenueNode> venue;
   std::unique_ptr<RepairNode> repair;
   std::map<NodeId, std::unique_ptr<Watcher>> watchers;
@@ -120,13 +132,14 @@ struct Pretend {
     maybe_crash(kExchange);  // Before the write,
     stored += r;
     maybe_crash(kExchange);  // and after it.
+    if (rnd.below(300) == 0) flushed = stored.size();
   }
   void post(NodeId from, NodeId to, std::string_view m) {
     maybe_crash(from);
     auto one = [&](NodeId src, NodeId dst, u64 chance) {
       if (rnd.below(1000) < chance) return;
       for (int copies = rnd.below(1000) < repeat ? 2 : 1; copies; copies--)
-        mail.push({clock + 20'000 + i64(rnd.below(rnd.below(1000) < late ? 3'000'000 : 5000)), ++order, dst, src, std::string(m)});
+        mail.push({clock + (dst == 21 && clock > slow_from && clock < slow_from + 100'000'000 ? 300'000'000 : 20'000) + i64(rnd.below(rnd.below(1000) < late ? 3'000'000 : 5000)), ++order, dst, src, std::string(m)});
     };
     if (to == kLineA || to == kLineB) {
       for (auto& [id, w] : watchers)
@@ -138,12 +151,12 @@ struct Pretend {
   void bring_up() {
     venue = std::make_unique<VenueNode>(kRoom);
     add(kExchange, venue.get(), stored);
+    base_of[venue->session()] = clock_base;
   }
   void follow() {  // The repair service reads the log a little behind.
     size_t all = stored.size() / sizeof(Command);
     size_t to = followed + rnd.below(all - followed + 1);
-    each_command(std::string_view(stored).substr(followed * sizeof(Command), (to - followed) * sizeof(Command)), [&](const Command& c) { repair->follow(c); });
-    followed = to;
+    each_command(std::string_view(stored).substr(followed * sizeof(Command), (to - followed) * sizeof(Command)), [&](const Command& c) { repair->follow(c, followed++ < before); });
   }
   void run(i64 until) {
     i64 back = 0;
@@ -157,7 +170,14 @@ struct Pretend {
       if (n == node.end()) continue;
       Seat& w = *seat[m.to];
       attempt([&] {
-        if (!m.text.empty()) n->second->receive(w, m.from, m.text);
+        if (!m.text.empty()) try {
+            n->second->receive(w, m.from, m.text);
+          } catch (const std::runtime_error&) {  // The exchange's log no longer has what this trader was told.
+            CHECK(lost && clickers.count(m.to));
+            clickers[m.to]->left = 0, clickers[m.to]->refused = true;
+            node.erase(m.to);
+            newcomers++;  // Someone new takes their place.
+          }
         else if (w.alarm == m.order) n->second->wake(w);
       }, back);
       if (auto i = watchers.find(m.to); i != watchers.end()) {
@@ -165,11 +185,18 @@ struct Pretend {
         if (!m.text.empty()) {
           Packet h;
           memcpy(&h, m.text.data(), sizeof h);
-          x.known = std::max(x.known, h.kind == Pack::Snapshot ? h.first : h.first + h.count - 1);
+          u64& known = x.known[h.session];
+          known = std::max(known, h.kind == Pack::Snapshot ? h.first : h.first + h.count - 1);
           x.heard = clock;
+          if (m.from != kRepair && h.session == x.session()) x.sent = std::max(x.sent, h.sent - base_of[h.session]);
         }
         // Never called good while a known change is missing or the exchange is silent.
-        CHECK(!x.good() || (x.next() > x.known && clock - x.heard <= 101'000'000));
+        CHECK(!x.good() || (x.next() > x.known[x.session()] && clock - x.heard <= 101'000'000 && clock - x.sent <= 101'000'000));
+      }
+      for (; newcomers; newcomers--) {
+        NodeId id = 40 + NodeId(clickers.size());
+        clickers[id] = std::make_unique<Clicker>(u16(id - 39), rnd.next() | 1, 500);
+        add(id, clickers[id].get());
       }
       for (auto& [id, c] : clickers)
         if (rnd.below(20) == 0) c->act(*seat[id]);
@@ -181,6 +208,15 @@ struct Pretend {
       f();
     } catch (Crash) {
       crashes++;
+      if (power && rnd.below(3) == 0) {
+        size_t keep = flushed + rnd.below((stored.size() - flushed) / sizeof(Command) + 1) * sizeof(Command);
+        lost += (stored.size() - keep) / sizeof(Command);
+        stored.resize(keep);
+        repair = std::make_unique<RepairNode>(1 << 16, kRoom);
+        node[kRepair] = repair.get();
+        followed = 0, before = stored.size() / sizeof(Command);
+        if (rnd.below(2)) clock_base = -clock + 5'000'000;  // Its clock starts again too, so names go down.
+      }
       node.erase(kExchange);
       venue.reset();
       back = clock + i64(rnd.below(30'000'000));
@@ -195,6 +231,7 @@ void world(bool print) {
   auto pick = [&](std::initializer_list<u64> v) { return *(v.begin() + p.rnd.below(v.size())); };
   p.lose_a = pick({0, 10, 200, 1000}), p.lose_b = pick({0, 10, 200}), p.lose = pick({0, 0, 50}), p.repeat = pick({0, 50}), p.late = pick({0, 20, 200});
   p.crash = pick({0, 20, 200});
+  p.power = p.rnd.below(2);
   // A tiny memory for changes forces some followers to be too far behind.
   p.repair = std::make_unique<RepairNode>(size_t(pick({256, 1 << 16})), kRoom);
   p.add(kRepair, p.repair.get());
@@ -208,12 +245,13 @@ void world(bool print) {
     p.watchers[20 + i] = std::make_unique<Watcher>();
     p.add(20 + i, p.watchers[20 + i].get());
     if (i == 1 && p.rnd.below(2)) p.dark_until = p.clock + 150'000'000;
+    if (i == 1 && p.rnd.below(2)) p.slow_from = p.clock + 50'000'000;
     p.run(p.clock + i64(p.rnd.below(300'000'000)));  // Each joins later than the one before.
   }
   for (int i = 0; i < 1000; i++) {
     p.run(p.clock + 100'000'000);
     if (std::all_of(p.clickers.begin(), p.clickers.end(), [](auto& c) { return !c.second->left; })) p.crash = 0;
-    if (p.crash == 0 && p.venue && std::all_of(p.clickers.begin(), p.clickers.end(), [](auto& c) { return !c.second->left && !c.second->waiting(); })) break;
+    if (p.crash == 0 && p.venue && std::all_of(p.clickers.begin(), p.clickers.end(), [](auto& c) { return c.second->refused || (!c.second->left && !c.second->waiting()); })) break;
   }
   p.lose = p.lose_a = p.lose_b = p.crash = 0;
   p.run(p.clock + 2'500'000'000);  // Longer than a trader's idle check.
@@ -245,6 +283,14 @@ void world(bool print) {
   }
   for (auto& [id, c] : p.clickers) {
     auto& mine = took[u16(id - 39)];
+    if (c->refused) {  // Then it must really have been told something that is gone.
+      auto& kept = p.venue->reports(u16(id - 39));
+      size_t same = 0;
+      while (same < kept.size() && same < c->told.size() && bytes(kept[same]) == bytes(c->told[same])) same++;
+      CHECK(same < c->told.size());
+      all_refused++;
+      continue;
+    }
     CHECK(!c->left && !c->waiting() && mine.size() == c->asked.size());  // Every command happened, and once.
     for (size_t i = 0; i < mine.size(); i++) {
       Command a = mine[i], b = c->asked[i];
@@ -259,7 +305,7 @@ void world(bool print) {
     for (size_t i = 1; i < answers.size(); i++) CHECK(answers[i] == 1);
     commands += mine.size();
   }
-  all_kills += p.crashes, all_jumps += jumps;
+  all_kills += p.crashes, all_jumps += jumps, all_lost += p.lost;
   if (print)
     printf("ok   seed %llu: %llu commands, %llu changes used, %llu kills, %llu jumps by snapshot\n", (unsigned long long)seed, (unsigned long long)commands,
            (unsigned long long)used, (unsigned long long)p.crashes, (unsigned long long)jumps);
@@ -268,7 +314,7 @@ void world(bool print) {
 void every_bit() {
   Md md[2]{{MdKind::Level, 1, 0, 0, 77, 5, 1, 0, 9}, {MdKind::Trade, 0, 1, 0, 78, 6, 0, 0, 9}};
   std::string text;
-  write_packet(text, Pack::Data, 5, 1, md, 2);
+  write_packet(text, Pack::Data, {5, 4, 1}, 3, 1, md, 2);
   Packet h;
   std::string_view body;
   CHECK(read_packet(text, h, body));
@@ -286,7 +332,8 @@ int main(int argc, char** argv) {
   seed = argc > 2 ? strtoull(argv[2], nullptr, 10) : 1;
   every_bit();
   for (u64 i = 0; i < worlds; i++, seed++) world(i < 3);
-  printf("ok   %llu worlds, %llu kills, %llu jumps by snapshot\n", (unsigned long long)worlds, (unsigned long long)all_kills, (unsigned long long)all_jumps);
-  if (worlds >= 40 && (!all_kills || !all_jumps)) return fprintf(stderr, "some faults never happened\n"), 1;
+  printf("ok   %llu worlds, %llu kills, %llu jumps by snapshot, %llu commands lost to power cuts, %llu traders told so\n", (unsigned long long)worlds, (unsigned long long)all_kills,
+         (unsigned long long)all_jumps, (unsigned long long)all_lost, (unsigned long long)all_refused);
+  if (worlds >= 40 && (!all_kills || !all_jumps || !all_lost || !all_refused)) return fprintf(stderr, "some faults never happened\n"), 1;
   return 0;
 }

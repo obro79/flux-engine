@@ -9,6 +9,12 @@
 // It is done exactly once, because each trader's commands are numbered without
 // holes and the exchange takes only the next number.
 //
+// That covers the death of the program. If the whole machine dies, the last
+// moments of the log may go with it (see pair.hpp for a second copy). Then the
+// exchange can not know what it lost, but it never hides it: every start is
+// written down as a new session, so a trader or follower who knows more than the
+// log does is told so.
+//
 // RepairNode follows the same log with its own copy of the core, so it has the
 // same numbered changes, and answers for missing ones. It shares nothing with
 // VenueNode and cannot slow it down.
@@ -53,18 +59,26 @@ class VenueNode : public Node {
   std::vector<Event> events_;
   std::vector<Md> md_;  // Changes not sent yet.
   u64 md_first_ = 1;    // Number of the first of them.
-  i64 session_ = 0, beat_ = 0;
+  Session session_;
+  i64 beat_ = 0;
   std::string packet_;
 
+  // Does our log hold the last report this trader has? If report 58 from session
+  // S is there, so is everything before it. Raft compares logs the same way.
+  bool agrees(const Command& login) const {
+    auto& all = trader_[login.trader].reports;
+    return login.id == 0 || (login.id <= all.size() && all[login.id - 1].session == i64(login.target));
+  }
   void apply(const Command& c, bool live) {
-    if (c.act == Act::Begin) return void(session_ = c.t);
+    if (c.act == Act::Begin) return session_.begin(c.t, md_first_);
     events_.clear();
     book_.apply(c, events_);
     trader_[c.trader].taken = c.id;
     for (auto& e : events_) {
       if (e.what == What::LevelSet) continue;
       Trader& to = trader_[e.trader];
-      to.reports.push_back({to.reports.size() + 1, c.t, e.order, e.request, e.qty, e.price, e.open, e.trader, e.what, e.why, e.side, e.maker, 0, kReportMagic, 0});
+      i64 before = to.reports.empty() ? 0 : to.reports.back().session;
+      to.reports.push_back({to.reports.size() + 1, c.t, e.order, e.request, e.qty, session_.name, before, e.price, e.open, e.trader, e.what, e.why, e.side, e.maker, kReportMagic});
       if (live) wants_reports(e.trader);
     }
     add_market_data(events_, c.t, md_);
@@ -75,7 +89,7 @@ class VenueNode : public Node {
   }
   void tell(World& w, NodeId to, u16 who, What what, Why why) {
     Trader& t = trader_[who];
-    w.send(to, bytes(Report{0, session_, t.taken, t.reports.size(), 0, 0, 0, who, what, why, 0, 0, 0, kReportMagic, 0}));
+    w.send(to, bytes(Report{0, w.now(), t.taken, t.reports.size(), 0, session_.name, 0, 0, 0, who, what, why, 0, 0, kReportMagic}));
   }
 
  public:
@@ -83,11 +97,10 @@ class VenueNode : public Node {
   void restore(const Command& c) { apply(c, false); }
   void start(World& w, std::string_view stored) override {
     each_command(stored, [&](const Command& c) { restore(c); });
-    if (!session_) {
-      Command c{w.now(), 0, 0, 0, 0, 0, Act::Begin, 0, kCommandMagic};
-      w.append(bytes(c));
-      restore(c);
-    }
+    Command c{w.now(), 0, 0, 0, 0, 0, Act::Begin, 0, kCommandMagic};
+    w.append(bytes(c));
+    w.flush();
+    restore(c);
     w.wake_at(w.now());
   }
   void receive(World& w, NodeId from, std::string_view message) override {
@@ -97,8 +110,7 @@ class VenueNode : public Node {
     if (c.magic != kCommandMagic || c.trader == 0 || c.trader >= kTraders) return;
     Trader& t = trader_[c.trader];
     if (c.act == Act::Login) {
-      // Being told of reports we never sent means our log lost its end.
-      if ((c.target && c.target != u64(session_)) || c.id > t.reports.size()) return tell(w, from, c.trader, What::Refused, Why::WrongSession);
+      if (!agrees(c)) return tell(w, from, c.trader, What::Refused, Why::UnknownReport);
       t.at = from;
       t.sent = c.id;
       tell(w, from, c.trader, What::Welcome, Why::None);
@@ -118,7 +130,7 @@ class VenueNode : public Node {
     i64 now = w.now();
     for (size_t at = 0; at < md_.size(); at += kMdPerPacket) {
       u32 n = u32(std::min<size_t>(kMdPerPacket, md_.size() - at));
-      write_packet(packet_, Pack::Data, session_, md_first_ + at, &md_[at], n);
+      write_packet(packet_, Pack::Data, session_, now, md_first_ + at, &md_[at], n);
       w.send(kLineA, packet_), w.send(kLineB, packet_);
     }
     md_first_ += md_.size();
@@ -132,13 +144,13 @@ class VenueNode : public Node {
     }
     waiting_.resize(left);
     if (now >= beat_) {
-      write_packet(packet_, Pack::Heartbeat, session_, md_first_, nullptr, 0);
+      write_packet(packet_, Pack::Heartbeat, session_, now, md_first_, nullptr, 0);
       w.send(kLineA, packet_), w.send(kLineB, packet_);
       beat_ = now + kBeat;
     }
     w.wake_at(left ? now : beat_);
   }
-  i64 session() const { return session_; }
+  i64 session() const { return session_.name; }
   u64 changes() const { return md_first_ - 1 + md_.size(); }
   const Matcher& book() const { return book_; }
   const std::deque<Report>& reports(u16 who) const { return trader_[who].reports; }
@@ -150,13 +162,17 @@ class RepairNode : public Node {
   std::vector<Md> md_, answer_;
   std::vector<Md> kept_;  // The newest changes, each at its number modulo the size.
   u64 last_ = 0;
-  i64 session_ = 0;
+  Session session_;
+  bool live_ = false;
   std::string packet_;
 
  public:
   explicit RepairNode(size_t keep = 1 << 20, u32 orders = kMaxOrders) : book_(orders), kept_(std::bit_ceil(keep)) {}
-  void follow(const Command& c) {
-    if (c.act == Act::Begin) return void(session_ = c.t);
+  // The next command in the log. `old` if it was there before this start: until
+  // the exchange has begun its new session, there is no true name to answer under.
+  void follow(const Command& c, bool old = false) {
+    live_ |= !old && c.act == Act::Begin;
+    if (c.act == Act::Begin) return session_.begin(c.t, last_ + 1);
     events_.clear(), md_.clear();
     book_.apply(c, events_);
     add_market_data(events_, c.t, md_);
@@ -164,24 +180,28 @@ class RepairNode : public Node {
   }
   u64 changes() const { return last_; }
   void start(World&, std::string_view stored) override {
-    each_command(stored, [&](const Command& c) { follow(c); });
+    each_command(stored, [&](const Command& c) { follow(c, true); });
   }
   void receive(World& w, NodeId from, std::string_view message) override {
     Packet ask;
     std::string_view body;
-    if (!read_packet(message, ask, body) || !session_) return;
+    if (!read_packet(message, ask, body) || !live_) return;
     bool forgotten = ask.first == 0 || ask.first + kept_.size() <= last_;
-    if (ask.kind == Pack::AskSnapshot || ask.session != session_ || forgotten) {
+    if (ask.kind == Pack::AskSnapshot || ask.session != session_.name || forgotten) {
       answer_.clear();
       book_.each_level([&](u8 side, u32 price, u64 qty, u32 orders) { answer_.push_back({MdKind::Level, side, 0, 0, price, qty, orders, 0, 0}); });
-      write_packet(packet_, Pack::Snapshot, session_, last_, answer_.data(), u32(answer_.size()));
+      write_packet(packet_, Pack::Snapshot, session_, w.now(), last_, answer_.data(), u32(answer_.size()), ask.sent);
       return w.send(from, packet_);
     }
-    if (ask.kind != Pack::AskRange || ask.first > last_) return;  // Not here yet. It will ask again.
+    if (ask.kind != Pack::AskRange) return;
+    if (ask.first > last_ || !ask.count) {
+      write_packet(packet_, Pack::Heartbeat, session_, w.now(), last_ + 1, nullptr, 0, ask.sent);
+      return w.send(from, packet_);
+    }
     u32 n = u32(std::min<u64>(std::min(ask.count, kMaxAsk), last_ - ask.first + 1));
     answer_.clear();
     for (u32 i = 0; i < n; i++) answer_.push_back(kept_[(ask.first + i) & (kept_.size() - 1)]);
-    write_packet(packet_, Pack::Data, session_, ask.first, answer_.data(), n);
+    write_packet(packet_, Pack::Data, session_, w.now(), ask.first, answer_.data(), n, ask.sent);
     w.send(from, packet_);
   }
   void wake(World&) override {}
