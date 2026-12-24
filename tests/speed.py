@@ -42,7 +42,8 @@ def delay(rate, spin, tcp=False, seconds=6):
         us = {k: round(v / 1000, 1) for k, v in stats["sent_ns"].items() if k != "count"}
         if rate * seconds < 100_000:
             del us["p999"]
-        return {"rate": rate, "spin": spin, "tcp": tcp, "sent_to_answer_us": us, "exchange_late_ms": rig.summary["late_ms"]}
+        how = {"rate": rate, "spin": spin, "tcp": tcp}
+        return {**how, "sent_to_answer_us": us, "exchange_late_ms": rig.summary["late_ms"]}
     finally:
         rig.close(False)
 
