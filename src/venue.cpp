@@ -56,6 +56,7 @@ struct Real : World {
   }
   void send(NodeId to, std::string_view m) override {
     if (to != kLineA && to != kLineB) return door.send(to, m);
+    door.flush();  // Answers to traders are ahead of this in line.
     auto at = group(int(to - kLineA), to == kLineA ? port_a : port_b);
     // A full buffer loses the packet, exactly as a network would. Repair covers it.
     if (sendto(udp, m.data(), m.size(), 0, reinterpret_cast<sockaddr*>(&at), sizeof at) < 0) unsent++;
