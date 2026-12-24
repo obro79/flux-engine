@@ -46,7 +46,7 @@ BUGS = [
     ("a trader with a newer report of the same session is told that the log lost it", SAFE, "i64(c.target) >= session()", "i64(c.target) > session()"),
     ("sure while the note says either", PAIR, "return alone() && agreed_ ? now", "return agreed_ ? now"),
     ("a machine that lost the lead goes on welcoming traders", SAFE, "      mine_ = 0;\n", ""),
-    ("an order that was dropped can not come again", "pair_log.hpp", "newest_[log_.back().client] = log_.back().n - 1;", ""),
+    ("an order that was dropped can not come again", "pair_log.hpp", "newest_[log_.back().client] = log_.back().n - 1;", ";"),
     ("without syncs, confirms what is still inside the program", "pair_files.hpp", "    write_out();\n    if (!disk_) return;", "    if (!disk_) return;\n    write_out();"),
 ]  # fmt: skip
 

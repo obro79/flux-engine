@@ -152,6 +152,14 @@ std::vector<Fault> dropped_and_back(u64 seed) {
   for (NodeId trader : {8u, 9u, 10u, 11u}) f.push_back({Split, 5, trader, t, end, 0, 1});
   return f;
 }
+// Machine 1 takes over. The follower hears of the new session but gets no answer from it,
+// so it can not compare the clocks. Then it hears no more prices, and must not go by the
+// old machine's clock and call the last ones good.
+// The traders need most of a second to move, and only then is there a price to miss.
+std::vector<Fault> clocks_not_compared(u64 seed) {
+  i64 t = 2 * kSec + some(seed, 1, kSec), quiet = t + 250 * kMs + some(seed, 2, 150 * kMs), end = t + 2 * kSec;
+  return {{Kill, 4, 0, t, end, 0, 1, false, 0}, {Cut, 5, 3, t, end, 0, 1}, {Cut, 5, 1, quiet, end, 0, 1}, {Cut, 5, 2, quiet, end, 0, 1}};
+}
 // Machine 0 is cut off after a second and stays so. The traders reach both all the time.
 std::vector<Fault> cut_off_for_good(u64) { return {{Split, 4, 5, kSec, 60 * kSec, 0, 1}, {Split, 4, 6, kSec, 60 * kSec, 0, 1}}; }
 
@@ -186,6 +194,7 @@ int main(int n, char** a) {
                   scenario("safe, told more in the old session", {.aim = told_in_the_old_session}),
                   scenario("safe, a leader wakes up and speaks at once", {.aim = speaks_before_it_looks}),
                   scenario("safe, orders are dropped and the lead comes back", {.aim = dropped_and_back}),
+                  scenario("safe, the clocks can not be compared", {.aim = clocks_not_compared}),
                   scenario("safe, traders leave a machine that is cut off", {.aim = cut_off_for_good, .heals = false}),
                   scenario("safe", {.mortal = kAnybody}),
                   scenario("safe, only the exchange", {.mortal = kMachines}),
