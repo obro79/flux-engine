@@ -233,6 +233,24 @@ int files_roll_over() {
   return 0;
 }
 
+// Making a file waits for the disk. A program that never asks for the next one to be
+// made, as the exchange does not, must still find it ready.
+int files_are_ready_unasked() {
+  Dir d;
+  LogWriter w(d.path, 'A', 4096);
+  std::string text(300, 'x');
+  for (int i = 0; i < 200; i++) {
+    w.add(rec(text), text.data());
+    if (i < 30) continue;  // It takes two files to see that nobody asks.
+    const u64 last = log_files(d.path, 'A').back();
+    for (int wait = 0; log_files(d.path, 'A').back() == last && map_log(log_path(d.path, 'A', last)).word(0); wait++) {
+      CHECK(wait < 5000);  // No file to spare, and none is on its way.
+      usleep(1000);
+    }
+  }
+  return 0;
+}
+
 // The book against a sorted map, through random changes.
 int book_against_map() {
   std::mt19937_64 rnd(1);
@@ -821,7 +839,7 @@ int main() {
   for (auto [name, test] : std::initializer_list<std::pair<const char*, int (*)()>>{
            {"published checksum", published_checksum}, {"killed mid write", killed_mid_write}, {"damage is kept", damage_is_kept}, {"holes are noticed", holes_are_noticed},
            {"restart every record", restart_every_record}, {"reader survives a repair", reader_survives_a_repair},
-           {"one writer only", one_writer_only}, {"files roll over", files_roll_over},
+           {"one writer only", one_writer_only}, {"files roll over", files_roll_over}, {"files are ready unasked", files_are_ready_unasked},
            {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
            {"lost messages are noticed", lost_messages_are_noticed}, {"the right copy is used", the_right_copy_is_used},

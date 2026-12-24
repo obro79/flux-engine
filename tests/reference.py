@@ -51,7 +51,7 @@ def records(directory, name):
             assert zlib.crc32(payload, SEED) == crc, f"damaged record after {expected - 1}"
             assert seq == expected, "log numbers are not continuous"
             expected += 1
-            yield (seq, *head[3:9], payload, head[-1])
+            yield (seq, *head[3:], payload)
             at += size
 
 
@@ -117,7 +117,7 @@ class Copy:
         record = next(self.records, None)
         if record is None:
             return False
-        self.seq, self.last, sent, src, stream, kind, _, payload, self.head = record
+        self.seq, self.last, sent, src, stream, kind, _, self.head, payload = record
         if kind in (OPEN, CLOSE):
             self.boot = sent or self.boot  # Which start of the machine the times belong to.
             for i in range(48) if stream == 0xFFFF else [stream]:
@@ -179,7 +179,7 @@ def truth(directory, used):
     """
     frames, snapshots = [{} for _ in range(48)], [{} for _ in range(48)]
     for name in "AB":
-        for _, _, _, src, stream, kind, _, payload, _ in records(directory, name):
+        for _, _, _, src, stream, kind, _, _, payload in records(directory, name):
             if kind in (FRAME, SNAPSHOT):
                 (frames if kind == FRAME else snapshots)[stream].setdefault(src, payload)
     false = 0

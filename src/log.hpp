@@ -242,6 +242,7 @@ class LogWriter {
   // making the next ones. Call it often. Errors are printed at once. Making a file
   // is tried again a second later: there are three files' worth of time for it.
   void tidy() {
+    asked_ = true;
     std::erase_if(retiring_, [&](auto& f) { return ready(f) && (finish(f), true); });
     retire();
     if (making_.valid() && ready(making_)) take_made();
@@ -253,7 +254,7 @@ class LogWriter {
   // saving it would freeze the live path for about a millisecond. `all` saves it
   // too, and waits. So does a log too quiet to have finished a page since.
   void sync(bool all = false) {
-    if (all) tidy();  // A file just finished may still be waiting its turn.
+    tidy();
     if (syncing_.valid() && !all && !ready(syncing_)) return;
     if (syncing_.valid()) finish(syncing_);
     size_t from = synced_, page = size_t(getpagesize()), end = at_ / page * page;
@@ -310,6 +311,10 @@ class LogWriter {
   // changes nothing. An empty file is only left because one huge message does not
   // fit in it. Then it is made again, larger, and so is the next one.
   void roll(size_t need) {
+    // Starting a thread takes 30 us or more, so this leaves that to tidy(). A program
+    // that has not called it since the last change of file has to wait for it here.
+    const bool alone = !std::exchange(asked_, false);
+    if (alone) tidy();
     const u64 next = at_ ? index_ + 1 : index_;
     Map m;
     if (at_ && made_.empty() && making_.valid()) take_made();
@@ -317,13 +322,11 @@ class LogWriter {
     if (m.size() < need) m = make_file(path(next), std::max<u64>(bytes_, need));  // Old errors do not matter. Can it be done now?
     if (at_) {
       map_.commit(at_, kNextFile);
-      // Old files reach the disk in their own time. Never wait for one here: a
-      // slow disk would hold up the feed.
-      retire();
       old_ = std::move(map_);
     }
     map_ = std::move(m);
     index_ = next, at_ = synced_ = 0;
+    if (alone) tidy(), asked_ = false;
   }
 
   // Finds where to go on after a crash. A killed recorder leaves an unfinished
@@ -381,6 +384,7 @@ class LogWriter {
   u64 next_ = 1;       // The number of the next record.
   size_t synced_ = 0;  // Every page before this one has been sent to the disk.
   i64 retry_ = 0;
+  bool asked_ = false;  // Has tidy() been called since the last change of file?
   Lock lock_;
   Map map_, old_;
   std::deque<Map> made_;     // The next files, ready to use.
