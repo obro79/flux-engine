@@ -173,10 +173,25 @@ Scenario witness_forgets() {
   };
   return s;
 }
+// Both copies ask for the vote of one term, and the witness is killed between
+// the two. If it did not store its first vote, it gives a second one.
+Scenario witness_votes_twice() {
+  Scenario s = scenario(0);
+  s.name = "pair, witness killed between two votes";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, u64 n) { return i64(mix(seed, k) % n) * kUs; };
+    i64 k = 250 * kMs + r(2, 1500), d = 250 * kMs + r(3, 1500);
+    return std::vector<Fault>{{Split, 0, 1, 0, 2 * kSec, 0, 1},                       // Neither hears the other ask.
+                              {Kill, 0, 1, 49 * kMs + r(1, 2000), 49 * kMs + r(1, 2000) + 100 * kUs, 0, 16},  // So they lose patience together.
+                              {Kill, 2, 0, k, k + 100 * kUs, 0, mix(seed, 4)},
+                              {Delay, 1, 2, d, d + 2 * kMs, 3 * kMs, mix(seed, 5)}};
+  };
+  return s;
+}
 }  // namespace
 
 int main(int n, char** a) {
   name_seed_on_crash();
   Options o(n, a);
-  return explore(scenario(0), o) + explore(scenario(200), o) + explore(witness_forgets(), o);
+  return explore(scenario(0), o) + explore(scenario(200), o) + explore(witness_forgets(), o) + explore(witness_votes_twice(), o);
 }
