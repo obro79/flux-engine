@@ -112,6 +112,7 @@ auto aside(F f) {
 #if !defined(__APPLE__)
     cpu_set_t any;
     memset(&any, 0xff, sizeof any);
+    CPU_CLR(size_t(sched_getcpu()), &any);  // Linux only moves a thread that may not stay. With one core this fails, and it stays.
     sched_setaffinity(0, sizeof any, &any);
 #endif
     // The future keeps `held` until somebody asks for the result. Move it out, so
