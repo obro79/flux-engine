@@ -44,7 +44,11 @@ int run_watch(const Args& args) {
   };
   std::array<Stuck, kAssets> stuck{};
   // One look at each worker per turn, so one long freeze cannot hide another.
-  while (!stopping)
+  for (i64 turn = now_ns(), before; !stopping;) {
+    // The system can pause this program too, and then a freeze can pass unseen.
+    // Say so, rather than let silence look like good news.
+    before = std::exchange(turn, now_ns());
+    if (turn - before > limit) printf("{\"watcher_paused_us\":%.1f}\n", double(turn - before) / 1e3), fflush(stdout);
     for (size_t i = 0; i < board->workers.load(std::memory_order_relaxed); i++) {
       const Worker& w = board->worker[i];
       Stuck& x = stuck[i];
@@ -60,6 +64,7 @@ int run_watch(const Args& args) {
       // This program may itself have been paused between those reads. Look again.
       if (w.busy.load(std::memory_order_acquire) == since) x = {since, seq, side};
     }
+  }
   return 0;
 }
 

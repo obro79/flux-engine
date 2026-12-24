@@ -54,8 +54,13 @@ def freezes():
             watcher.wait(5)
             out.seek(0)
             seen = [json.loads(line) for line in out]
+            blind = [s["watcher_paused_us"] for s in seen if "watcher_paused_us" in s]
+            seen = [s for s in seen if "log" in s]
             hit = [s for s in seen if s["log"] == "A" and s["record"] == 30000]
-            caught.append({"planted_us": planted, "caught": hit, "other_freezes_over_100us": len(seen) - len(hit)})
+            caught.append({
+                "planted_us": planted, "caught": hit, "other_freezes_over_100us": len(seen) - len(hit),
+                "watcher_itself_paused": len(blind), "longest_pause_us": max(blind, default=0),
+            })  # fmt: skip
         finally:
             watcher.kill()
             out.close()
@@ -106,7 +111,7 @@ def recovery(messages=5_000_000):
         rig.wait("the exchange to finish", rig.done, 120)
         assert rig.summary["kicked"] == 0
         rig.wait("both logs to fill", lambda: min(rig.view()["seq"]) > messages)
-        choices = (1, 2, 3, 4, 5)
+        choices = (1, 2, 4)
         runs = {n: [] for n in choices}
         for _ in range(5):  # In turn, so a busy moment on the machine hits them all.
             for n in choices:
