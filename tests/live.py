@@ -1,12 +1,12 @@
 """Presses both buttons of the live page and checks what it claims against the logs.
 
-    python3 tests/live.py                 every test, about two minutes
+    python3 tests/live.py                 every test, about a minute and a half
     python3 tests/live.py loss            the ones you name
     python3 tests/live.py --build X       against another build
 
 While a test runs, a thread writes down which programs are really alive. At its end
-honest() compares that with every state the page was sent. page.js only puts these
-states on the screen, so what is checked here is what a visitor reads.
+honest() compares that with every state the page was sent. It then has page.js show
+each of them, without a browser (live/page_words.mjs), and checks what a visitor reads.
 """
 
 import argparse
@@ -14,6 +14,7 @@ import contextlib
 import http.client
 import json
 import os
+import re
 import resource
 import shutil
 import signal
@@ -22,18 +23,43 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 ENGINE = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ENGINE / "live"), str(ENGINE / "tests")]
 import show  # noqa: E402
 import venue  # noqa: E402
 from faults import catch_up  # noqa: E402
-from programs import now_ns  # noqa: E402
+from programs import HEAD, now_ns  # noqa: E402
 
 KILL, STOP, CONT = signal.SIGKILL, signal.SIGSTOP, signal.SIGCONT
-PARTS = {"Recorder A": "A", "Recorder B": "B", "Machine 1": "machine1", "Machine 2": "machine2"}
+PARTS = {
+    "Recorder A": "A", "Recorder B": "B", "Engine": "engine",
+    "Machine 1": "machine1", "Machine 2": "machine2", "Witness": "witness",
+}  # fmt: skip
+SEED = 0x58554C46  # The checksums of entries start here. See src/log.hpp.
+SURE = "Recorder B had all", "was back at", "log matched all"  # What only a check may say.
+
+
+def ago(text):
+    """How many seconds ago the time in this text was."""
+    now = datetime.now(ZoneInfo("America/Los_Angeles"))
+    said = datetime.strptime(re.search(r"at (\d+:\d\d:\d\d [ap]m) Pacific", text)[1], "%I:%M:%S %p")
+    return (now.hour * 3600 + now.minute * 60 + now.second - said.hour * 3600 - said.minute * 60 - said.second) % 86400
+
+
+def read_page(*steps):
+    """What the page shows after each step: a state, "gone", or a number of milliseconds to wait."""
+    lines = "\n".join(map(json.dumps, steps))
+    program = ["node", ENGINE / "live/page_words.mjs"]
+    out = subprocess.run(program, input=lines, capture_output=True, text=True, check=True).stdout
+    for word in ("undefined", "NaN", "Infinity", "null", "object"):
+        assert word not in out, f"the page says {word}"
+    return [json.loads(line) for line in out.splitlines()]
 
 
 class Visitor:
@@ -62,7 +88,7 @@ class Visitor:
 
     def note_the_dead(self):
         while not self.left:
-            for name in (*PARTS.values(), "engine"):
+            for name in PARTS.values():
                 self.dead.setdefault(name, []).append((time.monotonic(), not self.run.alive(name)))
             time.sleep(0.02)
 
@@ -85,6 +111,19 @@ class Visitor:
         r = c.getresponse()
         return r.status, r.read()
 
+    def part(self, name):
+        """What the page says about one program."""
+        return next(p["state"] for side in self.state["parts"].values() for p in side if PARTS[p["name"]] == name)
+
+    def well(self):
+        """Until every part works."""
+        self.until("everything to work", lambda _: all(self.part(n) in show.WELL for n in PARTS.values()), 20)
+
+    def refused(self, side):
+        code, body = self.press("kill", side)
+        assert code == 409, f"killing the {side} was allowed: {self.state['parts'][side]}"
+        return json.loads(body)["error"]
+
     def kill(self, side):
         code, body = self.press("kill", side)
         assert code == 200, body
@@ -95,21 +134,24 @@ class Visitor:
             side
         ]
 
-    def honest(self):
-        """No state calls a part working that was dead, and none says that all is there before it was compared."""
-        for t, s in self.states:
-            if s["phase"] != "running":
-                continue
-            for part in (p for side in s["parts"].values() for p in side):
-                if self.was_dead(PARTS[part["name"]], t, 0.7):
-                    assert part["state"] == "Stopped" and part.get("share") is None, f"{part} was dead"
-            if self.was_dead("engine", t, 1.5):
-                assert s["engine"] == "Stopped" and s["market"] is None, "prices of a dead engine"
-            for m in s["moments"].values():
-                sure = "is missing" in m["text"]
+    def honest(self, wrong=0):
+        """No state calls a part working that was dead, or says that all is there before it was compared."""
+        running = [(t, s) for t, s in self.states if s["phase"] == "running"]
+        for (t, s), page in zip(running, read_page(*[s for _, s in running]), strict=True):
+            dead = {p["name"] for side in s["parts"].values() for p in side if self.was_dead(PARTS[p["name"]], t, 0.7)}
+            for side, parts in s["parts"].items():
+                m = s["moments"][side]
+                assert all(p["state"] == "Stopped" and p.get("share") is None for p in parts if p["name"] in dead), parts
+                sure = any(words in m["text"] for words in SURE)
                 assert sure == (m["tone"] == "good"), m
-                assert not sure or m["first_ms"] > 0, m
-            assert not s["market"] or s["market"]["wrong"] == 0, s["market"]
+                assert not sure or (m["first_ms"] > 0 and "Pacific" in m["text"]), m
+                assert not (dead & {p["name"] for p in parts} and "was back" in m["text"]), f"{dead} dead, and {m}"
+                assert page[side]["moment"][::2] == [m["tone"], m["text"]], (page[side], m)
+                assert [p[1:3] for p in page[side]["parts"]] == [[p["name"], p["state"]] for p in parts], page[side]
+            assert "Engine" not in dead or s["market"] is None, "prices of a dead engine"
+            assert (page["cost"] == "–") == (not s["market"] or s["market"]["cost"] is None), (page["cost"], s["market"])
+            assert (page["book"][0][0] == "–") == (s["venue"] is None), (page["book"], s["venue"])
+            assert not s["market"] or s["market"]["wrong"] <= wrong, s["market"]
 
     def close(self):
         self.left = True
@@ -133,16 +175,33 @@ def buttons(build):
     """Both kills, one during the other. Then all is held still, and the page's numbers must be those of the logs."""
     v = Visitor(build)
     try:
-        run, leader = v.run, v.run.leader()
+        run, leader, began = v.run, v.run.leader(), time.monotonic()
         v.kill("recorder")
-        assert v.press("kill", "recorder")[0] == 409, "a second kill was allowed"
+        v.refused("recorder")
         assert v.press("coin", "ETH")[0] == 409, "the coin changed while recorder A was dead"
         v.kill("leader")
-        a, b = v.over("recorder"), v.over("leader")
-        assert "Recorder A is back" in a["text"] and "both logs agree" in b["text"], (a, b)
+        a, took = v.over("recorder"), time.monotonic() - began
+        assert "Recorder A was back" in a["text"] and ago(a["text"]) < 5, a
+        messages = int(re.search(r"None of ([\d,]+) messages", a["text"])[1].replace(",", ""))
+        assert 0.6 < messages / took / show.parts.RATE < 1.1, f"{messages} messages in {took:.1f} s"
+        b = v.over("leader")
+        assert "was back" in b["text"] and "Both logs agreed" in b["text"] and ago(b["text"]) < 5, b
         assert run.leader() not in (leader, None), "the same machine leads"
-        shown = {p["state"] for side in v.state["parts"].values() for p in side}
-        assert shown <= {"Working", "Leading", "Following"}, shown
+        v.well()
+
+        # What the checks said goes when it is not the whole story any more, and does not come back by itself.
+        run.say("drop B 5")
+        m = v.until("the loss to show", lambda s: s["moments"]["recorder"]["tone"] != "good", 5)["moments"]["recorder"]
+        assert "missed messages after the check" in m["text"], m
+        for side, name in (("recorder", "B"), ("leader", "witness")):
+            run.signal(name, STOP)
+            v.until(f"the frozen {name} to show", lambda _, name=name: v.part(name) not in show.WELL, 5)
+            s = v.until("the line to go", lambda s, side=side: s["moments"][side]["tone"] == "bad", 5)
+            assert s["moments"][side]["first_ms"] is None, s["moments"]
+            assert side == "recorder" or "vote" in v.refused(side)
+            run.signal(name, CONT)
+        v.well()
+        v.until("no more alarm", lambda s: {m["tone"] for m in s["moments"].values()} == {"calm"}, 5)
 
         # The coin.
         assert v.press("coin", "ETH")[0] == 200
@@ -154,13 +213,17 @@ def buttons(build):
 
         # The exchange stops, so the engine's last answer must be the end of both logs.
         run.signal("exchange", STOP)
+        stopped = time.monotonic()
         catch_up(run)
         for name in "AB":  # Or they would notice the silence, and take back every book.
             run.signal(name, STOP)
-        time.sleep(0.4)
-        shown, eth = v.state["market"], run.view()["quotes"][1]
+        time.sleep(0.3)
+        eth = run.view()["quotes"][1]
         v.until("the prices to go", lambda s: s["market"] is None, 5)
-        silent = lambda s: {p["state"] for p in s["parts"]["recorder"]} == {"Saving nothing"}  # noqa: E731
+        old = time.monotonic() - stopped
+        assert old < 1.5, f"the prices stayed for {old:.1f} s after the last message"
+        shown = next(s["market"] for _, s in reversed(v.states) if s["market"])
+        silent = lambda _: v.part("A") == v.part("B") == "Saving nothing"  # noqa: E731
         v.until("the recorders to look silent", silent, 5)
         found = run.tool("verify", 60)
         assert found["missing"] == 0 and found["answers_wrong"] == 0 and found["answers_checked"] > 0, found
@@ -174,7 +237,7 @@ def buttons(build):
         run.signal("traders", STOP)
         time.sleep(2)
         s = v.state
-        for part in s["parts"]["leader"]:
+        for part in s["parts"]["leader"][:2]:
             said, rig = truth(run, PARTS[part["name"]])
             assert part["entries"] == said["commands"], (part, said)
             told = sum(f.stat().st_size for f in run.dir.glob("told-*")) // venue.REPORT.size
@@ -187,7 +250,7 @@ def buttons(build):
         assert s["venue"]["took_us"]["half"] is None, "how fast traders are answered, when there are none"
         v.honest()
         ms = {"recorder_ms": round(a["first_ms"], 1), "leader_ms": round(b["first_ms"])}
-        return {**ms, "answers": found["answers_checked"]}
+        return {**ms, "old_s": round(old, 1), "answers": found["answers_checked"]}
     finally:
         v.close()
 
@@ -197,27 +260,24 @@ def outside(build):
     v = Visitor(build)
     try:
         run = v.run
-
-        def state(name):
-            return next(p["state"] for side in v.state["parts"].values() for p in side if PARTS[p["name"]] == name)
-
+        shows = lambda name, state: v.until(f"{name}: {state}", lambda _: v.part(name) == state, 5)  # noqa: E731
         run.signal("B", STOP)
-        v.until("the frozen recorder to show", lambda s: state("B") == "Saving nothing", 5)
+        shows("B", "Saving nothing")
         run.signal("B", CONT)
-        v.until("it to work again", lambda s: state("B") == "Working", 5)
+        shows("B", "Working")
         run.signal("B", KILL)
-        v.until("the dead recorder to show", lambda s: state("B") == "Stopped", 5)
-        assert v.press("kill", "recorder")[0] == 409, "the last recorder could be killed"
+        shows("B", "Stopped")
+        v.refused("recorder")
         run.signal("engine", STOP)
-        v.until("the frozen engine to show", lambda s: s["engine"] == "Not answering" and s["market"] is None, 5)
+        assert shows("engine", "Not answering")["market"] is None
         run.signal("engine", KILL)
-        v.until("the dead engine to show", lambda s: s["engine"] == "Stopped", 5)
+        shows("engine", "Stopped")
         other = show.OTHER[run.leader()]
         run.signal(other, STOP)
-        v.until("the frozen machine to show", lambda s: state(other) == "Catching up", 5)
+        shows(other, "Catching up")
         run.signal(other, KILL)
-        v.until("the dead machine to show", lambda s: state(other) == "Stopped", 5)
-        assert v.press("kill", "leader")[0] == 409, "the last machine could be killed"
+        shows(other, "Stopped")
+        v.refused("leader")
         run.signal(run.leader(), STOP)
         v.until("the book to go", lambda s: s["venue"] is None, 5)
         assert "Leading" not in {p["state"] for p in v.state["parts"]["leader"]}, v.state["parts"]
@@ -228,28 +288,112 @@ def outside(build):
         v.close()
 
 
+def stuck(build):
+    """A job after a kill fails. What it killed has to come back, and the page must not forget that it failed."""
+    v = Visitor(build)
+    try:
+        run, usual, show.PATIENCE = v.run, show.PATIENCE, 2
+        for frozen, side in (("engine", "recorder"), ("witness", "leader")):  # The buttons still trust these two.
+            run.signal(frozen, STOP)
+            v.kill(side)
+        for side in ("recorder", "leader"):
+            m = v.over(side)
+            assert m["tone"] == "bad" and "Something went wrong" in m["text"] and "started again" in m["text"], m
+        for frozen in ("engine", "witness"):
+            run.signal(frozen, CONT)
+        v.well()
+        s = v.until("both sides to go on", lambda s: s["market"] and s["venue"])
+        assert all("Something went wrong" in m["text"] for m in s["moments"].values()), s["moments"]
+
+        # Now both kills work, and here is a clock of our own to compare with. What must answer
+        # next stands still for a while, so that a wrong time can not hide in a small one.
+        show.PATIENCE, ms = usual, {}
+        for side in ("recorder", "leader"):
+            frozen = "engine" if side == "recorder" else show.OTHER[run.leader()]
+            old = "A" if side == "recorder" else run.leader()
+            if side == "recorder":
+                run.signal(frozen, STOP)
+            began = time.monotonic()
+            assert v.press("kill", side)[0] == 200
+            pressed = time.monotonic()
+            while run.alive(old):
+                time.sleep(0.001)
+            run.signal(frozen, STOP)
+            time.sleep(0.7)
+            low = (time.monotonic() - pressed) * 1000
+            run.signal(frozen, CONT)
+            first = lambda s, side=side: s["moments"][side]["first_ms"]  # noqa: E731
+            said = first(v.until("the first new answer", first))
+            high = (time.monotonic() - began) * 1000
+            assert low <= said <= high, f"{side}: the page says {said} ms, a clock says {low} to {high}"
+            ms[side] = round(said)
+        assert v.over("recorder")["tone"] == v.over("leader")["tone"] == "good", v.state["moments"]
+
+        # Without the witness nobody could take over. So the page says it, and refuses.
+        run.signal("witness", KILL)
+        v.until("the dead witness to show", lambda _: v.part("witness") == "Stopped", 5)
+        assert "vote" in v.refused("leader") and v.state["moments"]["leader"]["tone"] == "bad", v.state["moments"]
+        time.sleep(1)
+        assert v.state["venue"], "the exchange stopped"
+        v.honest()
+        return ms
+    finally:
+        show.PATIENCE = usual
+        v.close()
+
+
+def change_command(run, name):
+    """Changes one entry in the log of one machine, checksums too: the quantity in a cancel, which no report shows."""
+    path = min((run.dir / str(show.parts.MACHINES.index(name))).glob("R-*.log"))
+    with open(path, "r+b") as f:
+        data, at = f.read(200_000), 0
+        while True:
+            length, *_ = head = HEAD.unpack_from(data, at)
+            body = data[at + HEAD.size : at + HEAD.size + length]
+            if length == venue.COMMAND.size and (c := venue.COMMAND.unpack(body))[7] == venue.CANCEL:
+                break
+            at += HEAD.size + (length + 7 & ~7)
+        body = venue.COMMAND.pack(*c[:5], c[5] + 1, *c[6:])
+        new = HEAD.pack(length, zlib.crc32(body, SEED), *head[2:-1], 0)[:-4]
+        f.seek(at)
+        f.write(new + zlib.crc32(new).to_bytes(4, "little") + body)
+
+
 def loss(build):
-    """Something really is lost. The page has to say how much, on either side."""
+    """Something really is lost or changed. The page has to say what, on either side."""
     v = Visitor(build)
     try:
         run = v.run
-        v.kill("recorder")
-        v.until("the first check", lambda s: s["moments"]["recorder"]["tone"] == "good")
-        run.say("drop B 50")  # Recorder A is dead, so nobody has these.
-        a = v.over("recorder")
-        assert (a["tone"], a["text"].split()[0]) == ("bad", "50"), a
 
+        def change_told():  # As if a trader had been told something else once.
+            with open(run.dir / "told-2", "r+b") as f:
+                f.seek(5 * venue.REPORT.size + 40)
+                byte = f.read(1)[0]
+                f.seek(-1, os.SEEK_CUR)
+                f.write(bytes([byte ^ 1]))
+
+        good = lambda side: v.until("the first check", lambda s: s["moments"][side]["tone"] == "good")  # noqa: E731
+        v.until("some reports", lambda _: (run.dir / "told-2").stat().st_size > 10 * venue.REPORT.size)
+        v.kill("recorder")
+        good("recorder")
+        run.say("drop B 50")  # Recorder A is dead, so nobody has these.
         v.kill("leader")
-        v.until("the first check", lambda s: s["moments"]["leader"]["tone"] == "good")
-        with open(run.dir / "told-2", "r+b") as f:  # As if a trader had been told something else once.
-            f.seek(5 * venue.REPORT.size + 40)
-            byte = f.read(1)[0]
-            f.seek(-1, os.SEEK_CUR)
-            f.write(bytes([byte ^ 1]))
-        b = v.over("leader")
+        good("leader")
+        change_told()
+        a, b = v.over("recorder"), v.over("leader")
+        assert (a["tone"], a["text"].split()[0]) == ("bad", "50"), a
         assert (b["tone"], b["text"].split()[0]) == ("bad", "1"), b
+
+        change_told()  # Back to what it was.
+        v.well()
+        new = show.OTHER[run.leader()]
+        v.kill("leader")
+        good("leader")
+        change_command(run, new)
+        c = v.over("leader")
+        assert c["tone"] == "bad" and "different logs" in c["text"], c
         v.honest()
-        return {"said": [a["text"], b["text"]]}
+        return {"said": [m["text"] for m in (a, b, c)]}
     finally:
         v.close()
 
@@ -274,6 +418,20 @@ def slow(build):
         assert ms[1] > ms[0] * 0.7 and late[1] > late[0] / 2 > 5, f"all against measured: 99% {ms} ms, slow {late}%"
         shown = v.until("the figures", lambda s: s["market"])["market"]["delay_us"]["most"]
         assert shown > ms[0] * 700, f"the page says {shown} us, it was {ms[0]} ms"
+
+        # One answer on the board is not what the logs say.
+        run.signal("engine", STOP)
+        with open(run.dir / "board", "r+b") as f:  # The first slot: its version, and then Quote in src/engine.hpp.
+            f.seek(8 + 40)
+            cost = int.from_bytes(f.read(8), "little")
+            f.seek(-8, os.SEEK_CUR)
+            f.write((cost + 1).to_bytes(8, "little"))
+        s = v.until("the wrong answer to show", lambda s: s["market"] and s["market"]["wrong"], 1)
+        assert s["market"]["cost"] is None, "a cost that the logs do not support"
+        run.signal("engine", CONT)
+        s = v.until("the next answers", lambda s: s["market"] and s["market"]["cost"], 5)
+        assert s["market"]["wrong"] == 1 and read_page(s)[0]["alarm"], s["market"]
+        v.honest(wrong=1)
         return {"99%_ms": ms, "over_100ms_%": late}
     finally:
         v.close()
@@ -301,6 +459,31 @@ def unproven(build):
         return {}
     finally:
         v.close()
+
+
+def page(build):
+    """What page.js shows gets no older than a second, also when the server says nothing more."""
+    part = lambda name, state: {"name": name, "state": state, "per_second": 5000, "share": 50, "entries": 9}  # noqa: E731
+    calm = {"tone": "calm", "text": "Fine.", "first_ms": 12, "busy": False}
+    state = {
+        "phase": "running", "coin": "BTC", "coins": ["BTC"], "recorded": False, "moments": {"recorder": calm, "leader": calm},
+        "parts": {"recorder": [part("Recorder A", "Working")], "leader": [part("Machine 1", "Leading")]},
+        "market": {"venues": [{"name": "Kraken", "from": "A", "bid": 1, "ask": 2}], "order": 1, "cost": 1234.5,
+                   "delay_us": {"half": 50, "most": 90}, "checked": 1, "wrong": 0, "age_ms": 700},
+        "venue": {"bids": [[4999, 5]], "asks": [[5001, 7]], "trades": [], "took_us": {"half": 80, "most": None},
+                  "per_second": 70, "age_ms": 0},
+    }  # fmt: skip
+    new, early, some, none, again, gone = read_page(state, 100, 500, 700, state, "gone")
+    assert (new["cost"], new["book"][0], new["orders"]) == ("$1,234.50", ["5,001", "7"], "70"), new
+    assert early == new, "the numbers went too early"
+    assert (some["cost"], some["delay-half"], some["orders"]) == ("–", "–", "70"), "prices of 1.3 s ago"
+    assert none["status"] == "This page has heard nothing for a second.", none
+    for side in ("recorder", "leader"):
+        (_, _, state, _, number), said = none[side]["parts"][0], none[side]["moment"][1:]
+        assert (state, number, said) == ("Not known", "–", ["–", "–"]), none
+    assert {none[k] for k in ("cost", "orders", "took-half", "messages")} <= {"–", "0"} and none["book"][0] == ["–"] * 2
+    assert again["cost"] == "$1,234.50" and gone["phase"] == "gone", (again, gone)
+    return {}
 
 
 def recording(build):
@@ -362,7 +545,7 @@ def processes():
     return out.stdout.splitlines()
 
 
-TESTS = {test.__name__: test for test in (buttons, outside, loss, slow, unproven, recording, stops)}
+TESTS = {test.__name__: test for test in (buttons, outside, stuck, loss, slow, unproven, page, recording, stops)}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
