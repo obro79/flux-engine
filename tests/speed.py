@@ -1,0 +1,65 @@
+"""Live delay at several speeds, and the freeze catcher against planted freezes.
+
+    python3 tests/speed.py delay | freezes
+
+Delay runs from when the fake exchange meant to send a message to when the
+answer was readable. Counting from the plan, not from the actual send, keeps a
+stall from hiding the messages that were stuck behind it.
+"""
+
+import json
+import subprocess
+import sys
+import time
+
+import break_it
+
+
+def delay(rate, seconds=6):
+    rig = break_it.Rig(count=rate * seconds, rate=rate, seed=3, engine=["--audit-every", "0"], checkpoints=False)
+    try:
+        rig.wait("the exchange to finish", rig.done, 60)
+        time.sleep(0.5)
+        rig.up["engine"].terminate()
+        rig.up["engine"].wait(10)
+        stats = json.loads((rig.dir / "stats").read_text())
+        us = {k: round(v / 1000, 1) for k, v in stats["sent_ns"].items() if k != "count"}
+        return {"rate": rate, "sent_to_answer_us": us, "exchange_late_ms": rig.summary["late_ms"]}
+    finally:
+        rig.close(False)
+
+
+def freezes():
+    caught = []
+    for planted in (150, 300, 1000, 5000):
+        rig = break_it.Rig(
+            count=60_000, rate=20_000, seed=4, checkpoints=False,
+            engine=["--stall-at", "30000", "--stall-us", str(planted)],
+        )  # fmt: skip
+        out = open(rig.dir / "freezes", "w+")
+        watcher = subprocess.Popen(
+            [rig.build / "tool", "watch", "--dir", rig.dir, "--over-us", "100"], stdout=out, stderr=rig.errors
+        )
+        try:
+            rig.wait("the exchange to finish", rig.done, 60)
+            time.sleep(0.3)
+            watcher.terminate()
+            watcher.wait(5)
+            out.seek(0)
+            seen = [json.loads(line) for line in out]
+            hit = [s for s in seen if s["log"] == "A" and s["record"] == 30000]
+            caught.append({"planted_us": planted, "caught": hit, "other_freezes_over_100us": len(seen) - len(hit)})
+        finally:
+            watcher.kill()
+            out.close()
+            rig.close(False)
+    return caught
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "delay":
+        for rate in (2_000, 10_000, 50_000, 100_000, 200_000):
+            print(json.dumps(delay(rate)), flush=True)
+    else:
+        for row in freezes():
+            print(json.dumps(row), flush=True)

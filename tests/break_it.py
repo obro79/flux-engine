@@ -1,0 +1,235 @@
+"""Breaks the running system on purpose, then checks what survived.
+
+    python3 tests/break_it.py            every test
+    python3 tests/break_it.py kill lie   the ones you name
+    python3 tests/break_it.py --seed 7   the same faults again
+
+The fake exchange writes down the true final books. Every test ends by
+comparing them with the C++ engine and with the separate Python version.
+"""
+
+import argparse
+import json
+import random
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import reference
+
+BUILD = Path(__file__).parent.parent / "build"
+
+
+class Rig:
+    def __init__(self, count, rate, seed, build=BUILD, engine=(), checkpoints=True, slow=False):
+        self.dir = Path(tempfile.mkdtemp(prefix="flux-"))
+        self.build, self.engine, self.count = build, list(engine), count
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = str(s.getsockname()[1])
+        self.errors = open(self.dir / "stderr", "w")
+        self.up = {}
+        self.exchange = subprocess.Popen(
+            [build / "exchange", "--port", self.port, "--seed", str(seed), "--rate", str(rate)]
+            + ["--count", str(count), "--truth", self.dir / "truth"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, text=True,
+        )  # fmt: skip
+        for name in ("A", "B", "engine", *(["checkpoint"] if checkpoints else [])):
+            self.start(name)
+        self.wait("the engine to start", lambda: "seq" in self.view())
+
+    def start(self, name):
+        if name in "AB":
+            command = [self.build / "recorder", "--name", name, "--port", self.port, "--file-mb", "8"]
+        elif name == "engine":
+            command = [self.build / "engine", "--audit-every", "200", "--stats", self.dir / "stats"]
+            command += self.engine
+        else:
+            command = [self.build / "tool", "checkpoint", "--every-ms", "200"]
+        self.up[name] = subprocess.Popen([*command, "--dir", self.dir], stderr=self.errors)
+
+    def kill(self, name):
+        self.up[name].send_signal(signal.SIGKILL)
+        assert self.up[name].wait() == -signal.SIGKILL, f"{name} died by itself: {self.log()}"
+
+    def say(self, text):
+        self.exchange.stdin.write(text + "\n")
+        self.exchange.stdin.flush()
+
+    def view(self):
+        out = subprocess.run([self.build / "tool", "view", "--dir", self.dir], capture_output=True, text=True)
+        return json.loads(out.stdout) if out.returncode == 0 else {"ready": 0}
+
+    def log(self):
+        self.errors.flush()
+        return (self.dir / "stderr").read_text()[-2000:]
+
+    def wait(self, what, test, seconds=60):
+        end = time.monotonic() + seconds
+        while not test():
+            for name, p in self.up.items():
+                assert p.poll() is None, f"{name} stopped: {self.log()}"
+            assert time.monotonic() < end, f"timed out waiting for {what}: {self.log()}"
+            time.sleep(0.005)
+
+    def done(self):
+        return (self.dir / "truth").exists() and self.exchange.poll() is None and self.finished()
+
+    def finished(self):
+        if not hasattr(self, "summary"):
+            self.summary = json.loads(self.exchange.stdout.readline())
+        return True
+
+    def stop(self):
+        """Lets both recorders and the engine catch up, then proves the run."""
+        self.wait("the exchange to finish", self.done, 120)
+        time.sleep(1.5)  # Time for a late snapshot request to be answered.
+        seen = [0]
+
+        def quiet():
+            before, seen[0] = seen[0], self.view().get("published")
+            time.sleep(0.3)
+            return before == seen[0] and self.view()["ready"]
+
+        self.wait("the engine to catch up", quiet)
+        # A recorder that stops politely marks its books unusable. Crash it
+        # instead, so the final books can be compared.
+        self.kill("A")
+        self.kill("B")
+        for name in ("engine", "checkpoint"):
+            if name in self.up:
+                self.up[name].terminate()
+                assert self.up[name].wait(10) == 0, f"{name} failed: {self.log()}"
+        self.exchange.terminate()
+        self.exchange.wait(10)
+        self.errors.flush()
+        out = subprocess.run([self.build / "tool", "verify", "--dir", self.dir], capture_output=True, text=True)
+        assert out.stdout, out.stderr
+        result = json.loads(out.stdout)
+        result["exchange"] = self.summary
+        result["stats"] = json.loads((self.dir / "stats").read_text())
+        truth = {}
+        for line in (self.dir / "truth").read_text().splitlines():
+            stream, src, *n = map(int, line.split())
+            pairs = [[n[i], n[i + 1]] for i in range(0, len(n), 2)]
+            truth[stream] = {"src": src, "bids": pairs[:25], "asks": pairs[25:]}
+        mine = {b.pop("stream"): b for b in result.pop("books")}
+        assert mine == truth, "the engine's final books differ from the exchange's"
+        assert result["answers_wrong"] == 0, "a replay gave a different answer"
+        slow = reference.check(self.dir)
+        assert slow["books"] == truth, "the Python version's final books differ"
+        assert slow["answers_wrong"] == 0, "the Python version disagrees with a published answer"
+        result["python_agreed_on"] = slow["answers_checked"]
+        assert slow["answers_checked"] > 20, "too few answers were checked to mean anything"
+        return result
+
+    def close(self, keep):
+        for p in [*self.up.values(), self.exchange]:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        self.errors.close()
+        if keep:
+            print(f"  kept {self.dir}")
+        else:
+            shutil.rmtree(self.dir)
+
+
+def kill(rig, rnd):
+    """Kill any one program, over and over, at random moments."""
+    kills = dict.fromkeys(rig.up, 0)
+    while not (rig.dir / "truth").exists():
+        name = rnd.choice(list(rig.up))
+        time.sleep(rnd.uniform(0.02, 0.15))
+        rig.kill(name)
+        kills[name] += 1
+        time.sleep(rnd.uniform(0, 0.1))
+        rig.start(name)
+        other = {"A": "B", "B": "A"}.get(name)
+        if other:  # Only one recorder may be down at a time. Wait for it to be recording again.
+            want = f"recorder {name}"
+            index = "AB".index(name)
+            before = rig.view()["seq"][index]
+            rig.wait(want, lambda i=index, b=before: rig.view()["ready"] and rig.view()["seq"][i] > b + 60)
+    result = rig.stop()
+    assert result["missing"] == 0, f"{result['missing']} messages lost"
+    assert min(kills.values()) > 0, kills
+    return {"kills": kills, **result}
+
+
+def lie(rig, rnd):
+    """Lose, damage and cut one feed at a time. No wrong price may pass as good."""
+    faults = 0
+    while not (rig.dir / "truth").exists():
+        name = rnd.choice("AB")
+        rig.say(rnd.choice([f"drop {name} {rnd.randint(1, 50)}", f"damage {name}", f"cut {name}"]))
+        faults += 1
+        time.sleep(0.35)  # Long enough for that copy to notice and refill.
+    result = rig.stop()
+    assert result["missing"] == 0, f"{result['missing']} messages lost"
+    assert result["broken_a"] + result["broken_b"] > 0, "no lost message was ever noticed"
+    return {"faults": faults, **result}
+
+
+def both(rig, rnd):
+    """Lose the same messages on both feeds. The loss must be reported, not hidden."""
+    time.sleep(0.5)
+    rig.say("drop A 400\ndrop B 400")
+    result = rig.stop()
+    assert result["missing"] > 0, "messages were lost from both copies and nobody said so"
+    assert result["broken_a"] > 0 and result["broken_b"] > 0
+    return result
+
+
+def freeze(rig, rnd):
+    """Freeze the engine for two seconds. It must catch up without losing anything."""
+    time.sleep(0.5)
+    rig.up["engine"].send_signal(signal.SIGSTOP)
+    time.sleep(2)
+    assert rig.view()["engine_age_ms"] > 1500, "a viewer could not tell the engine was frozen"
+    rig.up["engine"].send_signal(signal.SIGCONT)
+    result = rig.stop()
+    assert result["missing"] == 0 and result["broken_a"] + result["broken_b"] == 0
+    return result
+
+
+def flood(rig, rnd):
+    """Send far more than it can answer one by one. Keep everything, answer with the newest."""
+    result = rig.stop()
+    assert result["missing"] == 0
+    return result
+
+
+TESTS = {
+    "kill": (kill, dict(count=150_000, rate=30_000)),
+    "lie": (lie, dict(count=150_000, rate=20_000)),
+    "both": (both, dict(count=60_000, rate=30_000)),
+    "freeze": (freeze, dict(count=100_000, rate=30_000)),
+    "flood": (flood, dict(count=300_000, rate=5_000_000)),
+}
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("tests", nargs="*", metavar="test", help=", ".join(TESTS))
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--build", type=Path, default=BUILD)
+    parser.add_argument("--keep", action="store_true", help="keep each run's logs")
+    options = parser.parse_args()
+    failed = False
+    for name in options.tests or TESTS:
+        test, setup = TESTS[name]
+        rig = Rig(seed=options.seed, build=options.build, **setup)
+        try:
+            print(json.dumps({"test": name, "passed": True, **test(rig, random.Random(options.seed))}), flush=True)
+            rig.close(options.keep)
+        except Exception as error:
+            failed = True
+            print(json.dumps({"test": name, "passed": False, "why": f"{type(error).__name__}: {error}"}), flush=True)
+            rig.close(True)
+    sys.exit(failed)
