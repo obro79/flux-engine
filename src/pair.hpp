@@ -33,6 +33,7 @@
 //   says "either", its writer first checked that O had r. If it says "only O", then O
 //   had won once before, so ask the same question about that win. The first time O
 //   won there was no "only O" yet, so it had r.
+//   If L itself wins again, it has r on its own disk.
 //   Could O have stored r and cut it again before it won? A copy cuts a record only
 //   when a leader shows it another one in that place, and it no longer listens to
 //   leaders before L. So take the leaders after L in order. The first has r, as shown

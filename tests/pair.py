@@ -267,7 +267,7 @@ class Rig:
 
 def checksum(record):
     """Of a record in R, the way pair_load works out its digest."""
-    return zlib.crc32(record[7], zlib.crc32(record[3].to_bytes(8, "little")))
+    return zlib.crc32(record[-1], zlib.crc32(record[3].to_bytes(8, "little")))
 
 
 def summary(ms):
@@ -618,7 +618,7 @@ def readers(rig, rnd):
     records = list(reference.records(where, "R"))
     data, page = bytearray(files[1].read_bytes()), rnd.randrange(100, 800) * 4096
     seq, at = struct.unpack("<Q", data[8:16])[0] - 1, 0  # The last record before the bad page.
-    while (at := at + reference.HEADER.size + (len(records[seq][7]) + 7 & ~7)) <= page:
+    while (at := at + reference.HEADER.size + (len(records[seq][-1]) + 7 & ~7)) <= page:
         seq += 1
 
     def reader(stop, go):

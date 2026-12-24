@@ -6,10 +6,12 @@
 Each bug replaces one piece of text in a copy of src/. For the rules, sim_pair must
 fail within its own default number of runs. It is tried from three far apart first
 seeds, because one lucky seed proves little. pair_node, the second simulation with
-its fixed stories, is run once as well. For the program around the rules, one test
-of pair.py must fail. That one works on real processes, sockets and files.
+its fixed stories, is run once as well. One of the two must notice every time.
+For the program around the rules, one test of pair.py must fail. That one works on
+real processes, sockets and files.
 """
 
+# ruff: noqa: E501  A table of source lines reads best with one line for each.
 import json
 import re
 import shutil
@@ -20,7 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 FIRST = (1, 1_000_001, 2_000_001)
-RULES, LOG, FORMAT, PROGRAM = "pair.hpp", "pair_log.hpp", "pair_msg.hpp", "pair.cpp"
+RULES, LOG, FORMAT, FILES, PROGRAM = "pair.hpp", "pair_log.hpp", "pair_msg.hpp", "pair_files.hpp", "pair.cpp"
 # Four more were tried and are not here, because they turned out to be harmless.
 #   A voter answers a request for an old term: its answer carries the newer term,
 #   and the asker gives up when it sees that.
@@ -44,17 +46,17 @@ BUGS = [
     ("new leader starts at either", RULES, "    lose_place();\n    write_note(w, me_);\n  }\n  // Rule 3", "    lose_place();\n    write_note(w, kNobody);\n  }\n  // Rule 3"),
     ("says either without the old leader's records", RULES, "std::max(released_, floor_)", "released_"),
     ("says either at once", RULES, "match_ >= std::max(released_, floor_)", "true"),
-    ("releases alone before the witness agrees", RULES, "state_.note.only == me_ && agreed_ && !nearly", "state_.note.only == me_ && !nearly"),
+    ("releases alone before the witness agrees", RULES, "alone() && agreed_ && !nearly", "alone() && !nearly"),
     ("an old agreement counts for a new note", RULES, "agreed_ = m.note == state_.note;", "agreed_ = true;"),
-    ("releases before the partner confirms", RULES, "std::min(durable_, match_) : 0", "durable_ : 0"),
+    ("releases before the partner confirms", RULES, "std::min(durable_, match_));", "durable_);"),
     ("leader calls its records stored before the sync", RULES, "if (!waiting && durable_ < last()) flush(w);", "if (!waiting) durable_ = last();"),
     ("confirms records before storing them", RULES, "        put(w, h, data);\n        must_store_ = true;", "        put(w, h, data);"),
     ("copies onto a different past", RULES, " && log_.term_at(m.seq) == m.seq_term", ""),
     ("keeps its own record where the leader has another", RULES, "seq <= last() && log_.term_at(seq) == h.term", "seq <= last()"),
     ("follower calls records final that it lacks", RULES, "std::min(m.released, reply.seq)", "m.released"),
     ("counts a confirmation from an old term", RULES, "role_ == Leader && m.term == state_.term) confirmed", "role_ == Leader) confirmed"),
-    ("takes a repeated record twice", RULES, "h.n != log_.newest_from(from) + 1", "h.n > log_.newest_from(from) + 1"),
-    ("takes a record after a lost one", RULES, "h.n != log_.newest_from(from) + 1", "h.n <= log_.newest_from(from)"),
+    ("takes a repeated record twice", RULES, "n != newest_from(client) + 1", "n > newest_from(client) + 1"),
+    ("takes a record after a lost one", RULES, "n != newest_from(client) + 1", "n <= newest_from(client)"),
     ("a dropped record cannot come again", LOG, "newest_[log_.back().client] = log_.back().n - 1;", ""),
     ("does not sync at restart", RULES, "flush(w);  // Rule 1.", "must_store_ = false, durable_ = last();  // Rule 1."),
     ("synced mark written before the sync", RULES, "    w.flush();\n    w.append(stored_form(kSynced, {}));", "    w.append(stored_form(kSynced, {}));\n    w.flush();"),
@@ -62,22 +64,40 @@ BUGS = [
     ("a blank disk may lead", RULES, "if (!state_.blank) poll(w);", "poll(w);"),
     ("a blank disk is let in by any note", RULES, "state_.blank && m.blank == state_.blank && m.note.only == kNobody", "state_.blank && m.note.only == kNobody"),
     ("a blank disk is let in half filled", RULES, "m.blank == state_.blank && m.note.only == kNobody", "m.blank == state_.blank"),
-    ("a blank disk is let in without the witness", RULES, "here(w) && partner_counts() && match_", "here(w) && match_"),
-    ("what a blank disk stores counts at once", RULES, "partner_counts() ? std::min(durable_, match_) : 0", "std::min(durable_, match_)"),
+    ("a blank disk is let in without the witness", RULES, "!either && partner_counts() && match_", "!either && match_"),
+    ("what a blank disk stores counts at once", RULES, "if (partner_counts()) released_", "released_"),
     ("the lost disk's confirmations still count", RULES, "if (blank_) lose_place(), write_note(w, me_);", "if (blank_) write_note(w, me_);"),
+    ("all new disks get the same name", RULES, "state_.blank = config_.blank, save(w)", "state_.blank = config_.blank != 0, save(w)"),
+    ("does not notice that a new disk was replaced again", RULES, "if (m.blank != blank_) {", "if (!m.blank != !blank_) {"),
+    ("does not store that the disk was refilled", RULES, "state_.blank = 0, save(w);", "state_.blank = 0;"),
+    ("helps to replace a leader it can hear", RULES, "idle && may_lead(from, m.note)", "may_lead(from, m.note)"),
+    ("what a silent copy confirmed before still counts", RULES, "lose_place();\n      if (either) write_note(w, me_);", "if (either) lose_place(), write_note(w, me_);"),
+    ("a follower takes records too", RULES, "role_ != Leader || n != newest_from", "n != newest_from"),
 ]  # fmt: skip
 
 
 # The same, and the test of pair.py that must fail.
 REAL = [
-    ("starts on a journal with damaged synced bytes", PROGRAM, "if (pair::damaged(stored)) fail", "if (false) fail", "torn"),
+    ("starts on a journal with damaged synced bytes", FILES, "if (damaged(stored)) fail", "if (false) fail", "torn"),
     ("calls every bad place in the journal damage", FORMAT, "return stored.find(stored_form(kSynced, {}), whole(stored)) != std::string_view::npos;", "return whole(stored) < stored.size();", "torn"),
     ("does not sync at restart", RULES, "flush(w);  // Rule 1.", "must_store_ = false, durable_ = last();  // Rule 1.", "unsynced"),
     ("does not look at a newer note that is shown", RULES, " || (shown.newer_than(state_.note) && shown.allows(who))", "", "witness"),
     ("does not say that the witness is gone", PROGRAM, "now - node.heard_witness() < 2 * config.quiet", "true", "witness"),
     ("forgets that the disk is blank", PROGRAM, "while (rejoin && !config.blank)", "while (false)", "blank"),
-    ("looks only at the newest file of R", PROGRAM, "mend_released_log(args.str(\"dir\")), ", "", "holes"),
-    ("refuses without a word", PROGRAM, "    complaint_ = what, complained_ = now();\n    fprintf", "    complaint_ = what, complained_ = now();\n    if (false) fprintf", "big"),
+    ("does not check R at the start", PROGRAM, "    pair::mend_released_log(args.str(\"dir\"), node, file_bytes);\n", "", "holes"),
+    ("checks R only against itself", FILES, "if (!in_journal(node, r)) return", "if (false) return", "old_files"),
+    ("keeps nothing of an old R", FILES, "std::filesystem::create_hard_link(", "if (false) std::filesystem::create_hard_link(", "old_files"),
+    ("throws a damaged R away instead of writing it again", FILES, "log.seq() < end;", "end = 0, false;", "readers"),
+    ("only whole messages are a sign of life", PROGRAM, "if (peer && !l.in.empty()) send(l.id, {});", "", "slow_line"),
+    ("does not wait for a slow line", RULES, "sent_at_ < 2 * config_.quiet", "sent_at_ < config_.quiet / 2", "slow_line"),
+    ("uses a message with a wrong checksum", PROGRAM, "if (crc32(m.data(), m.size()) != f.crc) return", "if (false) return", "refusals"),
+    ("two programs may own one journal", FILES, "fd_ < 0 || flock(fd_, LOCK_EX | LOCK_NB)", "fd_ < 0", "refusals"),
+    ("a witness that lost its votes may vote again", PROGRAM, "if (rejoin && me == pair::kWitness)", "if (false)", "refusals"),
+    ("does not say that a disk is blank", PROGRAM, "return p.blank() ? \"following with", "return false ? \"following with", "refusals"),
+    ("does not say that nothing is released", PROGRAM, "return p.agreed() ? \"leading ALONE", "return true ? \"leading ALONE", "refusals"),
+    ("one name for the new disks of all starts", PROGRAM, "config.blank = u64(random()) << 32 | random()", "config.blank = 1", "blank"),
+    ("refuses without a word", PROGRAM, "    fprintf(stderr, \"pair %u: refused", "    if (false) fprintf(stderr, \"pair %u: refused", "big"),
+    ("says every time that it refused something", PROGRAM, "if (now() - complained_ < 1'000'000'000) return void(unsaid_++);", "", "big"),
     ("no message over 4 MB", FORMAT, "kMaxMessage = kBatch + kMaxRecord + 1024", "kMaxMessage = 4 << 20", "big"),
 ]  # fmt: skip
 
@@ -96,12 +116,20 @@ def plant(name, file, right, wrong):
 
 def make(box, *programs):
     # Without -Werror: a planted bug often leaves something unused.
-    subprocess.run(["make", "-s", "-j4", "FLAGS=-std=c++20 -O2 -pthread -march=native", *(f"build/{p}" for p in programs)], cwd=box, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(
+        ["make", "-s", "-j4", "FLAGS=-std=c++20 -O2 -pthread -march=native", *(f"build/{p}" for p in programs)],
+        cwd=box,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 def runs_until_found(box, first):
     """How many runs were needed by the first part of sim_pair that found it, and what it said."""
-    with subprocess.Popen([box / "build/sim_pair", "--first", str(first)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as p:
+    with subprocess.Popen(
+        [box / "build/sim_pair", "--first", str(first)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    ) as p:
         for line in p.stdout:
             if found := re.search(r"^(.*): seed (\d+) FAILS: (.*)", line):
                 p.kill()  # It would go on to cut the failure down.
@@ -119,11 +147,12 @@ def simulated(box):
     node = subprocess.run([box / "build/pair_node"], capture_output=True, text=True, timeout=600)
     said = re.search(r"^FAIL (.*)", node.stdout, re.M)
     counts = " / ".join("never" if runs is None else f"{runs:,}" for runs, _ in tries)
-    return tries[-1][0], f"sim_pair, runs: {counts}. {tries[0][1]}\n    pair_node: {said[1] if said else 'not found'}"
+    found = tries[-1][0] or said
+    return found, f"sim_pair, runs: {counts}. {tries[0][1]}\n    pair_node: {said[1] if said else 'not found'}"
 
 
 def for_real(box, test):
-    make(box, "pair", "pair_load")
+    make(box, "pair", "pair_load", "pair_reader")
     ran = subprocess.run([sys.executable, "-B", box / "tests/pair.py", test], capture_output=True, text=True)
     why = json.loads(ran.stdout.splitlines()[0]).get("why", "NOT FOUND").replace("\n", " ")
     for kept in re.findall(r"kept (.*)", ran.stdout):
