@@ -12,6 +12,8 @@ $(OUT)/%: src/%.cpp $(wildcard src/*.hpp)
 $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
+demo: all
+	python3 demo/server.py
 clean:
 	rm -rf build build-asan
-.PHONY: all clean
+.PHONY: all clean demo
