@@ -309,11 +309,19 @@ class Stage:
         # A message can look lost when one recorder has not got to it yet. So let
         # both catch up, and look again before saying it.
         if new and new["missing"] > (self.check["missing"] if self.check else 0):
+            before = self.holes(run)
             catch_up(run)
             new = self.verify(run)
+            if self.holes(run) != before:  # A new one. The other copy may still be on its way, so ask the next check.
+                new = None
         if new:
             self.accept(new)
         return time.monotonic() - began
+
+    @staticmethod
+    def holes(run):
+        """How many message numbers each recorder has jumped over so far."""
+        return [log.skipped for log in run.read().values()]
 
     def accept(self, new):
         with self.lock:
