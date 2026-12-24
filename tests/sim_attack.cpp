@@ -82,7 +82,7 @@ Scenario torn_fifth(u32 kinds) {
 int explored(std::vector<const char*> args) {
   Scenario s{"broken at every seed from 2", 2, {}, {}, {}};
   s.body = [](Sim& sim) {
-    sim.add("batch", [] { return std::make_unique<Batch>(); });
+    for (int i = 0; i < 2; i++) sim.add("batch", [] { return std::make_unique<Batch>(); });
     while (sim.step(kMs)) {}
     sim.check(sim.seed() < 2, "broken");
   };
