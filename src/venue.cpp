@@ -140,6 +140,24 @@ int main(int argc, char** argv) try {
   LogWriter log(dir, 'V', u64(args.num("file-mb")) << 20);  // Also cuts off a half-written last record.
   Real world(int(args.num("port")), log, int(args.num("feed-port-a")), int(args.num("feed-port-b")));
   RepairWorld helper(int(args.num("repair-port")));
+  // Started before our own replay, so that both catch up at the same time.
+  std::atomic<bool> done{false};
+  std::thread second([&] {
+    try {
+      repair(dir, helper, done);
+    } catch (const std::exception& e) {
+      fprintf(stderr, "venue repair: %s\n", e.what());
+      _exit(1);  // Never run on without a repair service.
+    }
+  });
+  struct Finish {  // However this function ends, the thread ends first.
+    std::atomic<bool>& done;
+    std::thread& thread;
+    ~Finish() {
+      done = true;
+      thread.join();
+    }
+  } finish{done, second};
   VenueNode venue;
   {
     LogReader old(dir, 'V');
@@ -152,15 +170,6 @@ int main(int argc, char** argv) try {
   world.die_at = args.str("die-at"), world.die_on = u64(args.num("die-on")), world.logged = 0;
   fprintf(stderr, "venue: ready after %llu records%s%s\n", (unsigned long long)log.seq(), log.damage().empty() ? "" : ". DAMAGED log cut, copy kept at ", log.damage().c_str());
 
-  std::atomic<bool> done{false};
-  std::thread second([&] {
-    try {
-      repair(dir, helper, done);
-    } catch (const std::exception& e) {
-      fprintf(stderr, "venue repair: %s\n", e.what());
-      _exit(1);  // Never run on without a repair service.
-    }
-  });
   const bool spin = args.num("spin");
   const i64 sync_ns = args.num("sync-ms") * 1'000'000;
   i64 synced = fine_ns();
@@ -173,8 +182,6 @@ int main(int argc, char** argv) try {
     world.door.flush();
     world.die("after-send");
   }
-  done = true;
-  second.join();
   log.sync();
   printf("{\"commands\":%llu,\"changes\":%llu,\"unsent\":%llu,\"kicked\":%llu}\n", (unsigned long long)world.logged, (unsigned long long)venue.changes(),
          (unsigned long long)world.unsent, (unsigned long long)world.door.kicked);
