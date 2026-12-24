@@ -28,7 +28,10 @@ BUILD = Path(__file__).parent.parent / "build"
 COMMAND = struct.Struct("<qQQIIHBBI")  # t id target price qty trader act side magic
 REPORT = struct.Struct("<QqQQQIIHBBBBHII")
 CHANGE = struct.Struct("<BBBBIQIIq")
-Report = collections.namedtuple("Report", "number t order request qty price open trader what why side maker zero magic more")
+Report = collections.namedtuple(
+    "Report",
+    "number t order request qty price open trader what why side maker zero magic more",
+)
 assert (COMMAND.size, REPORT.size, CHANGE.size) == (40, 64, 32)
 MAGIC = 0x31444D43
 LIMIT, MARKET, IOC, POST_ONLY, CANCEL, REPLACE, LOGIN = range(7)
@@ -51,17 +54,27 @@ class Rig:
         self.dir, self.build = Path(tempfile.mkdtemp(prefix="flux-venue-")), build
         self.port, *others = free_ports(4)
         self.ports = ["--port", self.port]
-        for name, port in zip(("--repair-port", "--feed-port-a", "--feed-port-b"), others):
+        for name, port in zip(("--repair-port", "--feed-port-a", "--feed-port-b"), others, strict=True):
             self.ports += [name, port]
         self.errors = open(self.dir / "stderr", "w")
         self.watchers = {}
         self.start()
 
     def run(self, program, *options, **kw):
-        return subprocess.Popen([str(x) for x in (self.build / program, *self.ports, *options)], stderr=self.errors, **kw)
+        return subprocess.Popen(
+            [str(x) for x in (self.build / program, *self.ports, *options)], stderr=self.errors, **kw
+        )
 
     def start(self, *options):
         self.venue = self.run("venue", "--dir", self.dir / "log", "--file-mb", 1, *options)
+
+    def ready(self):
+        while True:
+            try:
+                return socket.create_connection(("127.0.0.1", self.port), 5).close()
+            except ConnectionRefusedError:
+                assert self.venue.poll() is None, f"the exchange stopped: {self.log()}"
+                time.sleep(0.01)
 
     def kill(self):
         self.venue.kill()
@@ -69,7 +82,9 @@ class Rig:
 
     def watch(self, name, *options):
         out = open(self.dir / f"{name}.json", "w")
-        self.watchers[name] = self.run("venue_client", "--role", "watch", "--record", self.dir / name, *options, stdout=out)
+        self.watchers[name] = self.run(
+            "venue_client", "--role", "watch", "--record", self.dir / name, *options, stdout=out
+        )
 
     def log(self):
         self.errors.flush()
@@ -77,7 +92,8 @@ class Rig:
 
     def audit(self):
         """Replays the log from nothing, with the exchange gone."""
-        out = subprocess.run([self.build / "venue", "--dir", self.dir / "log", "--audit", self.dir / "truth"], capture_output=True, text=True)
+        command = [self.build / "venue", "--dir", self.dir / "log", "--audit", self.dir / "truth"]
+        out = subprocess.run(command, capture_output=True, text=True)
         assert out.returncode == 0, out.stderr
         read = lambda name: (self.dir / f"truth.{name}").read_bytes()  # noqa: E731
         self.commands = collections.defaultdict(list)
@@ -238,12 +254,20 @@ def settle(rig, crowd):
         assert seen["next"] == truth["changes"] + 1, f"{name} stopped at {seen['next']} of {truth['changes']}"
         assert seen.pop("book") == rig.book, f"{name} ended with another book"
         record = (rig.dir / name).read_bytes()
-        numbers = [struct.unpack_from("<Q", record, at)[0] for at in range(0, len(record), 40)]
-        breaks = sum(b != a + 1 for a, b in zip(numbers, numbers[1:]))
-        assert breaks <= seen["jumps"], f"{name} skipped or repeated a change"
-        for i, n in enumerate(numbers):
-            assert record[i * 40 + 8 : i * 40 + 40] == rig.changes[(n - 1) * 32 : n * 32], f"{name} saw a wrong change {n}"
-        truth["watchers"][name] = {k: seen[k] for k in ("used", "repeated", "thrown", "asked", "jumps")} | {"from": numbers[0] if numbers else 0}
+        numbers, at, jumps = [], None, -1  # The first snapshot is joining, not jumping.
+        for i in range(0, len(record), 40):
+            (n,), change = struct.unpack_from("<Q", record, i), record[i + 8 : i + 40]
+            if change[1] == 255:
+                assert at is None or n > at, f"{name} went back to a snapshot from the past"
+                at, jumps = n, jumps + 1
+                continue
+            assert at is not None and n == at + 1, f"{name} saw change {n} after {at}"
+            assert change == rig.changes[(n - 1) * 32 : n * 32], f"{name} saw a wrong change {n}"
+            at = n
+            numbers.append(n)
+        assert jumps == seen["jumps"]
+        truth["watchers"][name] = {k: seen[k] for k in ("used", "repeated", "thrown", "asked", "jumps")}
+        truth["watchers"][name]["from"] = numbers[0] if numbers else 0
     return truth
 
 
@@ -271,7 +295,8 @@ def kill(rig, rnd):
     point = [""]
     crowd = play(rig, rnd, 150_000, during)
     assert len(how) == 4, how
-    return {"kills": how, "logins": sum(t.logins for t in crowd), "refused": sum(t.refused for t in crowd), **settle(rig, crowd)}
+    counts = {"kills": how, "logins": sum(t.logins for t in crowd), "refused": sum(t.refused for t in crowd)}
+    return {**counts, **settle(rig, crowd)}
 
 
 def lose(rig, rnd):
@@ -296,10 +321,17 @@ def lose(rig, rnd):
 
 def rude(rig, rnd):
     """Nonsense, stolen names, old connections and readers who never read."""
-    call = lambda: socket.create_connection(("127.0.0.1", rig.port), 5)  # noqa: E731
-    say = lambda s, act, number, who=9, target=0: s.sendall(COMMAND.pack(0, number, target, 5000, 1, who, act, 0, MAGIC))  # noqa: E731
-    hear = lambda s: Report._make(REPORT.unpack(s.recv(64, socket.MSG_WAITALL)))  # noqa: E731
-    time.sleep(0.3)
+
+    def call():
+        return socket.create_connection(("127.0.0.1", rig.port), 5)
+
+    def say(s, act, number, who=9, target=0):
+        s.sendall(COMMAND.pack(0, number, target, 5000, 1, who, act, 0, MAGIC))
+
+    def hear(s):
+        return Report._make(REPORT.unpack(s.recv(64, socket.MSG_WAITALL)))
+
+    rig.ready()
     a = call()
     say(a, LIMIT, 1)
     assert hear(a).why == NOT_LOGGED_IN
@@ -348,7 +380,8 @@ if __name__ == "__main__":
     for name in options.tests or TESTS:
         rig = Rig(options.build)
         try:
-            print(json.dumps({"test": name, "passed": True, **TESTS[name](rig, random.Random(options.seed))}), flush=True)
+            result = TESTS[name](rig, random.Random(options.seed))
+            print(json.dumps({"test": name, "passed": True, **result}), flush=True)
             rig.close(options.keep)
         except Exception as error:
             failed = True
