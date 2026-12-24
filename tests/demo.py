@@ -220,7 +220,8 @@ def one_part(v):
         assert f["proof"]["lost_here"] == 0, f
         if what == "rate":
             assert f["fastest"] > 0.7 * int(to), f
-            v.until("the usual rate", lambda s: s.get("rate") == programs.NORMAL, 5)
+            # The faster one can end the run too, and its rate with it. Then the state has none.
+            v.until("the usual rate", lambda s: s.get("rate", programs.NORMAL) == programs.NORMAL, 5)
         else:
             key = "noticed_ms" if what == "drop" else "recovered_ms"
             assert 0 < f[key] < 2000, f"{f}"
