@@ -148,6 +148,9 @@ def buttons(build):
         assert v.press("coin", "ETH")[0] == 200
         s = v.until("ETH", lambda s: s["coin"] == "ETH" and s["market"])
         assert s["market"]["order"] == 10 and 13_000 < s["market"]["cost"] < 17_000, s["market"]
+        end = time.monotonic() + 1
+        while time.monotonic() < end:  # Asking the engine must not disturb what the page looks at.
+            run.view()
 
         # The exchange stops, so the engine's last answer must be the end of both logs.
         run.signal("exchange", STOP)
