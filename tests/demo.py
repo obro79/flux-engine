@@ -31,6 +31,8 @@ import stage  # noqa: E402
 
 
 class Visitor:
+    left = False
+
     def __init__(self, build):
         self.server = server.serve(0, build)
         self.port, self.stage = self.server.server_port, self.server.stage
@@ -40,15 +42,15 @@ class Visitor:
         self.until("a first check", lambda s: s["phase"] == "running")
 
     def follow(self):
-        c = http.client.HTTPConnection("127.0.0.1", self.port)
-        c.request("GET", "/live")
-        try:
-            for line in c.getresponse():
-                if line.startswith(b"data: "):
-                    self.state = json.loads(line[6:])
-                    self.states.append(self.state)
-        except (OSError, http.client.HTTPException):
-            pass  # The server was stopped.
+        while not self.left:  # A browser connects again too.
+            c = http.client.HTTPConnection("127.0.0.1", self.port)
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                c.request("GET", "/live")
+                for line in c.getresponse():
+                    if line.startswith(b"data: "):
+                        self.state = json.loads(line[6:])
+                        self.states.append(self.state)
+            time.sleep(0.1)
 
     def until(self, what, test, seconds=60):
         end = time.monotonic() + seconds
@@ -86,6 +88,7 @@ class Visitor:
         return f
 
     def close(self):
+        self.left = True
         children = list(self.stage.run.up.values()) if self.stage.run else []
         folder = self.stage.run.dir if self.stage.run else None
         self.stage.close()
@@ -589,9 +592,34 @@ def reads_log():
         path.write_bytes(text + record(11, 110, 10, 3, frame) + bytes(200))
         try:
             programs.Log(Path(temp), "A").read()
+            raise AssertionError("a jump in the record numbers passed unseen")
         except RuntimeError:
-            return {}
-    raise AssertionError("a jump in the record numbers passed unseen")
+            pass
+        # Longer than one chunk, and then a second file.
+        many = b"".join(record(i, i, i, 0, frame) for i in range(1, 3001))
+        path.write_bytes(many + b"\xff" * 8 + bytes(200))
+        (Path(temp) / "A-00000002.log").write_bytes(record(3001, 9, 3001, 0, frame) + bytes(200))
+        log = programs.Log(Path(temp), "A")
+        log.read()
+        assert (log.seq, log.skipped) == (3001, 0), vars(log)
+        # The second record is finished between the two reads. Only the first may be used for now.
+        path.write_bytes(record(1, 1, 1, 0, frame) + bytes(200))
+        real = os.pread
+
+        def pread(*args):
+            before = real(*args)
+            path.write_bytes(record(1, 1, 1, 0, frame) + record(2, 2, 2, 0, frame) + bytes(200))
+            return before
+
+        log, programs.os.pread = programs.Log(Path(temp), "A"), pread
+        try:
+            log.read()
+            assert log.seq == 1, log.seq
+            log.read()
+            assert log.seq == 2, log.seq
+        finally:
+            programs.os.pread = real
+    return {}
 
 
 def pretend_run(**has):
@@ -680,7 +708,7 @@ def stop_while(build, press, wait, signals):
             time.sleep(0.005)
         with contextlib.suppress(subprocess.TimeoutExpired):
             p.wait(30)
-        stuck = p.poll() is None
+        stuck, v.left = p.poll() is None, True
         p.kill()  # The helper then stops the rest.
         p.wait()
         # A normal stop is clean by the time it is over. Only after kill -9 is there a helper to wait for.

@@ -5,7 +5,7 @@ Nothing here decides anything. It starts programs, stops them, and reads facts.
 
 import contextlib
 import json
-import mmap
+import os
 import shutil
 import signal
 import socket
@@ -26,6 +26,7 @@ FILE_MB = 4  # "tool verify" searches the whole empty end of a file for lost pag
 HEAD = struct.Struct("<IIQqqQHBBI")
 FRAME, SNAPSHOT, OPEN = 1, 2, 3
 NOT_YET, NEXT_FILE = 0, 2**64 - 1  # What the first eight bytes can say instead of a record.
+CHUNK = 1 << 16
 
 
 def now_ns():
@@ -55,7 +56,7 @@ class Log:
 
     def __init__(self, folder, name):
         self.folder, self.name = folder, name
-        self.map, self.index, self.at, self.seq = None, 1, 0, 0
+        self.file, self.index, self.at, self.seq = None, 1, 0, 0
         self.messages = 0  # Real ones. Notes, ticks and fresh lists do not count.
         self.skipped = 0  # Message numbers this copy never got.
         self.number = [0] * MARKETS  # The newest message number of each market.
@@ -67,30 +68,41 @@ class Log:
 
     def open(self, index):
         try:
-            with open(self.folder / f"{self.name}-{index:08}.log", "rb") as f:
-                self.map = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-        except (FileNotFoundError, ValueError):  # Not made yet, or made but still empty.
+            file = open(self.folder / f"{self.name}-{index:08}.log", "rb", buffering=0)  # noqa: SIM115
+        except FileNotFoundError:
             return False
-        self.index, self.at = index, 0
+        if os.fstat(file.fileno()).st_size < 8:  # Made, but still empty.
+            return False
+        self.file, self.index, self.at = file, index, 0
         return True
 
     def read(self):
-        """Reads up to the end of what is written so far."""
-        while self.map or self.open(1):
-            room = self.at + 8 <= len(self.map)
-            word = int.from_bytes(self.map[self.at : self.at + 8], "little") if room else NEXT_FILE
-            if word == NOT_YET:
-                return
-            if word == NEXT_FILE:
-                if not self.open(self.index + 1):
+        """Reads up to the end of what is written so far.
+
+        The recorder writes the first eight bytes of a record last, so if they
+        are there the rest is too. One read could still copy the rest a moment
+        before them. So read twice: the first says which records are finished,
+        and the second says what is in them. (Python's mmap would do for this,
+        but on a Mac it saves the whole file to disk and stops every thread.)
+        """
+        while self.file or self.open(1):
+            start = self.at
+            finished, data = (os.pread(self.file.fileno(), CHUNK, start) for _ in range(2))
+            while (here := self.at - start) + HEAD.size <= CHUNK:
+                word = finished[here : here + 8]
+                word = int.from_bytes(word, "little") if len(word) == 8 else NEXT_FILE  # No room for another.
+                if word == NOT_YET:
                     return
-                continue
-            length, _, seq, t, _, number, market, kind, _, _ = HEAD.unpack_from(self.map, self.at)
-            if seq != self.seq + 1:
-                raise RuntimeError(f"log {self.name} jumps from record {self.seq} to {seq}")
-            self.seq = seq
-            self.at += HEAD.size + (length + 7 & ~7)
-            self.note(kind, market, number, t)
+                if word == NEXT_FILE:
+                    if not self.open(self.index + 1):
+                        return
+                    break
+                length, _, seq, t, _, number, market, kind, _, _ = HEAD.unpack_from(data, here)
+                if seq != self.seq + 1:
+                    raise RuntimeError(f"log {self.name} jumps from record {self.seq} to {seq}")
+                self.seq = seq
+                self.at += HEAD.size + (length + 7 & ~7)
+                self.note(kind, market, number, t)
 
     def note(self, kind, market, number, t):
         if kind == OPEN:
