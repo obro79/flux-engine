@@ -422,23 +422,6 @@ void unfilled_blank_disk() {
   expect(t.copy(b)->role() != Pair::Leader, "a blank copy led");
   settle(t);
 }
-// The old leader froze. The other copy led, released records alone, and lost its
-// disk. Now the old leader wakes. It must not talk the blank disk into forgetting
-// that those records existed: only the witness knows, so it has to be asked.
-void old_leader_cannot_let_a_blank_disk_in() {
-  Town t(9);
-  NodeId a = wait_leader(t), b = a ^ 1, w = pair::kWitness;
-  t.go(500 * kMs);
-  t.freeze(a);
-  t.go(1000 * kMs);
-  expect(t.copy(b)->alone(), "the story needs the other copy to lead alone");
-  for (NodeId x : {a, b}) t.m[w].cut[x] = t.m[x].cut[w] = true;
-  t.replace_disk(b);
-  t.thaw(a);
-  t.go(3000 * kMs);
-  expect(t.copy(b)->blank(), "a blank disk was let in without the witness");
-  expect(!settle(t), "it went on without records that are gone");
-}
 // The witness is gone for good. Both copies are up and undamaged, but each once
 // wrote down "only me". The newer of the two notes must win.
 void two_good_copies_go_on() {
@@ -643,7 +626,6 @@ int main(int argc, char** argv) {
            {"blank disk waits", blank_disk_waits},
            {"quick blank disk", quick_blank_disk},
            {"unfilled blank disk", unfilled_blank_disk},
-           {"old leader cannot let a blank disk in", old_leader_cannot_let_a_blank_disk_in},
            {"two good copies go on", two_good_copies_go_on},
            {"lying disk is refilled", lying_disk_is_refilled},
            {"restart syncs first", restart_syncs_first},

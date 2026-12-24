@@ -139,9 +139,9 @@ std::string words(std::string_view t) {
   return s;
 }
 
-enum Extra { Nothing, StaysDead, NewDisk };
+enum Extra { Nothing, StaysDead, NewDisk, NewDisk1 };  // NewDisk1: copy 1, the first time it restarts.
 Scenario scenario(Extra extra) {
-  constexpr const char* name[]{"pair", "pair, one machine may never return", "pair, one copy gets a blank disk"};
+  constexpr const char* name[]{"pair", "pair, one machine may never return", "pair, one copy gets a blank disk", ""};
   Scenario s{name[extra], 5, {}, {}, {}};
   s.plan.active = 4 * kSec;
   s.plan.calm = 4 * kSec;
@@ -152,8 +152,8 @@ Scenario scenario(Extra extra) {
   s.body = [plan = s.plan, extra](Sim& sim) {
     sim.describe = words;
     Watch watch;
-    u64 starts = 0, loses_disk_at = 2 + mix(sim.seed(), 0xD15C) % 3;  // The first start is not a restart.
-    const NodeId unlucky = extra == NewDisk ? NodeId(mix(sim.seed(), 0xD15D) % 2) : pair::kNobody;
+    u64 starts = 0, loses_disk_at = 2 + (extra == NewDisk ? mix(sim.seed(), 0xD15C) % 3 : 0);  // The first start is not a restart.
+    const NodeId unlucky = extra == NewDisk ? NodeId(mix(sim.seed(), 0xD15D) % 2) : extra == NewDisk1 ? 1 : pair::kNobody;
     // What pair.cpp does before the rules see the stored bytes.
     auto mend = [&](NodeId i, std::string_view stored) -> size_t {
       if (i == unlucky && ++starts == loses_disk_at) return watch.replaced = true, 0;
@@ -266,6 +266,34 @@ Scenario winner_dies() {
   };
   return s;
 }
+// Copy 1 gets a blank disk while the witness is cut off and still says "either".
+// Half the leader's messages are lost, and it dies while filling the new disk.
+Scenario dies_while_filling() {
+  Scenario s = scenario(NewDisk1);
+  s.name = "pair, the leader dies while filling a blank disk";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    i64 t = 500 * kMs + r(1, 1'000'000), back = t + 10 * kMs, dies = back + r(2, 60'000);
+    return std::vector<Fault>{{Split, 0, 2, t - 100 * kMs, dies, 0, 1},
+                              {Kill, 1, 0, t, back, 0, mix(seed, 3)},
+                              {Lose, 0, 1, back, dies, 500, mix(seed, 4)},
+                              {Kill, 0, 1, dies, dies + 2 * kSec, 0, mix(seed, 5)}};
+  };
+  return s;
+}
+// Copy 0 leads and is cut off. Copy 1 leads, releases records alone and loses its
+// disk. Now copy 0 hears copy 1 again and still believes it leads. Only the witness
+// knows better, and that link is still cut. Copy 0 must not let the blank disk in.
+Scenario old_leader_finds_blank_disk() {
+  Scenario s = scenario(NewDisk1);
+  s.name = "pair, an old leader finds a blank disk";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    i64 t = 500 * kMs + r(1, 1'000'000), dies = t + 280 * kMs + r(2, 90'000), back = dies + 5 * kMs;
+    return std::vector<Fault>{{Split, 0, 1, t, back, 0, 1}, {Split, 0, 2, t, back + kSec, 0, 1}, {Kill, 1, 0, dies, back, 0, mix(seed, 3)}};
+  };
+  return s;
+}
 }  // namespace
 
 int main(int n, char** a) {
@@ -285,6 +313,8 @@ int main(int n, char** a) {
   look(late_note(), 20'000);
   look(late_confirmation(), 20'000);
   look(winner_dies(), 20'000);
+  look(dies_while_filling(), 20'000);
+  look(old_leader_finds_blank_disk(), 20'000);
   look(scenario(Nothing), 100'000);
   look(scenario(StaysDead), 100'000);
   look(scenario(NewDisk), 100'000);

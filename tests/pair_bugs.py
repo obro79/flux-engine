@@ -44,7 +44,7 @@ BUGS = [
     ("says either at once", RULES, "match_ >= std::max(released_, floor_)", "true"),
     ("releases alone before the witness agrees", RULES, "state_.note.only == me_ && agreed_ && !nearly", "state_.note.only == me_ && !nearly"),
     ("an old agreement counts for a new note", RULES, "agreed_ = m.note == state_.note;", "agreed_ = true;"),
-    ("releases before the partner confirms", RULES, "std::min(durable_, match_)", "durable_"),
+    ("releases before the partner confirms", RULES, "std::min(durable_, match_) : 0", "durable_ : 0"),
     ("leader calls its records stored before the sync", RULES, "if (!waiting && durable_ < last()) flush(w);", "if (!waiting) durable_ = last();"),
     ("confirms records before storing them", RULES, "        put(w, h, data);\n        must_store_ = true;", "        put(w, h, data);"),
     ("copies onto a different past", RULES, " && log_.term_at(m.seq) == m.seq_term", ""),
@@ -60,7 +60,8 @@ BUGS = [
     ("a blank disk may lead", RULES, "if (!state_.blank) poll(w);", "poll(w);"),
     ("a blank disk is let in by any note", RULES, "state_.blank && m.blank == state_.blank && m.note.only == kNobody", "state_.blank && m.note.only == kNobody"),
     ("a blank disk is let in half filled", RULES, "m.blank == state_.blank && m.note.only == kNobody", "m.blank == state_.blank"),
-    ("a blank disk is let in without the witness", RULES, " && (!blank_ || agreed_)", ""),
+    ("a blank disk is let in without the witness", RULES, "here(w) && partner_counts() && match_", "here(w) && match_"),
+    ("what a blank disk stores counts at once", RULES, "partner_counts() ? std::min(durable_, match_) : 0", "std::min(durable_, match_)"),
     ("the lost disk's confirmations still count", RULES, "if (blank_) lose_place(), write_note(w, me_);", "if (blank_) write_note(w, me_);"),
 ]  # fmt: skip
 

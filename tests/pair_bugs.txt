@@ -1,0 +1,102 @@
+Written by tests/pair_bugs.py. 33 bugs, one line each. Runs sim_pair needed to find it,
+starting at seeds 1, 1,000,001, 2,000,001, and what it said the first time.
+
+votes twice in one term
+    sim_pair, runs: 25 / 31 / 19. pair, witness killed between two votes: two leaders in one term
+    pair_node: seed 90: two leaders in term 2
+vote not stored
+    sim_pair, runs: 234 / 640 / 162. pair, witness killed between two votes: two leaders in one term
+    pair_node: vote survives: it forgot its vote
+counts a vote from an old term
+    sim_pair, runs: 176 / 129 / 124. pair, a vote from an old term arrives late: two leaders in one term
+    pair_node: not found
+votes against the note
+    sim_pair, runs: 1 / 1 / 1. pair, witness restarted then lost: a new leader lacks released records
+    pair_node: seed 3: a new leader lacks released record 553
+believes an older note that is shown
+    sim_pair, runs: 1 / 1 / 1. pair, witness restarted then lost: a new leader lacks released records
+    pair_node: seed 3: a new leader lacks released record 553
+does not look at a newer note that is shown
+    sim_pair, runs: 20,011 / 14,882 / 7,981. pair, one machine may never return: it healed but some writes never finished
+    pair_node: seed 34: stuck: 899 of 1937 came out after everything healed
+notes compared without their term
+    sim_pair, runs: 24,119 / 7,752 / 11,983. pair: a new leader lacks released records
+    pair_node: seed 230: a new leader lacks released record 27
+an older note replaces a newer one
+    sim_pair, runs: 1 / 1 / 1. pair, an old note arrives late: a new leader lacks released records
+    pair_node: seed 43: a new leader lacks released record 129
+follower does not store the note
+    sim_pair, runs: 1 / 1 / 1. pair, witness restarted then lost: a new leader lacks released records
+    pair_node: seed 3: a new leader lacks released record 553
+leader does not store the note
+    sim_pair, runs: 2 / 2 / 1. pair, an old note arrives late: a new leader lacks released records
+    pair_node: seed 8: a new leader lacks released record 49
+new leader starts at either
+    sim_pair, runs: never. NOT FOUND
+    pair_node: not found
+says either without the old leader's records
+    sim_pair, runs: never. NOT FOUND
+    pair_node: not found
+says either at once
+    sim_pair, runs: 42 / 13 / 21. pair, a new leader dies at once: a new leader lacks released records
+    pair_node: seed 29: a new leader lacks released record 1688
+releases alone before the witness agrees
+    sim_pair, runs: 2,684 / 3,311 / 11. pair, a vote from an old term arrives late: a new leader lacks released records
+    pair_node: seed 31: a new leader lacks released record 478
+an old agreement counts for a new note
+    sim_pair, runs: 571 / 428 / 568. pair: a released record was replaced
+    pair_node: not found
+releases before the partner confirms
+    sim_pair, runs: 2,684 / 3,311 / 271. pair, a vote from an old term arrives late: a new leader lacks released records
+    pair_node: seed 6: a new leader lacks released record 131
+releases before its own disk
+    sim_pair, runs: never. NOT FOUND
+    pair_node: not found
+confirms records before storing them
+    sim_pair, runs: 109 / 49 / 272. pair: a new leader lacks released records
+    pair_node: seed 1: a new leader lacks released record 1
+copies onto a different past
+    sim_pair, runs: 401 / 20,737 / 568. pair: a released record was replaced
+    pair_node: two pasts: two machines released different records as number 702
+keeps its own record where the leader has another
+    sim_pair, runs: 2,684 / 3,311 / 271. pair, a vote from an old term arrives late: a released record was replaced
+    pair_node: seed 10: two machines released different records as number 179
+follower calls records final that it lacks
+    sim_pair, runs: 2 / 3 / 3. pair, witness restarted then lost: released more than it has
+    pair_node: not found
+counts a confirmation from an old term
+    sim_pair, runs: 42,214 / never. pair: it healed but a copy is still behind
+    pair_node: not found
+takes a repeated record twice
+    sim_pair, runs: 1 / 1 / 1. pair, witness restarted then lost: a client's writes were lost, repeated or out of order
+    pair_node: seed 1: a client's record is missing, doubled or out of order
+takes a record after a lost one
+    sim_pair, runs: never. NOT FOUND
+    pair_node: seed 1: a client's record is missing, doubled or out of order
+a dropped record cannot come again
+    sim_pair, runs: 1,710 / 15,554 / 8,944. pair: a client's writes were lost, repeated or out of order
+    pair_node: not found
+does not sync at restart
+    sim_pair, runs: 10 / 5 / 15. pair, witness restarted then lost: a new leader lacks released records
+    pair_node: seed 1: a new leader lacks released record 1
+synced mark written before the sync
+    sim_pair, runs: 1,184 / 865 / 1,876. pair: a power cut was mistaken for damage
+    pair_node: not found
+a blank disk may vote
+    sim_pair, runs: 213 / 13 / 1,646. pair, one copy gets a blank disk: a new leader lacks released records
+    pair_node: seed 3: a new leader lacks released record 553
+a blank disk may lead
+    sim_pair, runs: 213 / 13 / 114. pair, one copy gets a blank disk: a new leader lacks released records
+    pair_node: seed 1: a new leader lacks released record 1
+a blank disk is let in by any note
+    sim_pair, runs: 109 / 774 / 1,047. pair, one copy gets a blank disk: a new leader lacks released records
+    pair_node: seed 38: a new leader lacks released record 1
+a blank disk is let in half filled
+    sim_pair, runs: 20,640 / 38,414 / 59,642. pair, one copy gets a blank disk: a new leader lacks released records
+    pair_node: unfilled blank disk: a blank copy led
+a blank disk is let in without the witness
+    sim_pair, runs: never. NOT FOUND
+    pair_node: unfilled blank disk: a blank copy led
+the lost disk's confirmations still count
+    sim_pair, runs: 109 / 774 / 389. pair, one copy gets a blank disk: a new leader lacks released records
+    pair_node: seed 43: a new leader lacks released record 1

@@ -20,9 +20,10 @@
 //  6. A leader writes "only me" when it wins, because it cannot know what the
 //     other copy has, and whenever the other falls silent. It writes "either" only
 //     when the other copy has stored everything that may have been released.
-//  7. A blank replacement disk has forgotten its votes and its records. It may not
-//     vote or lead until a leader has refilled it, and the witness has confirmed
-//     that leader since the disk was replaced.
+//  7. A blank replacement disk has forgotten its votes and its records, perhaps even
+//     that it led after the leader it now hears. So until the witness has confirmed
+//     that leader's note, written since the disk was replaced, what it stores does
+//     not count for rule 4 or 6. Until rule 6 lets it back in, it may not vote or lead.
 //
 // Why a new leader has every released record. Say L released record r, and later
 // the other copy, O, wins.
@@ -183,7 +184,7 @@ class Pair : public Node {
     lose_place();
     write_note(w, me_);
   }
-  // Rule 3, and the first half of rule 7.
+  // Rule 3. And a blank disk has no vote.
   bool may_lead(NodeId who, const Note& shown) const {
     return !state_.blank && (state_.note.allows(who) || (shown.newer_than(state_.note) && shown.allows(who)));
   }
@@ -217,11 +218,11 @@ class Pair : public Node {
     release(w);
     serve_readers(w);
   }
-  // Rule 6, and the second half of rule 7.
+  // Rule 6.
   void choose_note(World& w) {
     if (state_.note.only == kNobody) {
       if (!here(w)) lose_place(), write_note(w, me_);
-    } else if (here(w) && match_ >= std::max(released_, floor_) && (!blank_ || agreed_)) {
+    } else if (here(w) && partner_counts() && match_ >= std::max(released_, floor_)) {
       write_note(w, kNobody);
     }
   }
@@ -230,8 +231,9 @@ class Pair : public Node {
   void release(World& w) {
     bool nearly = here(w) && last() - match_ <= kClose;
     bool alone = state_.note.only == me_ && agreed_ && !nearly;
-    released_ = std::max(released_, alone ? durable_ : std::min(durable_, match_));
+    released_ = std::max(released_, alone ? durable_ : partner_counts() ? std::min(durable_, match_) : 0);
   }
+  bool partner_counts() const { return !blank_ || agreed_; }  // Rule 7.
   void serve_readers(World& w) {
     for (auto& [id, r] : readers_) {
       while (!r.greeted || (r.sent < released_ && r.sent - r.have < kReaderWindow)) {
