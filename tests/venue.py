@@ -458,7 +458,13 @@ def crowd(rig, rnd):
     """More idle connections than the exchange will hold, on both ports. Trading and changing log files go on."""
     rig.ready()
     trader, number = call(rig.port, 1), 0
-    idle = [call(port) for port in (rig.port, rig.ports[3]) for _ in range(MOST_CONNECTIONS + 50)]
+    idle = []
+    for i in range(2 * (MOST_CONNECTIONS + 50)):
+        idle.append(call((rig.port, rig.ports[3])[i % 2]))
+        if i % 50 == 0:  # Where connecting is slow, the trader would be cut off as silent.
+            number += 1
+            trader.sendall(command(LIMIT, number, 1))
+            answers(trader, 1)
     began, worst = time.time(), 0
     while time.time() - began < 3:  # Long enough for the log to be saved twice.
         t = time.time()

@@ -724,7 +724,9 @@ void refusals_are_reported() {
   hear(pair::Say::Would), hear(pair::Say::Vote);
   expect(p.role() == Pair::Leader, "the story needs a leader");
   auto submit = [&](u64 n, size_t size) {
-    std::string m(pair::bytes_of(pair::Msg{.kind = pair::Say::Submit, .yes = 0, .pad = {}, .term = 0, .note = {}, .blank = 0, .seq = 0, .seq_term = 0, .released = 0}));
+    pair::Msg head{};
+    head.kind = pair::Say::Submit;
+    std::string m(pair::bytes_of(head));
     pair::add_entry(m, {0, n, 0, u32(size)}, std::string(size, 'x'));
     p.receive(w, 3, m);
     return p.take_refusal();

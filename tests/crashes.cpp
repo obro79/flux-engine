@@ -1405,12 +1405,12 @@ int prune_wants_a_checkpoint_that_fits() {
 }
 
 // What the disk has of a log after a power cut at the worst moment: only what a tool built
-// with slow_sync.h has put there.
-bool watched_tool_built() {
+// with slow_sync.h has put there. That works on macOS only.
+[[maybe_unused]] bool watched_tool_built() {
   static const int bad = system(("c++ -std=c++20 -O1 -march=native -pthread -include " + programs + "/../tests/slow_sync.h " + programs + "/../src/tool.cpp -o " + programs + "/tool_watched").c_str());
   return !bad;
 }
-void power_cut(const Dir& d, char name) {
+[[maybe_unused]] void power_cut(const Dir& d, char name) {
   const size_t page = size_t(getpagesize());
   for (u64 file : log_files(d.path, name)) {
     const auto path = log_path(d.path, name, file);

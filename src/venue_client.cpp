@@ -5,7 +5,8 @@
 //   --role move    keep changing the best price, --rate times a second
 //   --role react   when the best bid rises, send one order to sell 1 at that
 //                  price, and time the whole loop
-//   --role load    send --count random orders as fast as the exchange answers
+//   --role load    send --count random orders as fast as the exchange answers, or
+//                  --most a second
 //
 // If the exchange runs on two machines, --port and --repair-port name both: 7101,7111
 #include "feed.hpp"
@@ -146,12 +147,12 @@ struct Feed : FeedNode {
 
 int main(int argc, char** argv) try {
   Args args(argc, argv, {{"role", "watch"}, {"port", "7101"}, {"repair-port", "7102"}, {"feed-port-a", "7103"}, {"feed-port-b", "7104"}, {"trader", "1"}, {"rate", "1000"},
-                         {"count", "0"}, {"window", "256"}, {"seed", "1"}, {"record", ""}, {"lose-a", "0"}, {"lose-b", "0"}, {"lose-both", "0"}, {"spin", "0"}, {"until", "0"}});
+                         {"count", "0"}, {"most", "0"}, {"window", "256"}, {"seed", "1"}, {"record", ""}, {"lose-a", "0"}, {"lose-b", "0"}, {"lose-both", "0"}, {"spin", "0"}, {"until", "0"}});
   stop_on_signals();
   const std::string role = args.str("role");
   const bool watch = role == "watch", move = role == "move", react = role == "react", load = role == "load";
   if (!watch && !move && !react && !load) throw std::runtime_error("no such role");
-  const u64 count = u64(args.num("count")), window = u64(args.num("window")), last = u64(args.num("until"));
+  const u64 count = u64(args.num("count")), most = u64(args.num("most")), window = u64(args.num("window")), last = u64(args.num("until"));
   const std::array<u64, 2> lose{u64(args.num("lose-a")), u64(args.num("lose-b"))};  // Packets thrown away, in 1000.
   const u64 lose_both = u64(args.num("lose-both"));
   const bool spin = args.num("spin");
@@ -241,8 +242,9 @@ int main(int argc, char** argv) try {
       if (due < now - 100'000'000) due = now;
       orders.flush_now();
     }
-    while (load && trader.ready() && sent < count && trader.waiting() < window) {
-      if (!began) began = now;
+    if (load && trader.ready() && !began) began = now;
+    const u64 due_by_now = most ? u64(double(now - began) / 1e9 * double(most)) + 1 : count;
+    while (load && trader.ready() && sent < std::min(count, due_by_now) && trader.waiting() < window) {
       Command c{};
       u64 roll = rnd.below(100);
       c.act = roll < 45 ? Act::Limit : roll < 55 ? Act::Ioc : roll < 90 ? Act::Cancel : Act::Replace;

@@ -212,7 +212,8 @@ class Rig:
             t.start()
         for i in range(loads):
             command = [self.build / "venue_client", "--role", "load", "--trader", 10 + i, "--seed", i + 1]
-            command += ["--window", 200, "--count", 10**9, *self.client_ports()]
+            # A machine with a fast disk would otherwise fill its memory with the log.
+            command += ["--window", 200, "--count", 10**9, "--most", 20_000, *self.client_ports()]
             self.loads.append(subprocess.Popen([str(x) for x in command], stderr=self.errors[3]))
         with open(self.dir / "watch.json", "w") as out:
             command = [self.build / "venue_client", "--role", "watch", *self.client_ports()]

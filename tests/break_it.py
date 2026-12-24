@@ -313,9 +313,6 @@ def saved(rig, rnd):
     """A new file is on the disk before it has its name, a finished one at once, the one in use every second.
 
     The feed never leaves a quiet moment."""
-    if sys.platform != "darwin":
-        rig.wait("the exchange to finish", rig.done)
-        return {"skipped": "only macOS can watch the sync"}
     here = Path(__file__).parent
     recorder = rig.dir / "recorder"  # The real one, but each sync leaves a note beside the file.
     command = ["c++", "-std=c++20", "-O1", "-march=native", "-pthread", "-include", here / "slow_sync.h"]
@@ -399,6 +396,9 @@ if __name__ == "__main__":
     options = parser.parse_args()
     failed = False
     for name in options.tests or TESTS:
+        if name == "saved" and sys.platform != "darwin":
+            print(json.dumps({"test": name, "skipped": "only macOS can watch the sync"}), flush=True)
+            continue
         test, setup = TESTS[name]
         rig = Rig(seed=options.seed, build=options.build, tcp=options.tcp, **setup)
         try:
