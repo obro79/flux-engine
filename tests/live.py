@@ -94,9 +94,12 @@ class Visitor:
             time.sleep(0.02)
 
     def was_dead(self, name, began, ended):
-        """All the time from well before a look until a moment after it."""
-        around = [dead for at, dead in self.dead[name] if began - 0.7 < at < ended + 0.1]
-        return len(around) > 2 and all(around)
+        """All the time from well before a look until after it. On a slow computer we look seldom too, so
+        this wants to know it from the last time before that and from the first time after it."""
+        seen = self.dead[name][:]
+        first = max((i for i, (at, _) in enumerate(seen) if at < began - 0.7), default=None)
+        last = next((i for i, (at, _) in enumerate(seen) if at > ended), None)
+        return first is not None and last is not None and all(dead for _, dead in seen[first : last + 1])
 
     def until(self, what, test, seconds=60):
         end = time.monotonic() + seconds
