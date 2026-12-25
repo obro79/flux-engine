@@ -24,9 +24,11 @@ import shutil
 import signal
 import socket
 import statistics
+import struct
 import subprocess
 import sys
 import time
+import zlib
 from pathlib import Path
 
 import pair
@@ -83,6 +85,49 @@ def kill(rig, rnd, times=100):
         rig.start(old, *(rig.lose(old, rnd) if n % 5 == 0 else []))
         rig.whole()
     return {"kills": times, "machines_lost": times // 5, "first_answer_ms": pair.summary(gaps), **rig.finish()}
+
+
+def stocks(rig, rnd, times=5):
+    """10,000 stocks. The leader dies again and again, at times with its disk. At the end the books of all stocks
+    are the same on both machines, for the C++ follower, and in Python."""
+    rig.trade(rnd, stocks=range(1, 10_001), load_stocks=10_000, most=5000)
+    for n in range(times):
+        rig.rest(rnd.uniform(0.3, 1))
+        old, before = rig.led_agreed(), now()
+        rig.signal(old, KILL)
+        first_answer(rig, before)
+        rig.rest(rnd.uniform(0, 0.3))
+        rig.start(old, *(rig.lose(old, rnd) if n % 2 else []))
+        rig.whole()
+    result = rig.finish(by_reference=True)
+    assert result["stocks_with_orders"] > 5000, result
+    return {"kills": times, **result}
+
+
+def version_1(rig, rnd):
+    """Both machines are started again with journals from before there were stocks. They say so and stop, and do
+    not go on as if the old commands meant something else."""
+    rig.trade(rnd, 1)
+    rig.rest(0.5)
+    for i in range(3):
+        rig.signal(i, signal.SIGTERM)
+    for i in range(3):
+        assert rig.up[i].wait(20) == 0, rig.log()
+    for i in range(2):
+        path = rig.dir / str(i) / "journal"
+        old, at, made = path.read_bytes(), 0, bytearray()
+        while at < len(old):  # Each piece: its size, its checksum, what it is, and the bytes.
+            size, _, what = struct.unpack_from("<IIQ", old, at)
+            body = old[at + 16 : at + 16 + size]
+            if size == 24 + 48 + venue.COMMAND.size:  # A record: two heads and a command.
+                body = body[:-48] + venue.old_command(body[-48:])
+            made += struct.pack("<IIQ", size, zlib.crc32(body, zlib.crc32(what.to_bytes(8, "little"))), what) + body
+            at += 16 + size
+        path.write_bytes(made)
+        rig.start(i)
+        assert rig.up[i].wait(10) == 1 and "this log is from before there were stocks" in rig.log(), rig.log()
+        assert path.read_bytes() == made, "it changed a journal that it can not read"
+    return {"journal_bytes": len(made)}
 
 
 def login(rig, who, program, has=0, session=0, patience=0.05):
@@ -331,7 +376,7 @@ def chaos(rig, rnd, seconds=30):
     return {"faults": faults, **rig.finish()}
 
 
-ALL = (kill, crowd, freeze, cut, witness, together, chaos, power, no_power, synced, full, swapped)
+ALL = (kill, stocks, version_1, crowd, freeze, cut, witness, together, chaos, power, no_power, synced, full, swapped)
 TESTS = {test.__name__: test for test in ALL}
 # The others are run either way. A kill of all three at once is the harder test without syncs.
 STORE = dict(power="disk", swapped="disk", together="memory", no_power="memory", synced="memory", full="memory")

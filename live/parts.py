@@ -54,9 +54,11 @@ class Reports(threading.Thread):
 
 
 class Prices:
-    """The exchange's public prices, put together from the numbered changes that came by multicast."""
+    """One stock's public prices, put together from the numbered changes that came by multicast. They come
+    for all stocks in one row, but our traders trade only this one."""
 
-    def __init__(self, lines, repair):
+    def __init__(self, lines, repair, stock=1):
+        self.stock = stock
         self.follower = safe_rig.Follower(lines, repair)
         self.at = 1  # The next change to use.
         self.book = ({}, {})
@@ -73,8 +75,10 @@ class Prices:
         # Several changes can come from one order. Up to the last of them the book is half way.
         while changes and not changes[-1][2]:
             changes.pop()
-        for kind, side, _, _, price, quantity, _, _, t in changes:
-            if kind:
+        for kind, side, _, _, price, quantity, _, stock, _, t in changes:
+            if stock != self.stock:
+                pass
+            elif kind:
                 self.trades.appendleft({"id": self.at, "t": t, "side": side, "price": price, "quantity": quantity})
             elif quantity:
                 self.book[side][price] = quantity
