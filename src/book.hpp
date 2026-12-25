@@ -362,7 +362,7 @@ inline void advance(Book& b, u64 n) {
 
 inline Result kraken(Book& b, Cursor c, std::string_view asset) {
   if (!c.eat("{\"channel\":\"book\",\"type\":\"")) {
-    if (c.seek("\"success\":false")) throw Malformed{};
+    if (c.at("{\"channel\":\"book\"") || c.seek("\"success\":false")) throw Malformed{};
     return Result::Ignored;
   }
   auto type = c.until('"');
@@ -484,7 +484,8 @@ inline void bitstamp_side(Book& b, Cursor& c, int s) {
 
 inline Result bitstamp(Book& b, Cursor c) {
   if (!c.eat("{\"data\":{\"timestamp\":\"")) {
-    if (c.seek("bts:error") || c.seek("bts:request_reconnect") || c.seek("bts:unsubscription")) throw Malformed{};
+    // Only news about the link has such a name. Anything else should have been a book.
+    if (!c.seek("\"event\":\"bts:") || c.at("error") || c.at("request_reconnect") || c.at("unsubscription")) throw Malformed{};
     return Result::Ignored;
   }
   c.find("\"microtimestamp\":\"");

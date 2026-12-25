@@ -372,6 +372,25 @@ int a_new_list_mends_a_book() {
   return 0;
 }
 
+// Old prices may not stay up because their exchange changed how it writes a book.
+// What it says about the link itself changes no book.
+int a_new_shape_is_noticed() {
+  auto after = [](u8 v, const std::string& text) {
+    Book b;
+    b.valid = true, b.side[0] = {{1, 1}}, b.side[1] = {{2, 1}};
+    return feed(b, v, text);
+  };
+  CHECK(after(Kraken, R"({"channel":"book","data":[{"symbol":"BTC/USD"}],"type":"update"})") == Result::Bad);
+  CHECK(after(Bitstamp, R"({"event":"data","channel":"order_book_btcusd","data":{"microtimestamp":"5"}})") == Result::Bad);
+  CHECK(after(Bitstamp, R"({"event":"bts:request_reconnect","channel":"","data":""})") == Result::Bad);
+  for (auto text : {R"({"channel":"heartbeat"})", R"({"channel":"status","type":"update","data":[{"system":"online"}]})",
+                    R"({"method":"subscribe","result":{"channel":"book","depth":25,"snapshot":true,"symbol":"BTC/USD"},"success":true})"})
+    CHECK(after(Kraken, text) == Result::Ignored);
+  for (auto text : {R"({"event":"bts:subscription_succeeded","channel":"order_book_btcusd","data":{}})", R"({"event":"bts:heartbeat","channel":"","data":{"status":"success"}})"})
+    CHECK(after(Bitstamp, text) == Result::Ignored);
+  return 0;
+}
+
 // Which copy each venue is priced from, one rule at a time.
 int the_right_copy_is_used() {
   auto s = std::make_unique<State>();
@@ -900,7 +919,7 @@ int main() {
            {"one writer only", one_writer_only}, {"files roll over", files_roll_over}, {"files are ready unasked", files_are_ready_unasked},
            {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
-           {"lost messages are noticed", lost_messages_are_noticed}, {"a new list mends a book", a_new_list_mends_a_book}, {"the right copy is used", the_right_copy_is_used},
+           {"lost messages are noticed", lost_messages_are_noticed}, {"a new list mends a book", a_new_list_mends_a_book}, {"a new shape is noticed", a_new_shape_is_noticed}, {"the right copy is used", the_right_copy_is_used},
            {"no half written answers", no_half_written_answers},
            {"saved state", saved_state}, {"split is the same", split_is_the_same},
            {"damage stops its owner", damage_stops_its_owner}, {"damaged headers stop everyone", damaged_headers},
