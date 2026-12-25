@@ -433,6 +433,7 @@ inline Result coinbase(Book& b, Cursor c, std::string_view asset) {
     c.need("}");
     finish(b, snapshot);
   } while (c.eat(","));
+  c.need("]");  // Or an event was cut off, and no number would show it.
   b.stamp = stamp;
   return Result::Updated;
 }
