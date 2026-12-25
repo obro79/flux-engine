@@ -1,6 +1,6 @@
 # Design decisions
 
-Ten decisions worth arguing about, with what broke where something did, and then one line for each of the others.
+Eleven decisions worth arguing about, with what broke where something did, and then one line for each of the others.
 "Tried" means that it was built and dropped. Everything else was rejected by argument, without building or timing it.
 File names are in `src/`. AI agents made these designs and reviewed them: [how it was built](HOW-IT-WAS-BUILT.md).
 
@@ -8,6 +8,7 @@ File names are in `src/`. AI agents made these designs and reviewed them: [how i
 **The exchange:** [5](#5-one-thread-matches-and-a-price-is-found-in-at-most-eight-steps) · [6](#6-log-first-answer-second-and-every-start-is-a-new-session)
 **Market data:** [7](#7-readers-never-hold-up-the-engine)
 **Two copies:** [8](#8-two-copies-and-a-witness-not-plain-raft) · [9](#9-a-takeover-is-a-new-session-and-an-old-leader-cannot-pass-old-prices-for-good)
+**Nasdaq's formats:** [11](#11-nasdaqs-formats-are-spoken-by-a-program-beside-the-exchange-that-reads-its-log)
 **Testing:** [10](#10-decisions-run-in-a-pretend-world-and-the-tests-are-tested)
 
 ## 1. The log is the truth, and a record appears all at once
@@ -132,6 +133,22 @@ What broke was the simulator itself. After one fix, a single random number chose
 
 The price: the recorder and the market data engine are not built this way, so the simulator does not cover them. They have unit tests and tests on the real programs. The pretend world has no full disks, no limit on how much a line carries, and no threads. So `tests/every_order.cpp` goes the other way for the two copies: small cases, but every order of events, on the same code ([8](#8-two-copies-and-a-witness-not-plain-raft)).
 
+## 11. Nasdaq's formats are spoken by a program beside the exchange, that reads its log
+
+`nasdaq_gate.cpp`, `nasdaq/gate.hpp`, `nasdaq/edge.hpp`, `nasdaq/rules.hpp`. The exchange also speaks Nasdaq's published formats: orders in OUCH 5.0 over SoupBinTCP, and every order and trade in ITCH 5.0 over MoldUDP64. Both send numbered messages, and message 5,000 has to be the same after a restart, after a takeover and on either machine.
+
+So they are not made when something happens. They are made from the log. One `nasdaq_gate` runs beside each exchange program and reads the log on its machine, with two copies the one of final records. It has its own book, works out what each record did, and puts the messages into one stream for each account and one for the public. The order of the log is the only order, and nothing that is said can be untrue later, because it was final before it was read. The times in the messages, the name of the session and the numbers of orders and trades come out of the log too.
+
+The other way was to do this inside the exchange, as one more thing that it says. An answer would have two hops less. But then the same bytes from outside go through the same parser on both machines at the same record, and a mistake in it takes down both. Beside it, that mistake costs one gateway, which starts again with nothing lost. And the promises about crashes stay as they are: the gateway has no state, so there is nothing new to copy, to save or to agree on.
+
+What the exchange did need is a few commands of its own (`Wish` in `match.hpp`), because the rules differ. Our traders count 1, 2, 3, and a hole is refused. OUCH allows holes and ignores lower numbers. Our replace can keep its place. In OUCH it always goes to the back. Each message is one command in the log, a replace too, so no trade can come between the two halves. The original message goes into the log behind its command, because parts of it are repeated in the answer.
+
+*Order and loss.* With holes allowed, an order that got lost can not be sent again once a later one has used a higher number. So everything a gateway says goes over one connection, in order. If anything on it is lost, or the lead is, every client is cut off and what they had sent is thrown away. After the login they hear what was done, and send the rest again. A client is let in only when the exchange on that machine leads, and the gateway has read its log to the end.
+
+*The day.* It is in the log as well. `Day` names the session, `List` gives a stock its name, `Account` says which trader uses OUCH, and then `OpenDay` and `EndDay`. The first gateway whose exchange leads writes what its setup file has and the log does not. In ITCH the public hears: start of messages, directory and "trading" for each stock, start of system hours, start of market hours. A stock that is added at noon is one more `List`, and is announced before its first order. The end is the same backwards, and every waiting OUCH order is canceled.
+
+The price: two hops more for each order, and reading the log is a poll every millisecond. The gateway needs the log from its first record, so old files can not be deleted, and a restart takes as long as reading all of it. While it is down, its exchange leads on and nobody can reach it. Something has to start it again.
+
 ## The others, one line each
 
 **Log and restart**
@@ -156,6 +173,10 @@ The price: the recorder and the market data engine are not built this way, so th
 - All connections together get turns of 200 µs, and whoever waited longest goes first. A fixed turn for each was tried, and a crowd slowed everybody's orders (`d8b61d1`).
 
 ## Known weak places
+
+- Nothing that speaks Nasdaq's formats here has ever talked to Nasdaq. The documents were the only thing to compare with, read twice ([what we do with each rule](NASDAQ-ORDERS.md)).
+- `nasdaq_gate` shows the streams of the day from files that it makes itself. With one exchange program and no second copy, a power cut can take the last second of the log. A client can then know more messages than there are.
+- A mass cancel, and the end of the day, are one command each and walk through all books. Nobody else is served meanwhile.
 
 - The two copies cannot serve traders on another computer. Order ports and prices stay on the loopback interface (`venue_net.hpp`), and only the link between the copies takes an address.
 - With two copies, the whole log is in memory and is never trimmed. At 4 GB it takes no more orders.
