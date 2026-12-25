@@ -89,7 +89,7 @@ class Town {
     bool frozen = false, kill_at_sync = false;
     std::vector<std::function<void()>> held;
     bool cut[kNodes] = {};  // One way: from here to there.
-    i64 now() override { return town->now_; }
+    i64 now() override { return town->now_++; }  // A real clock moves between two looks at it, too.
     void send(NodeId to, std::string_view text) override { town->carry(id, to, std::string(text)); }
     void wake_at(i64 t) override {
       u64 number = ++timer, l = life;
@@ -180,7 +180,7 @@ class Town {
     while (!queue_.empty() && queue_.top().t <= end) {
       Event e = queue_.top();
       queue_.pop();
-      now_ = e.t;
+      now_ = std::max(now_, e.t);
       if (e.who == kNodes) {
         e.what();
       } else if (m[e.who].frozen) {
@@ -189,7 +189,7 @@ class Town {
         run(e.who, e.what);
       }
     }
-    now_ = end;
+    now_ = std::max(now_, end);
   }
   void at(i64 t, NodeId who, std::function<void()> f) { queue_.push({t, count_++, who, std::move(f)}); }
   i64 time() const { return now_; }
@@ -435,10 +435,13 @@ void unfilled_blank_disk() {
 void two_good_copies_go_on() {
   Town t(1);
   NodeId a = wait_leader(t), b = a ^ 1, w = pair::kWitness;
+  t.slow = kMs / 10;  // Nothing arrives late, for the two times below.
   t.go(500 * kMs);
-  for (NodeId x : {b, w}) t.m[a].cut[x] = t.m[x].cut[a] = true;
+  t.m[a].cut[b] = t.m[b].cut[a] = true;
+  t.go(160 * kMs);  // a gives up b after 200 ms, when it still hears the witness. But its note does not arrive.
+  t.m[a].cut[w] = t.m[w].cut[a] = true;
   t.go(2000 * kMs);
-  expect(t.copy(b)->role() == Pair::Leader, "the story needs the other copy to lead");
+  expect(t.copy(b)->role() == Pair::Leader && t.copy(a)->note().only == a, "the story needs the other copy to lead, and two notes that say only me");
   t.crash(w, false);
   t.crash(b, false);
   for (NodeId x : {b, w}) t.m[a].cut[x] = t.m[x].cut[a] = false;

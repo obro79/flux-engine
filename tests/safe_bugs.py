@@ -100,7 +100,7 @@ def found(box):
 
 def found_for_real(box, test):
     ran = subprocess.run([sys.executable, "-B", box / "tests/safe.py", test], capture_output=True, text=True)
-    for kept in re.findall(r"kept (.*)", ran.stdout):
+    for kept in re.findall(r"^  kept (.*)", ran.stdout, re.M):
         shutil.rmtree(kept)
     why = json.loads(ran.stdout.splitlines()[0]).get("why", "") if ran.stdout else "it did not run"
     return ran.returncode and f"safe.py {test}: {why[:130]}"

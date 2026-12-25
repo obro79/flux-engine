@@ -323,8 +323,9 @@ class Pair : public Node {
       // Silence counts against the other copy only while the witness speaks. If it was
       // well when the witness last spoke, the time since then was perhaps our own sleep
       // or cable, and it gets half the quiet time more. Not twice: it is not well then.
-      const i64 half = config_.quiet / 2, before = std::exchange(heard_[from], w.now());
-      if (heard_[other_] > before - half) heard_[other_] = std::max(heard_[other_], w.now() - half);
+      // One look at the clock. Two give two times, and then it is "not twice" no more.
+      const i64 now = w.now(), half = config_.quiet / 2, before = std::exchange(heard_[from], now);
+      if (heard_[other_] > before - half) heard_[other_] = std::max(heard_[other_], now - half);
       agreed_ = m.note == state_.note;
       return;
     }

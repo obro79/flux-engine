@@ -152,7 +152,9 @@ class Visitor:
             assert "Engine" not in dead or s["market"] is None, "prices of a dead engine"
             assert (page["cost"] == "–") == (not s["market"] or s["market"]["cost"] is None), (page["cost"], s["market"])
             assert (page["book"][0][0] == "–") == (s["venue"] is None), (page["book"], s["venue"])
-            silent = all(p["state"] != "Working" for p in s["parts"]["recorder"][:2])
+            speeds = [(p["state"], p["per_second"]) for p in s["parts"]["recorder"][:2]]
+            assert all(state == "Working" or speed is None for state, speed in speeds), speeds
+            silent = all(speed is None for _, speed in speeds)  # Or one that works was looked at only once so far.
             assert (page["messages"] == "–") == silent, (page["messages"], s["parts"])
             assert not s["market"] or s["market"]["wrong"] <= wrong, s["market"]
 

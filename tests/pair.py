@@ -583,8 +583,8 @@ def big(rig, rnd, real=None):
 
 
 def witness(rig, rnd):
-    """A witness that is gone must be reported. And without it two healthy copies must go on, even
-    if each has written down that only it may lead."""
+    """A witness that is gone must be reported. And without it two healthy copies must go on, after
+    the one was replaced by the other and then both stopped."""
     words = lambda i: rig.roles()[i][1]  # noqa: E731
     rig.begin("--rate", 5000, "--count", 5000 * 12)
     time.sleep(0.5)

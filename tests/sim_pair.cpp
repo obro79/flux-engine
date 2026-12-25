@@ -281,7 +281,8 @@ Scenario dies_while_filling() {
   };
   return s;
 }
-// Copy 0 leads and is cut off. Copy 1 leads, releases records alone and loses its
+// Copy 0 leads and is cut off, often from the witness a little later, so that it has
+// written "only me" and nobody knows. Copy 1 leads, releases records alone and loses its
 // disk. Now copy 0 hears copy 1 again and still believes it leads. Only the witness
 // knows better, and that link is still cut. Copy 0 must not let the blank disk in.
 Scenario old_leader_finds_blank_disk() {
@@ -289,7 +290,8 @@ Scenario old_leader_finds_blank_disk() {
   s.aim = [](u64 seed) {
     auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
     i64 t = 500 * kMs + r(1, 1'000'000), dies = t + 280 * kMs + r(2, 90'000), back = dies + 5 * kMs;
-    return std::vector<Fault>{{Split, 0, 1, t, back, 0, 1}, {Split, 0, 2, t, back + kSec, 0, 1}, {Kill, 1, 0, dies, back, 0, mix(seed, 3)}};
+    const i64 later = mix(seed, 4) % 3 ? 105 * kMs + r(5, 40'000) : 0;
+    return std::vector<Fault>{{Split, 0, 1, t, back, 0, 1}, {Split, 0, 2, t + later, back + kSec, 0, 1}, {Kill, 1, 0, dies, back, 0, mix(seed, 3)}};
   };
   return s;
 }
@@ -307,6 +309,21 @@ Scenario disk_replaced_again() {
                               {Kill, 1, 0, again, again + 2 * kMs, 0, mix(seed, 7)},
                               {Split, 0, 2, dies - r(9, 100'000), dies, 0, 1},
                               {Kill, 0, 1, dies, dies + 2 * kSec, 0, mix(seed, 8)}};
+  };
+  return s;
+}
+// Copy 0 is cut off from copy 1 and writes "only me". The witness never gets that note, but
+// what it said about the one before arrives just now. Then copy 0 dies. If the old answer
+// counted, copy 0 would release records alone, and copy 1 could lead without them.
+Scenario late_agreement() {
+  Scenario s = scenario("pair, an agreement to an old note arrives late");
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    const i64 t = 500 * kMs + r(1, 1'000'000), dies = t + 205 * kMs + r(2, 80'000);
+    return std::vector<Fault>{{Split, 0, 1, t, dies + kSec, 0, 1},
+                              {Cut, 0, 2, t + 180 * kMs + r(3, 20'000), dies, 0, 1},
+                              {Delay, 2, 0, t + 120 * kMs, t + 210 * kMs, 60 * kMs, mix(seed, 4)},
+                              {Kill, 0, 1, dies, dies + 2 * kSec, 0, mix(seed, 5)}};
   };
   return s;
 }
@@ -349,6 +366,7 @@ int main(int n, char** a) {
   look(dies_while_filling(), 20'000);
   look(old_leader_finds_blank_disk(), 20'000);
   look(disk_replaced_again(), 20'000);
+  look(late_agreement(), 20'000);
   look(silence_then_death(), 20'000);
   look(scenario("pair"), 100'000);
   look(scenario("pair, one machine may never return", never, 200), 100'000);

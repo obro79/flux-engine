@@ -189,25 +189,26 @@ class State {
     std::array<i64, kVenues> times;  // What is paid or kept of each million, with the fee.
     for (size_t v = 0; v < kVenues; v++) times[v] = s ? kMillion + fee[v] : kMillion - fee[v];
     std::array<size_t, kVenues> at{};
-    __int128 total = 0;  // In millionths, and only rounded at the end. A price is under 2^63, `times` 2^21 and an order 2^41.
+    using Wide = unsigned __int128;  // Nothing here is negative. Clang cannot check the signed kind for overflow with gcc's library.
+    Wide total = 0;  // In millionths, and only rounded at the end. A price is under 2^63, `times` 2^21 and an order 2^41.
     filled = 0;
     while (filled < want) {
       int pick = -1;
-      __int128 price = 0;
+      Wide price = 0;
       for (size_t v = 0; v < kVenues; v++) {
         if (!book[v]) continue;
         auto& levels = book[v]->side[s];
         if (at[v] >= levels.size() || at[v] >= depth[v]) continue;
-        const __int128 p = __int128(levels[levels.size() - 1 - at[v]].price) * times[v];
+        const Wide p = Wide(levels[levels.size() - 1 - at[v]].price) * Wide(times[v]);
         if (pick < 0 || (s ? p < price : p > price)) pick = int(v), price = p;
       }
       if (pick < 0) break;
       auto& levels = book[size_t(pick)]->side[s];
       i64 take = std::min(want - filled, levels[levels.size() - 1 - at[size_t(pick)]++].size);
-      total += price * take;
+      total += price * Wide(take);
       filled += take;
     }
-    cost = i64(std::min<__int128>(total / (kOne * kMillion), LLONG_MAX));  // A nonsense price must not come out as a small cost.
+    cost = i64(std::min<Wide>(total / Wide(kOne * kMillion), LLONG_MAX));  // A nonsense price must not come out as a small cost.
   }
 
  private:

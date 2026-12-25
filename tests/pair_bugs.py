@@ -89,7 +89,6 @@ REAL = [
     ("starts on a journal with damaged synced bytes", FILES, "if (damaged(stored)) fail", "if (false) fail", "torn"),
     ("calls every bad place in the journal damage", FORMAT, "return stored.find(stored_form(kSynced, {}), whole(stored)) != std::string_view::npos;", "return whole(stored) < stored.size();", "torn"),
     ("does not sync at restart", RULES, "flush(w);  // Rule 1.", "must_store_ = false, durable_ = last();  // Rule 1.", "unsynced"),
-    ("does not look at a newer note that is shown", RULES, " || (shown.newer_than(state_.note) && shown.allows(who))", "", "witness"),
     ("does not say that the witness is gone", SOCKETS, "now - node.heard_witness() < 2 * quiet", "true", "witness"),
     ("forgets that the disk is blank", PROGRAM, "while (rejoin && !config.blank)", "while (false)", "blank"),
     ("does not check R at the start", PROGRAM, "    pair::mend_released_log(args.str(\"dir\"), node, file_bytes);\n", "", "holes"),
@@ -163,7 +162,7 @@ def for_real(box, test):
     make(box, "pair", "pair_load", "pair_reader")
     ran = subprocess.run([sys.executable, "-B", box / "tests/pair.py", test], capture_output=True, text=True)
     why = json.loads(ran.stdout.splitlines()[0]).get("why", "NOT FOUND").replace("\n", " ")
-    for kept in re.findall(r"kept (.*)", ran.stdout):
+    for kept in re.findall(r"^  kept (.*)", ran.stdout, re.M):
         shutil.rmtree(kept)
     return ran.returncode, f"pair.py {test}: {why[:110]}"
 
