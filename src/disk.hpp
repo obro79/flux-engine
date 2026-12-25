@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <future>
+#include <memory>
 #include <utility>
 
 #include "common.hpp"
@@ -108,18 +109,28 @@ inline void own_core(int cpu) {
 // so without this it would fight the live path for the very core we reserved.
 template <class F>
 auto aside(F f) {
-  return std::async(std::launch::async, [held = std::move(f)]() mutable {
-#if !defined(__APPLE__)
-    cpu_set_t any;
-    memset(&any, 0xff, sizeof any);
-    CPU_CLR(size_t(sched_getcpu()), &any);  // Linux only moves a thread that may not stay. With one core this fails, and it stays.
-    sched_setaffinity(0, sizeof any, &any);
-#endif
+  // Shared, because a thread that could not be started takes what it was given with it.
+  auto run = [held = std::make_shared<F>(std::move(f))] {
     // The future keeps `held` until somebody asks for the result. Move it out, so
     // that what it owns, perhaps a 64 MB mapping, is let go of here and not there.
-    auto f = std::move(held);
-    return f();
-  });
+    auto work = std::move(*held);
+    return work();
+  };
+  try {
+    return std::async(std::launch::async, [run] {
+#if !defined(__APPLE__)
+      cpu_set_t any;
+      memset(&any, 0xff, sizeof any);
+      CPU_CLR(size_t(sched_getcpu()), &any);  // Linux only moves a thread that may not stay. With one core this fails, and it stays.
+      sched_setaffinity(0, sizeof any, &any);
+#endif
+      return run();
+    });
+  } catch (const std::system_error&) {  // No thread to be had. Doing it here is slow, and better than to stop.
+    std::packaged_task<decltype(run())()> here(run);
+    here();
+    return here.get_future();
+  }
 }
 
 // One mapped file.

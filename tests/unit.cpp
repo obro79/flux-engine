@@ -870,6 +870,20 @@ int work_is_really_put_aside() {
   return 0;
 }
 
+// Without a thread the work is done all the same, by whoever asked. The system says no when a
+// user or a container has its number of threads. Here because no stack is so large.
+int no_thread_to_be_had() {
+#if defined(__GLIBC__)
+  pthread_attr_t normal, huge;
+  pthread_getattr_default_np(&normal), pthread_attr_init(&huge), pthread_attr_setstacksize(&huge, size_t(1) << 50);
+  CHECK(!pthread_setattr_default_np(&huge));
+  auto done = aside([held = std::make_unique<int>(7)] { return *held; });
+  pthread_setattr_default_np(&normal);
+  CHECK(done.get() == 7);
+#endif
+  return 0;
+}
+
 int slow_work_leaves_our_core() {
 #if !defined(__APPLE__)
   cpu_set_t all;
@@ -929,7 +943,7 @@ int main() {
            {"no half written answers", no_half_written_answers},
            {"saved state", saved_state}, {"split is the same", split_is_the_same},
            {"damage stops its owner", damage_stops_its_owner}, {"damaged headers stop everyone", damaged_headers},
-           {"rebuild while growing", rebuild_while_growing}, {"work is really put aside", work_is_really_put_aside}, {"slow work leaves our core", slow_work_leaves_our_core}, {"a failed map closes its file", a_failed_map_closes_its_file}, {"new files are ready to write", new_files_are_ready_to_write}, {"delays", delays}}) {
+           {"rebuild while growing", rebuild_while_growing}, {"work is really put aside", work_is_really_put_aside}, {"no thread to be had", no_thread_to_be_had}, {"slow work leaves our core", slow_work_leaves_our_core}, {"a failed map closes its file", a_failed_map_closes_its_file}, {"new files are ready to write", new_files_are_ready_to_write}, {"delays", delays}}) {
     int r = 1;
     try {
       r = test();
