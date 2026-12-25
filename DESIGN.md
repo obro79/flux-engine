@@ -5,7 +5,7 @@ Ten decisions worth arguing about, with what broke where something did, and then
 File names are in `src/`. AI agents made these designs and reviewed them: [how it was built](HOW-IT-WAS-BUILT.md).
 
 **The log:** [1](#1-the-log-is-the-truth-and-a-record-appears-all-at-once) · [2](#2-a-file-is-whole-and-on-the-disk-before-it-has-a-name) · [3](#3-the-disk-is-asked-once-a-second) · [4](#4-damage-is-never-stepped-over)
-**The exchange:** [5](#5-one-thread-matches-and-a-price-is-found-in-at-most-five-steps) · [6](#6-log-first-answer-second-and-every-start-is-a-new-session)
+**The exchange:** [5](#5-one-thread-matches-and-a-price-is-found-in-at-most-eight-steps) · [6](#6-log-first-answer-second-and-every-start-is-a-new-session)
 **Market data:** [7](#7-readers-never-hold-up-the-engine)
 **Two copies:** [8](#8-two-copies-and-a-witness-not-plain-raft) · [9](#9-a-takeover-is-a-new-session-and-an-old-leader-cannot-pass-old-prices-for-good)
 **Testing:** [10](#10-decisions-run-in-a-pretend-world-and-the-tests-are-tested)
@@ -44,19 +44,27 @@ What broke: each worker skips the contents of messages that belong to others, an
 
 The price: if both logs are damaged, the engine stops. And a harmless change in an exchange's format makes its books disappear. A checksum finds accidents, not somebody who edits the file.
 
-## 5. One thread matches, and a price is found in at most five steps
+## 5. One thread matches, and a price is found in at most eight steps
 
-`match.hpp`. Who came first must have one answer, so there is one thread: one command in, events out. It serves many stocks, up to 16,383. No order depends on another stock, so more cores means more programs, each with its own stocks and its own log.
+`match.hpp`. Who came first must have one answer, so there is one thread: one command in, events out. It serves many stocks, up to 16,383. No order depends on another stock, so more cores means more programs, each with its own stocks, log, ports and price lines. If one of them dies, the others do not notice.
 
-It used to be one stock, and each price had its own place in an array. That was 110 MB for each stock, whether anybody traded it or not. Now the orders of all stocks share one array and one table. Prices with orders hang on pages of 64 places, and a page exists only where prices part. A stock with one price on a side needs no page, and an empty one takes 8 bytes. Orders at one price are linked in time order.
+It used to be one stock, and each price had its own place in an array. That was 110 MB for each stock, whether anybody traded it or not. Now the orders of all stocks share one array and one table. Prices with orders hang on pages of 16 places, and a page exists only where prices part. A stock with one price on a side needs no page, and an empty one takes 8 bytes. Orders at one price are linked in time order. Prices run from 1 to 2^30 - 1 ticks, because the wide range costs nothing until somebody uses it.
 
-Prices run from 1 to 2^30 - 1 ticks. Steps where there is nothing to choose are left out, so the wide range costs nothing until somebody uses it. The core sets aside all its room at the start, but the system hands out memory only when it is first used. So memory follows the fullest the books have been, and it is not given back.
+Two versions were built, and ran in turns. The other one keeps each stock's prices sorted in a balanced tree of small nodes.
 
-A hostile trader can make every order take 352 bytes and no more, which is 1.4 GB with all 4,194,304 orders. All stocks share that room, so one trader can fill it for everybody. Nothing in the core stops that, and nothing did before. The slowest command trades with 1,000 orders at 1,000 prices (`build/book_speed worst`).
+| Rough: a busy laptop, medians of 3 rounds | Pages | Tree |
+|---|---|---|
+| A command, one stock | 0.32 µs | 0.31 µs |
+| A command, 8,000 stocks | 0.69 µs | 0.57 µs |
+| The slowest command: 1,000 trades at 1,000 prices | 0.32 ms | 0.57 ms |
+| Memory with nothing in it | 17 MB | 1 MB |
+| Memory for 4,194,304 orders, as awkward as can be | 606 MB | 356 MB |
 
-Tried: keeping each side's best price next to the stock, so that most orders need no page of the other side. On a busy laptop no difference could be seen, so it went. Locks and several threads would mostly wait for each other, because nearly every new order has to look at the best price.
+We took the pages. The averages are too close to decide it. The slowest command holds up everybody, and there the pages are faster. They also have less that can go wrong: nothing is split, joined or balanced, and the table of orders never grows. The tree needs less memory. Pages of 64 places could take up to 352 bytes for each order, and 16 places are as fast, so now it is 152 at most.
 
-The table that finds an order by its number chains orders in the same place. The place comes from a secret, odd factor, so nobody can choose numbers that all meet. Before, it was a flat table of 64 MB that was never more than a quarter full. Now it is 16 MB for four times as many orders.
+The core sets aside all its room at the start, but the system hands out memory only when it is first used. So memory follows the fullest the books have been, and it is not given back. The program holds four copies of the books: for trading, for repair, and both again for snapshots. All stocks share the room, so one trader can fill it for everybody. Nothing stops that, and nothing did before.
+
+The table that finds an order by its number chains orders in the same place. The place comes from a secret, odd factor, so nobody can choose numbers that all meet. Locks and several threads would mostly wait for each other, because nearly every new order has to look at the best price.
 
 ## 6. Log first, answer second, and every start is a new session
 
@@ -141,6 +149,8 @@ The price: the recorder and the market data engine are not built this way, so th
 
 **The exchange**
 - Prices go out twice, on two multicast lines. A follower waits 0.2 ms for the other line, then asks a repair thread that has its own book.
+- Who joins late gets the prices of all stocks in parts of up to 4,096, and asks for each. One answer could be 128 MB, and nobody else would be answered meanwhile. The parts are from different moments. That does no harm, because a change says what is waiting at a price now, not by how much that differs. So the follower uses every change since the first part, and calls nothing good before it is past the last.
+- A cancel under the wrong stock does nothing, and the answer names the right one. So a program that lost its reports can still find and cancel all its orders.
 - A price is good if it was sent less than 100 ms ago, not if something was heard lately. Otherwise a slow follower that reads old packets looks fresh.
 - A trader's program that was replaced stays out for good. "The newest connection wins" was tried, and the old program threw out its replacement (`d8b61d1`).
 - All connections together get turns of 200 µs, and whoever waited longest goes first. A fixed turn for each was tried, and a crowd slowed everybody's orders (`d8b61d1`).
