@@ -99,7 +99,8 @@ class Parts(programs.Run):
         super().__init__(build, seed=1)
         try:
             self.say(f"rate {RATE}")
-            ports, repair, lines, peers = (venue.free_ports(n) for n in (2, 2, 2, 3))
+            free = venue.free_ports(9)  # In one go. Two calls could give the same one.
+            ports, repair, lines, peers = free[:2], free[2:4], free[4:6], free[6:]
             self.prices = Prices(lines, repair)
             for i in range(3):
                 self.commands[f"machine{i + 1}" if i < 2 else "witness"] = [

@@ -145,7 +145,8 @@ class Rig:
         gc.disable()
         self.collections = gc.get_stats()[2]["collections"]
         self.dir, self.build, self.store = Path(tempfile.mkdtemp(prefix="flux-safe-")), build, store
-        self.peers, self.ports, self.repair, self.lines = (venue.free_ports(n) for n in (3, 2, 2, 2))
+        ports = venue.free_ports(9)  # In one go. Two calls could give the same one.
+        self.peers, self.ports, self.repair, self.lines = ports[:3], ports[3:5], ports[5:7], ports[7:]
         self.proxy = {(i, j): pair.Proxy(self.peers[j]) for i in range(3) for j in range(3) if i != j and proxies}
         self.up, self.loads, self.crowd, self.more = {}, [], [], more
         self.errors = [open(self.dir / f"stderr{i}", "a") for i in range(4)]

@@ -101,6 +101,7 @@ class VenueNode : public Node {
     u64 taken = 0;  // The last command id accepted.
     History reports;
     u64 sent = 0;   // How many of those went to the current connection.
+    u64 seen = 0;   // How many there were when we last sent some.
     i64 program = 0;  // The newest program. Only it may trade.
     std::set<i64> replaced;  // All the ones before it. Kept for ever: nobody can tell when the last of them will wake up.
     NodeId at = 0;  // The connection on which it logged in last, or 0. Its reports go there.
@@ -239,7 +240,7 @@ class VenueNode : public Node {
         return put_forward(w, c);
       }
       t.at = from;
-      t.sent = c.id;
+      t.sent = c.id, t.seen = t.reports.size();
       tell(w, from, c.trader, What::Welcome, Why::None);
       if (t.sent < t.reports.size()) wants_reports(c.trader);
       return w.wake_at(w.now());
@@ -256,9 +257,10 @@ class VenueNode : public Node {
     const i64 now = w.now(), sure = sure_at(w);
     // The traders involved first: an answer is one send, and behind the public
     // lines it would wait for two. A trader far behind gets a slice each time, so
-    // the others are not held up. The same slice for everybody: larger ones for those
-    // far behind would cut off a crowd that comes back at once. Whose next report is
-    // forgotten meanwhile is told, and has to log in again.
+    // the others are not held up. But twice what is new for it, if that is more, so whoever
+    // makes reports quickly does not fall further behind. Not more for being far behind:
+    // that would cut off a crowd that comes back at once. Whose next report is forgotten
+    // meanwhile is told, and has to log in again.
     size_t left = 0;
     for (u16 who : waiting_) {
       Trader& t = trader_[who];
@@ -267,7 +269,8 @@ class VenueNode : public Node {
         t.at = 0, t.waiting = false;
         continue;
       }
-      for (int n = 0; t.sent < t.reports.size() && n < 256; n++) w.send(t.at, bytes(t.reports[t.sent++]));
+      const u64 slice = std::max<u64>(256, 2 * (t.reports.size() - std::exchange(t.seen, t.reports.size())));
+      for (u64 n = 0; t.sent < t.reports.size() && n < slice; n++) w.send(t.at, bytes(t.reports[t.sent++]));
       t.waiting = t.sent < t.reports.size();
       if (t.waiting) waiting_[left++] = who;
     }

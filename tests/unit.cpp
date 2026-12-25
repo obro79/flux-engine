@@ -615,18 +615,19 @@ int fees_decide() {
 
 // Every way to fill an order from small books, against the way route() takes. It may
 // even skip a venue's better price for a worse one, which no exchange allows.
+using U128 = unsigned __int128;  // Clang can not check the signed kind for overflow with gcc's library.
 struct EveryWay {
   struct Row {
-    __int128 price;  // With the fee, in millionths.
+    U128 price;  // With the fee, in millionths.
     i64 size;
   };
   std::vector<Row> rows;
   i64 step, want;
   int s;
   i64 filled = 0;
-  __int128 total = 0;
+  U128 total = 0;
   bool any = false;
-  void go(size_t i, i64 have, __int128 money) {
+  void go(size_t i, i64 have, U128 money) {
     if (i == rows.size() || have == want) {
       if (!any || have > filled || (have == filled && (s ? money < total : money > total))) filled = have, total = money, any = true;
       return;
@@ -648,13 +649,13 @@ int no_way_is_cheaper() {
     std::array<const Book*, kVenues> all{};
     const int s = int(below(2));
     EveryWay slow{{}, step, (1 + below(6)) * step, s};
-    std::set<__int128> prices;
+    std::set<U128> prices;
     for (size_t v = 0; v < kVenues; v++) {
       if (!below(6)) continue;  // This venue has no book.
       all[v] = &books[v];
       for (i64 n = below(4); n > 0; n--) books[v].set(s, base + below(8) * tick, (1 + below(3)) * step);
       for (const Level& l : books[v].side[s]) {
-        slow.rows.push_back({__int128(l.price) * (s ? 1'000'000 + i64(fee[v]) : 1'000'000 - i64(fee[v])), l.size});
+        slow.rows.push_back({U128(l.price) * U128(s ? 1'000'000 + i64(fee[v]) : 1'000'000 - i64(fee[v])), l.size});
         equal += !prices.insert(slow.rows.back().price).second;
       }
     }

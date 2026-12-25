@@ -666,23 +666,34 @@ void too_slow() {
   Hands w(1000);
   VenueNode venue(kRoom, 1000);
   venue.start(w, "");
-  venue.receive(w, 16, bytes(order(1, 0, Act::Login)));
+  venue.receive(w, 16, bytes(order(1, 0, Act::Login))), w.out.clear();
   u32 id = 0;
   auto more = [&](u32 n) {
     while (n--) venue.receive(w, 16, bytes(order(1, ++id, Act::Cancel)));
-    w.out.clear(), venue.wake(w);
+    venue.wake(w);
     std::vector<Report> heard;
     for (auto& [to, m] : w.out)
       if (Report r; to == 16) memcpy(&r, m.data(), sizeof r), heard.push_back(r);
+    w.out.clear();
     return heard;
   };
-  CHECK(more(400).size() == 256);
-  CHECK(more(850).size() == 256 && w.out[0].second.size() == sizeof(Report));  // Also for whoever is far behind.
-  CHECK(more(262).back().number == 768);  // The very last moment: report 513 is the oldest there is.
-  auto heard = more(257);
-  CHECK(heard.size() == 1 && heard[0].what == What::Refused && heard[0].why == Why::UnknownReport && heard[0].qty == 769);
+  auto back = [&](u64 has) {
+    Command x = order(1, has, Act::Login);
+    x.target = 1000;
+    venue.receive(w, 16, bytes(x));
+  };
+  // Whoever makes many reports gets them as fast as it makes them.
+  CHECK(more(400).size() == 400 && more(600).size() == 600);
+  // Whoever comes back for old ones gets a slice each time, however far behind it is.
+  back(0);
+  auto heard = more(0);
+  CHECK(heard.size() == 257 && heard[0].what == What::Welcome && heard.back().number == 256);
+  CHECK(more(256).back().number == 768);  // The very last moment: report 257 is the oldest there is.
+  back(256);
+  heard = more(1);
+  CHECK(heard.size() == 2 && heard[1].what == What::Refused && heard[1].why == Why::UnknownReport && heard[1].qty == 257);
   venue.receive(w, 16, bytes(order(1, ++id, Act::Cancel)));
-  CHECK(venue.reports(1).size() == 1769);  // Not logged in any more.
+  CHECK(venue.reports(1).size() == 1257);  // Not logged in any more.
 }
 // A program starts with an empty memory and is told that there are 5 reports. The
 // machine dies before they all arrive, and the log keeps 2 commands. If it heard

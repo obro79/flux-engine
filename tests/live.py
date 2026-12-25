@@ -139,7 +139,7 @@ class Visitor:
         """No state calls a part working that was dead, or says that all is there before it was compared."""
         running = [(t, s) for t, s in self.states if s["phase"] == "running"]
         for (t, s), page in zip(running, read_page(*[s for _, s in running]), strict=True):
-            dead = {p["name"] for side in s["parts"].values() for p in side if self.was_dead(PARTS[p["name"]], t, 0.7)}
+            dead = {p["name"] for side in s["parts"].values() for p in side if self.was_dead(PARTS[p["name"]], t, 1.2)}
             for side, parts in s["parts"].items():
                 m = s["moments"][side]
                 assert all(p["state"] == "Stopped" and p.get("share") is None for p in parts if p["name"] in dead), parts
