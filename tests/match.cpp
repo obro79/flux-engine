@@ -322,6 +322,12 @@ void huge_orders(u64 seed) {
     }
     while (real.best(0) || real.best(1)) go(2, Act::Market, side ^ 1, 0, kMaxTrades);
   }
+  // One's own order comes right after the last trade allowed. That it is there is the reason given.
+  for (u32 i = 0; i < kMaxTrades; i++) go(1, Act::Limit, 1, 1000, 1);
+  go(2, Act::Limit, 1, 1000, 1);
+  go(2, Act::Market, 0, 0, kMaxTrades + 1);
+  CHECK(out.back().why == Why::OwnOrder);
+  for (int i = 0; i < 5; i++) go(1, Act::Limit, 1, 2000, kMaxQty);  // At one price, more than 32 bits can count.
   CHECK(capped > 10);
   printf("ok   %llu orders were too big for one command\n", (unsigned long long)capped);
 }
