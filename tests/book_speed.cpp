@@ -13,15 +13,16 @@
 // The core never sees a refused command here. Refusing is quick and would flatter it.
 // Everything runs three times. A program is interrupted now and then, so for each
 // command the quickest of the three counts under "each_ns". "raw_ns" has them all.
+// This laptop's clock moves in steps of 42 ns, so a p50 is only "one step" or "two".
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
-
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include "match.hpp"
 #include "memory.hpp"
@@ -185,7 +186,7 @@ void measure(const char* name, u64 seed, const std::vector<Command>& all, size_t
   out.reserve(1 << 16);
   std::vector<u32> quickest(all.size() - timed, ~0u);
   auto raw = std::make_unique<Histogram>(), each = std::make_unique<Histogram>(), big = std::make_unique<Histogram>();
-  double best = 0;
+  double best = 0, cycles = 1e18;
   i64 memory = 0;
   std::string held;
   size_t resting = 0;
@@ -196,9 +197,11 @@ void measure(const char* name, u64 seed, const std::vector<Command>& all, size_t
       for (size_t i = a; i < b; i++) out.clear(), core->apply(all[i], out);
     };
     run(0, from);
+    const u64 cycles_before = cycles_used();
     const i64 start = now_ns();
     run(from, timed);
     best = std::max(best, double(timed - from) * 1e9 / double(now_ns() - start));
+    cycles = std::min(cycles, double(cycles_used() - cycles_before) / double(timed - from));
     for (size_t i = timed; i < all.size(); i++) {
       const i64 a = now_ns();
       out.clear(), core->apply(all[i], out);
@@ -224,7 +227,7 @@ void measure(const char* name, u64 seed, const std::vector<Command>& all, size_t
     trades += n, most = std::max(most, n);
     if (i >= timed) each->add(quickest[i - timed]), n == kMaxTrades ? big->add(quickest[i - timed]) : void();
   }
-  printf("{\"flow\":\"%s\",\"seed\":%llu,\"commands\":%zu,\"per_second\":%.0f,\"ns_each\":%.1f,\"each_ns\":%s,\"raw_ns\":%s,", name, (unsigned long long)seed, all.size(), best, 1e9 / best,
+  printf("{\"flow\":\"%s\",\"seed\":%llu,\"commands\":%zu,\"per_second\":%.0f,\"ns_each\":%.1f,\"cycles_each\":%.0f,\"each_ns\":%s,\"raw_ns\":%s,", name, (unsigned long long)seed, all.size(), best, 1e9 / best, cycles,
          each->json().c_str(), raw->json().c_str());
   if (most == kMaxTrades) printf("\"%u_trades_ns\":%s,", kMaxTrades, big->json().c_str());
   printf("\"memory_mb\":%.1f,\"waiting\":%zu%s,\"trades_each\":%.2f,\"most_trades\":%zu,\"said\":\"%08x\"}\n", double(memory) / (1 << 20), resting, held.c_str(), double(trades) / double(all.size()), most, crc);
