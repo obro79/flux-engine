@@ -1766,6 +1766,8 @@ int wrong_options() {
   };
   CHECK(refused({"recorder", "--dir", d.path, "--name", "A", "--port", "1", "--spin", "on"}));
   for (auto name : {"C", "AB", ""}) CHECK(refused({"recorder", "--dir", d.path, "--name", name, "--port", "1"}));  // Nobody would read it.
+  CHECK(refused({"recorder", "--dir", d.path, "--name", "A", "--port", "65537"}));  // Not port 1.
+  CHECK(refused({"recorder", "--dir", d.path, "--name", "A", "--port", "1", "--file-mb", "0"}));
   CHECK(refused({"engine", "--dir", d.path, "--checkpoint", "true"}));
   CHECK(refused({"exchange", "--spin", "1", "--port", d.path + "/feed"}));
   spill(d.path + "/notes.txt", "keep me");

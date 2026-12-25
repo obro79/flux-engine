@@ -30,6 +30,7 @@ static_assert(sizeof(Wire) == 32);
 inline u32 head_crc(const Wire& w) { return crc32(&w, offsetof(Wire, head)); }
 
 inline sockaddr_in local(int port) {
+  if (port != u16(port)) errno = 0, fail("a port is at most 65535, not " + std::to_string(port));
   sockaddr_in a{};
   a.sin_family = AF_INET;
   a.sin_port = htons(u16(port));
