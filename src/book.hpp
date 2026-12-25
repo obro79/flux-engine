@@ -36,7 +36,7 @@ struct Book {
   i64 stamp = 0;      // The exchange's own time for this state, in ns. Zero if it sends none.
   i64 heard = 0;      // When the recorder last got anything for this market, heartbeats included.
   i64 channel = -1;   // Bitfinex names a channel by number.
-  u64 src = 0;        // Fake exchange only: the last message heard.
+  u64 src = 0;        // The sender's own number for the last message. While it is 0, the engine asks for no new snapshot.
   int pdec = 0, qdec = 0;
 
   // Work saved from earlier messages. None of it is state: each entry holds the
@@ -53,8 +53,8 @@ struct Book {
     auto& v = side[s];
     // Finds the first level not worse than this price. Most changes are near the
     // best price, so if the last 64 levels hold it, look only there. Each step
-    // halves the range with arithmetic, not a jump the processor would have to
-    // guess, and half such guesses are wrong.
+    // halves the range. On ARM clang makes that arithmetic. On Intel it makes a
+    // jump that the processor has to guess, and half such guesses are wrong.
     const i64 sign = s ? -1 : 1, key = price * sign;
     size_t i = 0, n = v.size();
     if (n > 64 && v[n - 64].price * sign < key) i = n - 64, n = 64;
