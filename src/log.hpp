@@ -170,7 +170,10 @@ class LogReader {
   }
   // Is the end of the log really the end? Too slow to ask while following it.
   void check_end() const {
-    if (map_ && more_after(map_, at_, seq() + 1)) wrong("finished records follow an empty place");
+    if (!map_) return;
+    if (more_after(map_, at_, seq() + 1)) wrong("finished records follow an empty place");
+    // wait() looks only at the first word of the next file, and a power cut can lose just that page.
+    if (last_in_use(dir_, name_) > index_ && !map_.word(at_)) wrong("a later file is in use, but this one never ended");
   }
 
  private:

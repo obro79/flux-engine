@@ -38,7 +38,8 @@ inline void save(const std::string& path, const State& s, const std::array<Place
   sync_disk(file.fd);
   put_in_place(tmp, path);
 }
-// False if there is none or it is damaged. Then nothing was changed.
+// False if there is none, or if this program could not have saved it. Then nothing
+// was changed. The checksum only says that the bytes are the ones that were written.
 inline bool load(const std::string& path, State& s, std::array<Place, 2>& at) {
   FILE* f = fopen(path.c_str(), "rb");
   if (!f) return false;
@@ -50,26 +51,44 @@ inline bool load(const std::string& path, State& s, std::array<Place, 2>& at) {
   if (in.size() < 16) return false;
   memcpy(&sum, in.data() + in.size() - 8, 8);
   if (crc32(in.data(), in.size() - 8) != sum) return false;
-  const char* p = in.data();
-  auto get = [&](auto& v) { memcpy(&v, p, sizeof v), p += sizeof v; };
-  u64 n;
-  get(n);
-  if (n != kMagic) return false;
+  auto saved = std::make_unique<State>();
+  std::array<Place, 2> place{};
+  const char *p = in.data(), *end = p + in.size() - 8;
+  bool good = true;  // Until something is missing or impossible. From then on everything reads as zero.
+  auto get = [&](auto& v) {
+    good = good && size_t(end - p) >= sizeof v;
+    v = {};
+    if (good) memcpy(&v, p, sizeof v), p += sizeof v;
+  };
+  auto small = [&](u64 most) {
+    u64 n;
+    get(n);
+    good &= n <= most;
+    return n;
+  };
+  u64 magic;
+  get(magic);
+  if (magic != kMagic) return false;
   for (size_t i = 0; i < 2; i++) {
-    Side& x = s.side[i];
-    get(at[i]);
-    get(x.seq), get(n), x.head = u32(n), get(x.bad), get(x.updates), get(x.last), get(x.boot), get(n), x.ended = n;
+    Side& x = saved->side[i];
+    get(place[i]);
+    get(x.seq), x.head = u32(small(UINT32_MAX)), get(x.bad), get(x.updates), get(x.last), get(x.boot), x.ended = small(1);
     for (Book& b : x.book) {
-      get(n), b.valid = n;
+      b.valid = small(1);
       get(b.next), get(b.stamp), get(b.heard), get(b.channel), get(b.src), get(b.pdec), get(b.qdec);
       for (auto& v : b.side) {
+        u64 n;
         get(n);
+        if (!good || n > size_t(end - p) / sizeof(Level)) return false;  // Before memory is set aside for levels that are not there.
         v.resize(n);
         if (n) memcpy(static_cast<void*>(v.data()), p, n * sizeof(Level));
         p += n * sizeof(Level);
       }
+      good &= (!b.valid || b.sane()) && b.pdec >= 0 && b.pdec <= kDecimals && b.qdec >= 0 && b.qdec <= kDecimals;
     }
   }
+  if (!good || p != end) return false;
+  s = std::move(*saved), at = place;
   return true;
 }
 // Does this log still hold the last record the checkpoint used? After a power

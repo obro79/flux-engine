@@ -1,0 +1,4 @@
+2
+{"data":{"timestamp":"1","microtimestamp":"5","bids":[["99.5","1"],["98","0.25"]],"asks":[["101.25","2"],["102","3"]]},"channel":"order_book_btcusd","event":"data"}
+{"data":{"timestamp":"1","microtimestamp":"6","bids":[["99.5","1"],["98.5","1"],["98","0.25"]],"asks":[["102","3"]]},"channel":"order_book_btcusd","event":"data"}
+{"data":{"timestamp":"1","microtimestamp":"7","bids":[["98.5","1"],["98","0.5"]],"asks":[["101","1"],["102","3"]]},"channel":"order_book_btcusd","event":"data"}

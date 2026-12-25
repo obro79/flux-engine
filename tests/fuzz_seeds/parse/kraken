@@ -1,0 +1,4 @@
+1
+{"channel":"book","type":"snapshot","data":[{"symbol":"BTC/USD","bids":[{"price":99.5,"qty":1.00000000},{"price":98.0,"qty":0.25000000}],"asks":[{"price":101.2,"qty":2.00000000},{"price":102.0,"qty":3.00000000}],"checksum":0,"timestamp":"2026-12-23T21:46:04.207179Z"}]}
+{"channel":"book","type":"update","data":[{"symbol":"BTC/USD","bids":[{"price":99.7,"qty":4.00000000}],"asks":[{"price":101.2,"qty":0.00000000}],"checksum":0,"timestamp":"2026-12-23T21:46:04.207179Z"}]}
+{"channel":"book","type":"update","data":[{"symbol":"BTC/USD","bids":[],"asks":[{"price":100.9,"qty":7.50000000},{"price":103.0,"qty":1.00000000}],"checksum":0,"timestamp":"2026-12-23T21:46:04.207179Z"}]}

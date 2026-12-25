@@ -633,6 +633,79 @@ int saved_state() {
   return 0;
 }
 
+// Found by fuzz_checkpoint. The right checksum over a file that this program could
+// not have saved: load() read past the end of it, or said no after it had already
+// changed the state.
+int impossible_checkpoints() {
+  Dir d;
+  auto s = std::make_unique<State>();
+  s->side[0].seq = 5;
+  Book& b = s->side[0].book[0];
+  b.valid = true, b.side[0] = {{1, 2}}, b.side[1] = {{3, 4}};
+  std::array<Place, 2> at{{{1, 0, 5, 6}, {}}};
+  const auto path = d.path + "/c";
+  checkpoint::save(path, *s, at);
+  const std::string good = slurp(path);
+  constexpr size_t kHead = 8, kSide = sizeof(Place) + 7 * 8, kBook = 7 * 8;  // Before a book's bids: their number.
+  const size_t ended = kHead + kSide - 8, book = kHead + kSide;
+  auto refused = [&](std::string file) {
+    const u64 sum = crc32(file.data(), file.size() - 8);
+    memcpy(file.data() + file.size() - 8, &sum, 8);
+    write_file(path, file);
+    auto t = std::make_unique<State>();
+    t->side[0].seq = 9;
+    std::array<Place, 2> was{{{7, 7, 7, 7}, {}}}, now = was;
+    return !checkpoint::load(path, *t, now) && t->side[0].seq == 9 && !t->side[0].book[0].valid && now == was;
+  };
+  CHECK(!refused(good));
+  CHECK(refused(good.substr(0, good.size() / 2)) && refused(good.substr(0, kHead + 8)));
+  CHECK(refused(good + std::string(8, 0)));
+  auto with = [&](size_t place, u64 v) {
+    std::string file = good;
+    return file.replace(place, 8, reinterpret_cast<const char*>(&v), 8);
+  };
+  CHECK(refused(with(ended, 2)) && refused(with(book, 2)));
+  CHECK(refused(with(book + kBook, 1'000'000)) && refused(with(book + kBook, ~u64(0))));  // More levels than there are.
+  CHECK(refused(with(book + kBook, 0)));
+  CHECK(refused(with(book + kBook - 8, 9)));      // Nine decimal places. Kraken's checksum looks that number up.
+  CHECK(refused(with(book + kBook + 8, 5)));      // A crossed book that says it may be used.
+  return 0;
+}
+
+// Found by fuzz_log. A power cut took the last page of one file and the first page
+// of the next. Both places read as zeros, so the log seemed to end there, and
+// flux-tool verify found nothing wrong.
+int lost_between_two_files() {
+  Dir d;
+  std::string text(200, 'y');
+  {
+    LogWriter w(d.path, 'A', 8192);
+    for (int i = 0; i < 60; i++) w.add(rec(text), text.data());
+  }
+  size_t at = 0;
+  u64 next = 1;
+  auto one = log_path(d.path, 'A', 1), two = log_path(d.path, 'A', 2), first = slurp(one), second = slurp(two);
+  CHECK(walk(map_log(one), at, next) == Stop::NextFile);
+  const auto says = [&] {
+    LogReader r(d.path, 'A');
+    Rec x;
+    const char* p;
+    while (r.next(x, p)) {
+    }
+    try {
+      r.check_end();
+    } catch (const std::runtime_error&) {
+      return r.seq();
+    }
+    return u64(0);
+  };
+  CHECK(says() == 0);
+  write_file(one, first.replace(at, 8, 8, 0));
+  write_file(two, second.replace(0, 4096, 4096, 0));
+  CHECK(next < 60 && says() == next - 1);
+  return 0;
+}
+
 // Real-looking books on every market in both logs, some of them broken.
 void write_logs(const std::string& dir, int rounds) {
   std::mt19937_64 rnd(3);
@@ -844,7 +917,7 @@ int main() {
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
            {"lost messages are noticed", lost_messages_are_noticed}, {"the right copy is used", the_right_copy_is_used},
            {"no half written answers", no_half_written_answers},
-           {"saved state", saved_state}, {"split is the same", split_is_the_same},
+           {"saved state", saved_state}, {"impossible checkpoints", impossible_checkpoints}, {"lost between two files", lost_between_two_files}, {"split is the same", split_is_the_same},
            {"damage stops its owner", damage_stops_its_owner}, {"damaged headers stop everyone", damaged_headers},
            {"rebuild while growing", rebuild_while_growing}, {"work is really put aside", work_is_really_put_aside}, {"delays", delays}}) {
     int r = 1;
