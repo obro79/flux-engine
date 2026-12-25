@@ -253,6 +253,23 @@ int files_are_ready_unasked() {
   return 0;
 }
 
+// A run under sudo leaves files that we can read but not write. They are not damaged.
+int a_file_of_somebody_else() {
+  Dir d;
+  {
+    LogWriter w(d.path, 'A', 4096);
+    for (int i = 0; i < 200; i++) w.add(rec("x"), "x");
+  }
+  chmod(log_path(d.path, 'A', last_in_use(d.path, 'A')).c_str(), 0444);
+  try {
+    LogWriter w(d.path, 'A', 4096);
+    CHECK(w.seq() == 200);  // Only root gets here.
+  } catch (const std::runtime_error&) {
+  }
+  CHECK(!std::filesystem::exists(log_path(d.path, 'A', 1) + ".damaged"));
+  return 0;
+}
+
 // The book against a sorted map, through random changes.
 int book_against_map() {
   std::mt19937_64 rnd(1);
@@ -937,7 +954,7 @@ int main() {
            {"published checksum", published_checksum}, {"killed mid write", killed_mid_write}, {"damage is kept", damage_is_kept}, {"holes are noticed", holes_are_noticed},
            {"restart every record", restart_every_record}, {"reader survives a repair", reader_survives_a_repair},
            {"one writer only", one_writer_only}, {"files roll over", files_roll_over}, {"files are ready unasked", files_are_ready_unasked},
-           {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
+           {"a file of somebody else", a_file_of_somebody_else}, {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
            {"lost messages are noticed", lost_messages_are_noticed}, {"a new list mends a book", a_new_list_mends_a_book}, {"a new shape is noticed", a_new_shape_is_noticed}, {"the right copy is used", the_right_copy_is_used},
            {"no half written answers", no_half_written_answers},
