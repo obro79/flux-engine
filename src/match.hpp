@@ -197,10 +197,6 @@ class Matcher {
     if (q.count++ == 0) side_[o.side].prices.insert(o.price);
     index_.insert(OrderIndex::key(o.trader, o.id), i);
   }
-  void rest(const Order& o) {
-    queue(o);
-    say_level(o.side, o.price);
-  }
   void remove(u32 i) {
     const Order& o = order_[i];
     Queue& q = side_[o.side].at[o.price];
@@ -248,7 +244,7 @@ class Matcher {
   void trade_then_rest(Order& in, bool rests, u32 limit) {
     Why stop = take(in, limit);
     if (!in.open) return;
-    if (stop == Why::None && rests) return rest(in);
+    if (stop == Why::None && rests) return queue(in), say_level(in.side, in.price);
     u32 left = in.open;
     in.open = 0;
     say(What::Canceled, stop == Why::None ? Why::NoMoreToTrade : stop, in, 0, left);
