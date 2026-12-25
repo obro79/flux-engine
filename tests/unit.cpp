@@ -302,6 +302,34 @@ int a_failed_save_is_told() {
   return 0;
 }
 
+// A power cut took the last page of one file and the first page of the next.
+int the_end_is_checked_across_files() {
+  Dir d;
+  const std::string text(4096 - sizeof(Rec), 'x');  // A page each. The mark takes the last one of a file.
+  {
+    LogWriter w(d.path, 'A', 16384);
+    for (int i = 0; i < 6; i++) w.add(rec(text), text.data());
+  }
+  for (auto [file, page] : {std::pair{1, 2}, {1, 3}, {2, 0}}) {
+    auto path = log_path(d.path, 'A', u64(file));
+    write_file(path, slurp(path).replace(size_t(page) * 4096, 4096, 4096, 0));
+  }
+  LogReader r(d.path, 'A');
+  Rec x;
+  const char* p;
+  while (r.next(x, p)) {
+  }
+  CHECK(r.seq() == 2);
+  bool told = false;
+  try {
+    r.check_end();
+  } catch (const std::runtime_error&) {
+    told = true;
+  }
+  CHECK(told);
+  return 0;
+}
+
 // The book against a sorted map, through random changes.
 int book_against_map() {
   std::mt19937_64 rnd(1);
@@ -986,7 +1014,7 @@ int main() {
            {"published checksum", published_checksum}, {"killed mid write", killed_mid_write}, {"damage is kept", damage_is_kept}, {"holes are noticed", holes_are_noticed},
            {"restart every record", restart_every_record}, {"reader survives a repair", reader_survives_a_repair},
            {"one writer only", one_writer_only}, {"files roll over", files_roll_over}, {"files are ready unasked", files_are_ready_unasked},
-           {"a file of somebody else", a_file_of_somebody_else}, {"a failed save is told", a_failed_save_is_told}, {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
+           {"a file of somebody else", a_file_of_somebody_else}, {"a failed save is told", a_failed_save_is_told}, {"the end is checked across files", the_end_is_checked_across_files}, {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
            {"lost messages are noticed", lost_messages_are_noticed}, {"a new list mends a book", a_new_list_mends_a_book}, {"a new shape is noticed", a_new_shape_is_noticed}, {"the right copy is used", the_right_copy_is_used},
            {"no half written answers", no_half_written_answers},
