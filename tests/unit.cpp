@@ -373,6 +373,24 @@ int a_repair_while_a_reader_changes_file() {
   return 0;
 }
 
+// Starting again reads two files. So the one before those has to be on the disk, however slow it is.
+int one_unsaved_file_at_most() {
+  Dir d;
+  LogWriter w(d.path, 'A', 4096);
+  const std::string text(952, 'x');  // Four records to a file.
+  for (int i = 0; i < 4; i++) w.add(rec(text), text.data());
+  for (int i = 0; i < 300; i++) w.tidy(), usleep(1000);  // Now there are files to spare.
+  disk = 1;
+  std::thread later([] { usleep(200'000), disk = 0; });
+  for (int i = 0; i < 4; i++) w.add(rec(text), text.data()), w.tidy();
+  const bool went_on = disk;  // The second file is full, and the first is still being saved. That is allowed.
+  w.add(rec(text), text.data());
+  const bool too_far = disk;
+  later.join();
+  CHECK(went_on && !too_far);
+  return 0;
+}
+
 // The book against a sorted map, through random changes.
 int book_against_map() {
   std::mt19937_64 rnd(1);
@@ -1057,7 +1075,7 @@ int main() {
            {"published checksum", published_checksum}, {"killed mid write", killed_mid_write}, {"damage is kept", damage_is_kept}, {"holes are noticed", holes_are_noticed},
            {"restart every record", restart_every_record}, {"reader survives a repair", reader_survives_a_repair},
            {"one writer only", one_writer_only}, {"files roll over", files_roll_over}, {"files are ready unasked", files_are_ready_unasked},
-           {"a file of somebody else", a_file_of_somebody_else}, {"a failed save is told", a_failed_save_is_told}, {"the end is checked across files", the_end_is_checked_across_files}, {"a repair while a reader changes file", a_repair_while_a_reader_changes_file}, {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
+           {"a file of somebody else", a_file_of_somebody_else}, {"a failed save is told", a_failed_save_is_told}, {"the end is checked across files", the_end_is_checked_across_files}, {"a repair while a reader changes file", a_repair_while_a_reader_changes_file}, {"one unsaved file at most", one_unsaved_file_at_most}, {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
            {"lost messages are noticed", lost_messages_are_noticed}, {"a new list mends a book", a_new_list_mends_a_book}, {"a new shape is noticed", a_new_shape_is_noticed}, {"the right copy is used", the_right_copy_is_used},
            {"no half written answers", no_half_written_answers},

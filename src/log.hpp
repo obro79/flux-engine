@@ -339,6 +339,7 @@ class LogWriter {
     if (at_ && made_.empty() && making_.valid()) take_made();
     if (at_ && !made_.empty()) m = std::move(made_.front()), made_.pop_front();
     if (m.size() < need) m = make_file(path(next), std::max<u64>(bytes_, need));  // Old errors do not matter. Can it be done now?
+    for (auto& f : std::exchange(retiring_, {})) finish(f);  // So after a power cut only the last two files can have a hole.
     if (at_) {
       map_.commit(at_, kNextFile);
       old_ = std::move(map_);
@@ -351,7 +352,7 @@ class LogWriter {
   // Finds where to go on after a crash. A killed recorder leaves an unfinished
   // record, which is wiped. Anything else wrong means something worse, such as a
   // power cut. Then the log is cut there, and says so. Only the last two files in
-  // use are read. Older ones were on the disk long ago, and readers check those.
+  // use are read. Older ones were on the disk before roll() went on.
   void recover() {
     const Lock reading(dir_, "", "", LOCK_SH);  // Prune may not delete them meanwhile.
     const auto files = log_files(dir_, name_);
