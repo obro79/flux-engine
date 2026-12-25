@@ -136,6 +136,7 @@ int main(int argc, char** argv) try {
     const bool at_peers = !venue.speaks() || on_its_way;
     world.door.serve(at_peers ? 0 : until(world.due), take);
     world.turn(peers, at_peers ? 50 : 0);
+    if (venue.take_lost_lead()) world.door.hang_up();
     mine = venue.mine();  // Before the log below has its mark.
     while (log.seq() < venue.applied()) pair::add_released(log, venue.pair());
     log.tidy();
