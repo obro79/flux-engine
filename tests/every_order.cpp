@@ -238,7 +238,7 @@ struct Checker {
     std::string key;
     auto add = [&](const auto&... x) { (key.append(bytes_of(x)), ...); };
     add(me, state, role, polling, must_store, patience, heard_leader, released, durable, match, probe, sent, asked, asked_at, batch, answered, floor, blank, agreed, next_beat,
-        heard, log.last(), solid.size());
+        heard, log.last(), log.newest_from(kFirstClient), log.newest_from(kFirstClient + 1), solid.size());
     for (auto& e : log.log_) add(e.term, e.n, e.client);
     for (auto& piece : disk) add(piece.size()), key += piece;
     if (!readers.empty() || !refused.empty()) throw std::logic_error("nobody reads here, and no record is too big");
