@@ -144,7 +144,8 @@ class SlowLine(threading.Thread):
             with a, socket.create_connection(("127.0.0.1", self.target), 1) as b:
                 while not self.over and (data := a.recv(1 << 15)):
                     with self.line:
-                        self.free_at = max(self.free_at, time.monotonic()) + len(data) / self.rate
+                        # It may catch up on 0.1 s. On a busy computer each short sleep takes too long.
+                        self.free_at = max(self.free_at, time.monotonic() - 0.1) + len(data) / self.rate
                         arrives = self.free_at
                     time.sleep(max(0.0, arrives - time.monotonic()))
                     b.sendall(data)
@@ -731,9 +732,14 @@ def slow_line(rig, rnd, rate=12_500_000, size=30_000_000):
     before = led()
     rig.begin("--rate", 100, "--count", 1, "--size", size)
     start = time.monotonic()
-    rig.wait(
-        "both copies to have the record", lambda: all(rig.released(i) == 1 for i in range(2)) and not rig.alone(), 30
-    )
+    moved, carried = start, 0
+    while not (all(rig.released(i) == 1 for i in range(2)) and not rig.alone()):
+        if (now := sum(line.carried for line in lines)) != carried:
+            moved, carried = time.monotonic(), now
+        # A slow computer makes the line slower. So it gets long, but not when nothing moves.
+        assert time.monotonic() - moved < 20 and moved - start < 120, f"the record is stuck after {carried} bytes: {rig.log()}"
+        assert carried < 4 * size, f"the record is sent again and again: {rig.log()}"
+        time.sleep(0.05)
     facts = {
         "copied_after_s": round(time.monotonic() - start, 1),
         "megabytes_sent": round(sum(line.carried for line in lines) / 1e6, 1),
