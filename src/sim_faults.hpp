@@ -119,6 +119,8 @@ struct Plan {
   int most = 10;           // Faults per run.
   u32 kinds = kEverything & ~kBrokenWord;
   u32 mortal = ~0u;        // Bit per node: may anything happen to it, and not only to its links?
+  u32 liars = ~0u;         // Of those, whose disk may lie or go bad? One of them in each run, never two.
+  u32 wild = 0;            // Bit per node: may its program run wild? Only some know how.
   i64 longest = 3 * kSec;  // One fault, plus a tenth of a millisecond.
   i64 max_drift = 1000;    // Parts per million, either way.
   i64 max_jump = kSec;     // Of a clock, either way.
@@ -134,6 +136,14 @@ inline std::vector<Fault> make_faults(u64 seed, const Plan& plan, NodeId nodes) 
   if (!kinds) kinds = plan.kinds;
   std::vector<Fault> out;
   bool lost_one = false;
+  const u32 some = u32((1ull << nodes) - 1);
+  auto one_of = [&](u32 allowed) {
+    NodeId a;
+    do a = NodeId(below(nodes));
+    while (!(allowed >> a & 1));
+    return a;
+  };
+  const u32 liars = plan.mortal & plan.liars & some, liar = liars ? 1u << one_of(liars) : 0;
   for (u64 more = below(u64(plan.most) + 1); more; more--) {
     Trouble what;
     do what = Trouble(below(kTroubles));
@@ -143,10 +153,9 @@ inline std::vector<Fault> make_faults(u64 seed, const Plan& plan, NodeId nodes) 
     const bool now_seen = (before == Lie || before == Rot) && plan.kinds >> reveals & 1;
     if (now_seen) what = reveals;
     bool to_node = what >= Kill;  // Not to a link.
-    if (to_node && !(plan.mortal & ((1ull << nodes) - 1))) continue;
-    NodeId a;
-    do a = NodeId(below(nodes));
-    while (to_node && !(plan.mortal >> a & 1));
+    const u32 whom = !to_node ? some : what == Wild ? plan.wild & some : what == Lie || what == Rot ? liar : plan.mortal & some;
+    if (!whom) continue;
+    NodeId a = one_of(whom);
     NodeId b = NodeId((a + 1 + below(std::max<u64>(nodes, 2) - 1)) % nodes);
     bool cable = !to_node && below(3) == 0;
     i64 at = i64(below(u64(plan.active)));
@@ -158,7 +167,7 @@ inline std::vector<Fault> make_faults(u64 seed, const Plan& plan, NodeId nodes) 
       u64 roll = below(8);
       bool same_machine = roll < 2, same_moment = roll == 2;
       if (same_machine || same_moment) at = std::min(plan.active - 1, (same_machine ? last.until : last.at) + i64(below(u64(kMs) << below(7))));
-      if (same_machine && (!to_node || plan.mortal >> last.a & 1)) a = last.a;
+      if (same_machine && whom >> last.a & 1) a = last.a;
     }
     if (now_seen) a = out.back().a, at = before == Lie ? out.back().at + i64(below(u64(out.back().until - out.back().at))) : std::min(out.back().until, plan.active - 1);
     if (a == b) b = (a + 1) % nodes;

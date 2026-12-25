@@ -10,9 +10,16 @@
 //   arrived once. If a whole machine died, the exchange may have lost the end of
 //   its log. Then a trader may stop instead, but only if it really was told
 //   something the log no longer has.
+//
+// If the disk lies or goes bad, all of that holds too, but for one thing. The log may
+// lose the name of a session that was already used, and a machine that starts again may
+// have a clock that says less. A later session can then have a lower name, and a receiver
+// waits for a higher one. It calls no price good, so it is not wrong, but it has to be
+// started again. If clocks jump, the ages of prices mean nothing. All else holds.
 #include <map>
 
 #include "feed.hpp"
+#include "sim_lines.hpp"
 #include "sim_search.hpp"
 #include "venue.hpp"
 using namespace flux;
@@ -22,14 +29,24 @@ namespace {
 constexpr NodeId kPacer = 0, kWatch = 5, kTrade = 7, kNodes = 9;
 constexpr u32 kRoom = 1024, kOrders = 100, kLow = 980, kHigh = 1040;
 
-std::atomic<u64> jumps{0}, repairs{0}, stops{0};
+std::atomic<u64> jumps{0}, repairs{0}, stops{0}, stuck{0};
 std::atomic<i64> oldest{0};  // Proof that the hard paths were walked.
+
+// On the disk each command has a checksum, as in the real log. That cuts off all that
+// comes after the first bad place, says so, and keeps the damaged file.
+constexpr size_t kStored = sizeof(u32) + sizeof(Command);
+size_t whole(std::string_view disk) {
+  size_t at = 0;
+  for (std::string one; !(one = disk.substr(at, kStored)).empty() && one.size() == kStored && unguarded(one);) at += kStored;
+  return at;
+}
 
 // What the log says, worked out from nothing.
 struct Truth {
   explicit Truth(Sim& s) : sim(s) {}
   Sim& sim;
-  bool lost = false;  // The log lost its end, so read it again.
+  bool lost = false;   // The log lost its end, so read it again.
+  bool timed = true;   // Clocks can be trusted, so the ages of prices can too.
   Matcher book{kRoom};
   std::vector<Event> events;
   std::vector<Md> md;
@@ -44,14 +61,15 @@ struct Truth {
     if (lost && !sim.node(kExchange)) return;  // Wait until a damaged end has been cut off.
     auto disk = sim.disk(kExchange);
     if (std::exchange(lost, false)) book = Matcher(kRoom), md.clear(), when.clear(), commands.clear(), used = 0;
-    each_command(disk.substr(used), [&](const Command& c) {
-      used += sizeof c;
+    for (Command c; disk.size() - used >= kStored;) {  // A full disk may leave a part of one.
+      memcpy(&c, disk.data() + used + sizeof(u32), sizeof c);
+      used += kStored;
       if (c.act == Act::Begin) {
         session = c.t, began = sim.time();
         fresh = said.try_emplace(session, md).second;  // Not when reading again after a loss.
-        return;
+        continue;
       }
-      if (!is_order(c)) return;
+      if (!is_order(c)) continue;
       commands.push_back(c);
       events.clear();
       book.apply(c, events);
@@ -60,7 +78,7 @@ struct Truth {
       auto& now = said[session];
       if (fresh) now.insert(now.end(), md.begin() + long(before), md.end());
       when.resize(md.size(), sim.time());
-    });
+    }
   }
 };
 
@@ -87,8 +105,10 @@ struct Exchange : Node, World {
 
   void start(World& w, std::string_view stored) override {
     real = &w;
-    each_command(stored, [&](const Command& c) { repair.follow(c, true); });
-    venue.start(*this, stored);
+    std::string commands;
+    for (; !stored.empty(); stored.remove_prefix(kStored)) commands += stored.substr(sizeof(u32), sizeof(Command));
+    each_command(commands, [&](const Command& c) { repair.follow(c, true); });
+    venue.start(*this, commands);
   }
   void receive(World& w, NodeId from, std::string_view m) override {
     real = &w;
@@ -106,7 +126,7 @@ struct Exchange : Node, World {
   void wake_at(i64 t) override { real->wake_at(t); }
   void flush() override { real->flush(); }
   void append(std::string_view record) override {
-    real->append(record);
+    real->append(guarded(record));
     each_command(record, [&](const Command& c) { behind.push_back(c); });
   }
 };
@@ -147,7 +167,7 @@ struct Watcher : FeedNode {
   // Prices called good may lack the last moments, but only 100 ms of them, and a
   // little more when the two clocks drift apart.
   void check_age() {
-    if (!good()) return;
+    if (!good() || !truth.timed) return;
     bool other = session() != truth.session;
     if (!other && next() > truth.md.size()) return;
     i64 age = truth.sim.time() - (other ? truth.began : truth.when[next() - 1]);
@@ -163,7 +183,9 @@ struct Watcher : FeedNode {
   }
 };
 struct Clicker : TraderNode {
-  Clicker(u16 who, u64 s, bool p) : TraderNode(who), luck(s), power(p) {}
+  Clicker(Sim& s, NodeId i, u16 who, bool p) : TraderNode(who), sim(s), me(i), luck(s.seed() * 2 + who), power(p) {}
+  Sim& sim;
+  const NodeId me;
   u64 luck, n = 0;
   bool power, stopped = false;
   std::vector<Command> asked;
@@ -176,7 +198,11 @@ struct Clicker : TraderNode {
         if (!power) throw;
         stopped = true;  // The exchange lost part of its log and the trader noticed. That is loud, which is all it promises.
       }
-    if (stopped || !ready() || asked.size() == kOrders) return;
+    if (stopped || !ready()) return;
+    if (asked.size() < kOrders) order(w);
+    for (u32 many = sim.wild(me); many-- && asked.size() < 5 * kOrders;) order(w);  // Gone wild: all at once, on top.
+  }
+  void order(World& w) {
     auto below = [&](u64 k) { return mix(luck, n++) % k; };
     Command c{};
     u64 roll = below(10);
@@ -190,19 +216,14 @@ struct Clicker : TraderNode {
   }
 };
 
-// The log writer cuts a damaged end off: whole commands only, up to the first bad one.
-size_t whole(std::string_view disk) {
-  size_t at = 0;
-  for (Command c; at + sizeof c <= disk.size(); at += sizeof c) {
-    memcpy(&c, disk.data() + at, sizeof c);
-    if (!c.t || c.magic != kCommandMagic) break;  // A lost sector is zeros at one end or the other.
-  }
-  return at;
-}
-
-void finish(Sim& sim, Truth& truth) {
+void finish(Sim& sim, Truth& truth, bool honest) {
   for (NodeId i : {kWatch, kWatch + 1}) {
     auto* w = sim.node<Watcher>(i);
+    if (!honest && w->session() > truth.session) {
+      stuck++;
+      sim.check(!w->good(), "a receiver calls prices of a session good that is gone");
+      continue;
+    }
     sim.check(w->good() && w->session() == truth.session && w->next() == truth.md.size() + 1, "it healed but a receiver is still behind");
     if (sim.failure().empty()) w->compare(truth.md, truth.md.size());
   }
@@ -215,7 +236,7 @@ void finish(Sim& sim, Truth& truth) {
       sim.check(all.size() < c->told.size() || !std::equal(c->told.begin(), c->told.end(), all.begin(), [](auto& x, auto& y) { return bytes(x) == bytes(y); }), "a trader stopped for no reason");
       continue;
     }
-    sim.check(c->asked.size() == kOrders && !c->waiting(), "it healed but a trader is still waiting");
+    sim.check(c->asked.size() >= kOrders && !c->waiting(), "it healed but a trader is still waiting");
     size_t n = 0;
     for (auto& x : truth.commands)
       if (x.trader == t) sim.check(x.id == ++n && n <= c->asked.size() && x.price == c->asked[n - 1].price && x.qty == c->asked[n - 1].qty, "a command was lost, repeated or changed");
@@ -247,21 +268,34 @@ Scenario scenario(std::string name, u32 kinds, bool power) {
   s.plan.longest = kSec;
   s.plan.most = 12;
   s.plan.mortal = 0b1111110;
+  s.plan.liars = 1u << kExchange;
+  s.plan.wild = 0b11 << kTrade;
   s.plan.kinds = kinds;
   s.body = [plan = s.plan, power](Sim& sim) {
     sim.describe = words;
+    auto checked_inside = [](NodeId from, NodeId to) {
+      auto prices = [](NodeId id) { return id == 1 || id == 2 || (id >= kWatch && id < kTrade); };
+      return prices(from) || prices(to);
+    };
+    sim.pack = [=](NodeId from, NodeId to, std::string_view m) { return checked_inside(from, to) ? std::string(m) : guarded(m); };
+    sim.unpack = [=](NodeId from, NodeId to, std::string& m) { return checked_inside(from, to) || unguarded(m); };
     Truth truth{sim};
+    truth.timed = !(plan.kinds & only({Jump}));
     sim.before_loss = [&](NodeId id) { if (id == kExchange) truth.catch_up(), truth.lost = true; };
     sim.add("pacer", [] { return std::make_unique<Pacer>(); });
     sim.add("line A", [] { return std::make_unique<Line>(); });
     sim.add("line B", [] { return std::make_unique<Line>(); });
     sim.add("repair", [] { return std::make_unique<Desk>(); });
-    sim.add("exchange", [] { return std::make_unique<Exchange>(); }, whole);
+    sim.add("exchange", [] { return std::make_unique<Exchange>(); }, [&](std::string_view disk) {
+      const size_t good = whole(disk);
+      truth.lost |= good < disk.size();
+      return good;
+    });
     for (int i = 0; i < 2; i++) sim.add("reader " + std::to_string(i), [&] { return std::make_unique<Watcher>(truth); });
-    for (u16 i = 1; i <= 2; i++) sim.add("trader " + std::to_string(i), [&, i] { return std::make_unique<Clicker>(i, sim.seed() * 2 + i, power); });
+    for (u16 i = 1; i <= 2; i++) sim.add("trader " + std::to_string(i), [&, i] { return std::make_unique<Clicker>(sim, kTrade + i - 1, i, power); });
     // After every step, so that `when` is not the time a receiver happened to look.
     while (sim.step(plan.active + plan.calm)) truth.catch_up();
-    if (sim.failure().empty()) finish(sim, truth);
+    if (sim.failure().empty()) finish(sim, truth, !(plan.kinds & only({Lie, Rot})));
   };
   return s;
 }
@@ -281,13 +315,14 @@ Scenario both_asleep(u32 kinds) {
 int main(int n, char** a) {
   name_seed_on_crash();
   Options o(n, a);
-  constexpr u32 kAll = (1u << kTroubles) - 1, kNoPower = kAll & ~(1u << Power);
+  constexpr u32 kAll = kEverything & ~kBrokenWord, kNoPower = kAll & ~only({Power});
   int bad = 0;
-  for (auto& s : {scenario("feed", kNoPower, false), scenario("feed, machines lost too", kAll, true), both_asleep(kNoPower)}) {
+  for (auto& s : {scenario("feed", kNoPower, false), scenario("feed, machines lost too", kAll, true),
+                  scenario("feed, the exchange's disk breaks its word", kAll | only({Lie, Rot}), true), scenario("feed, clocks that jump", kNoPower | only({Jump}), false), both_asleep(kNoPower)}) {
     bad += explore(s, o);
     if (s.aim && !o.seed && o.runs >= 1000 && oldest < 90 * kMs) printf("the ages are measured wrong: nobody used a price near the limit\n"), bad++;
-    printf("  receivers asked for %llu repairs and jumped by snapshot %llu times, %llu traders stopped\n  oldest prices called good: %.1f ms\n\n", (unsigned long long)repairs.exchange(0),
-           (unsigned long long)jumps.exchange(0), (unsigned long long)stops.exchange(0), double(oldest.exchange(0)) / 1e6);
+    printf("  receivers asked for %llu repairs and jumped by snapshot %llu times, %llu traders stopped, %llu receivers wait for a session that is gone\n  oldest prices called good: %.1f ms\n\n", (unsigned long long)repairs.exchange(0),
+           (unsigned long long)jumps.exchange(0), (unsigned long long)stops.exchange(0), (unsigned long long)stuck.exchange(0), double(oldest.exchange(0)) / 1e6);
   }
   return bad;
 }
