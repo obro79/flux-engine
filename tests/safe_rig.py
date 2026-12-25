@@ -5,6 +5,7 @@ and share no code with the C++ ones.
 """
 
 import collections
+import gc
 import json
 import os
 import shutil
@@ -138,6 +139,11 @@ class Follower(threading.Thread):
 
 class Rig:
     def __init__(self, build, store="disk", proxies=True, more=()):
+        # The lines between the machines are threads of this program. To look for garbage Python
+        # stops them all, for up to a second once it has millions of reports to look through. Each
+        # machine then hears nothing from the others. We make no garbage that needs this.
+        gc.disable()
+        self.collections = gc.get_stats()[2]["collections"]
         self.dir, self.build, self.store = Path(tempfile.mkdtemp(prefix="flux-safe-")), build, store
         self.peers, self.ports, self.repair, self.lines = (venue.free_ports(n) for n in (3, 2, 2, 2))
         self.proxy = {(i, j): pair.Proxy(self.peers[j]) for i in range(3) for j in range(3) if i != j and proxies}
@@ -198,6 +204,12 @@ class Rig:
     def whole(self):
         self.wait("both machines to agree", lambda: not self.alone())
 
+    def led_agreed(self):
+        """Who leads, with everything on both machines. Only then does the exchange promise to survive
+        its loss. On a busy computer the other machine can be late, and the leader alone for a moment."""
+        self.whole()
+        return self.led()
+
     def heal(self):
         for p in self.proxy.values():
             p.mode = "open"
@@ -238,6 +250,7 @@ class Rig:
 
     def finish(self):
         """Heals everything, lets the traders finish, and compares everything."""
+        assert gc.get_stats()[2]["collections"] == self.collections, "Python stopped the lines to look for garbage"
         self.heal()
         self.whole()
         self.look()

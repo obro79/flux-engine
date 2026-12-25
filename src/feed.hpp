@@ -36,7 +36,8 @@ class FeedNode : public Node {
   void receive(World& w, NodeId from, std::string_view message) override {
     Packet h;
     std::string_view body;
-    if (!read_packet(message, h, body)) return void(counts.damaged++);
+    // No machine has been up for 2^60 ns, 36 years. Up to there see_age() can not overflow.
+    if (!read_packet(message, h, body) || h.sent > i64(1) << 60 || h.sent < 0) return void(counts.damaged++);
     if (h.session < session_.name) return;  // A straggler, or a machine that does not know yet that it was replaced.
     if (h.session != session_.name) change_session(h, w.now());
     if (from == kLineA || from == kLineB) fresh_ = std::max(fresh_, h.sent);

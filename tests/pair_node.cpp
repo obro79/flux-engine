@@ -826,6 +826,51 @@ void frozen_leader_gives_way() {
   expect(t.copy(a)->role() == Pair::Follower && !t.copy(a ^ 1)->alone(), "the old leader did not rejoin");
   settle(t);
 }
+// Nobody hears anybody for less than twice the quiet time, or the leader itself sleeps for as
+// long. Then it dies. The other copy had everything released, so it must go on, whenever
+// that is. If the leader had written "only me" because it heard nothing, it could not.
+void silence_everywhere_is_no_death() {
+  for (bool sleeps : {false, true})
+    for (i64 silent = 150; silent < 350; silent += 7)
+      for (i64 later : {0, 1, 2, 3, 5, 10, 30, 60}) {
+        Town t{u64(silent)};
+        NodeId a = wait_leader(t);
+        t.go(500 * kMs);
+        expect(!t.copy(a)->alone(), "the pair never formed");
+        if (sleeps)
+          for (NodeId i = 0; i < kMachines; i++) t.freeze(i);
+        for (NodeId i = 0; i < kMachines; i++)
+          for (NodeId j = 0; j < kMachines; j++) t.m[i].cut[j] = !sleeps;
+        t.go(silent * kMs);
+        for (NodeId i = 0; i < kMachines; i++) {
+          if (sleeps) t.thaw(i);
+          for (NodeId j = 0; j < kMachines; j++) t.m[i].cut[j] = false;
+        }
+        t.go(later * kMs);
+        if (t.copy(a)->role() != Pair::Leader || t.leader.rbegin()->second != a) continue;  // The other one leads already.
+        t.crash(a, false);
+        t.go(1000 * kMs);
+        expect(t.copy(a ^ 1)->role() == Pair::Leader, "everybody was silent for a moment, and then the death of the leader stopped the service");
+      }
+}
+// The other copy is dead, and of what the witness says one answer arrives every 110 ms or so.
+// The silences between them must not excuse the dead one again and again.
+void a_bad_line_to_the_witness_is_enough() {
+  Town t(8);
+  NodeId a = wait_leader(t);
+  t.go(500 * kMs);
+  t.crash(a ^ 1, false);
+  u64 done = t.copy(a)->released();
+  for (int n = 0; n < 20; n++) {
+    t.m[pair::kWitness].cut[a] = true;
+    t.go(110 * kMs);
+    t.m[pair::kWitness].cut[a] = false;
+    const i64 heard = t.copy(a)->heard_witness();
+    wait_until(t, "the witness is heard", [&] { return t.copy(a)->heard_witness() > heard; });
+  }
+  expect(t.copy(a)->alone() && t.copy(a)->released() > done + 1000, "the leader waited for a dead copy, though it heard the witness");
+  settle(t);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -866,7 +911,9 @@ int main(int argc, char** argv) {
            {"coming back stops nobody", coming_back_stops_nobody},
            {"last one goes on", last_one_goes_on},
            {"one question is little work", one_question_is_little_work},
-           {"frozen leader gives way", frozen_leader_gives_way}}) try {
+           {"frozen leader gives way", frozen_leader_gives_way},
+           {"silence everywhere is no death", silence_everywhere_is_no_death},
+           {"a bad line to the witness is enough", a_bad_line_to_the_witness_is_enough}}) try {
       story();
       printf("ok   %s\n", name);
     } catch (const std::exception& e) {

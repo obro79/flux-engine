@@ -18,8 +18,9 @@
 //  4. A leader releases a record once both copies have stored it.
 //  5. Or alone, while its note says "only me" and the witness has stored that note.
 //  6. A leader writes "only me" when it wins, because it cannot know what the
-//     other copy has, and whenever the other falls silent. It writes "either" only
-//     when the other copy has stored everything that may have been released.
+//     other copy has, and whenever the other falls silent while the witness does not.
+//     It writes "either" only when the other copy has stored everything that may have
+//     been released.
 //  7. A blank replacement disk has forgotten its votes and its records, perhaps even
 //     that it led after the leader it now hears. So until the witness has confirmed
 //     that leader's note, written since the disk was replaced, what it stores does
@@ -139,6 +140,7 @@ class Pair : public Node {
       // whatever it has not seen released again, to whoever leads by then.
       if (m.kind == Say::Submit) each_entry(body, [&](const EntryHead& h, std::string_view data) { put_forward(w, from, h.n, data); });
     } else {
+      if (m.term > state_.term && m.term - state_.term > u64(1) << 32) return;  // Nobody holds so many elections. The next term could wrap to 0.
       if (m.term > state_.term) follow(w, m.term);
       if (m.kind == Say::Poll) polled(w, from, m);
       if (m.kind == Say::Would) would(w, m);
@@ -237,6 +239,7 @@ class Pair : public Node {
   void follow(World& w, u64 term) {
     if (term > state_.term) state_.term = term, state_.vote = kNobody, save(w);
     role_ = Follower;
+    must_store_ |= durable_ < last();  // Never say yes to a leader for records that are not stored yet.
     be_patient(w);
   }
 
@@ -253,6 +256,10 @@ class Pair : public Node {
   void choose_note(World& w) {
     const bool either = state_.note.only == kNobody;
     if (!here(w)) {
+      // If the witness is silent too, then it may be us who slept or are cut off. The
+      // note would allow us nothing without the witness, but if we die now it bars the
+      // other copy, which lacks nothing. So wait until somebody is heard, or lead() gives up.
+      if (either && w.now() - heard_[kWitness] >= config_.quiet / 2) return;
       lose_place();
       if (either) write_note(w, me_);
     } else if (!either && partner_counts() && match_ >= std::max(released_, floor_)) {
@@ -308,11 +315,16 @@ class Pair : public Node {
     say(w, to, m, body);
   }
   void confirmed(World& w, NodeId from, const Msg& m) {
+    if (m.yes && m.seq > last()) return;  // It can not have more of our records than we do.
     // It was still in our term when it got this, so nobody led in a later one. A blank
     // disk can not know that. It may have led itself, and forgotten (rule 7).
     if (!m.blank) asked_at_ = std::max(asked_at_, i64(m.asked));
     if (from == kWitness) {
-      heard_[from] = w.now();
+      // Silence counts against the other copy only while the witness speaks. If it was
+      // well when the witness last spoke, the time since then was perhaps our own sleep
+      // or cable, and it gets half the quiet time more. Not twice: it is not well then.
+      const i64 half = config_.quiet / 2, before = std::exchange(heard_[from], w.now());
+      if (heard_[other_] > before - half) heard_[other_] = std::max(heard_[other_], w.now() - half);
       agreed_ = m.note == state_.note;
       return;
     }

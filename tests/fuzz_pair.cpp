@@ -70,10 +70,6 @@ struct Alone : World {
     Msg m;
     if (message.size() >= sizeof m) {
       memcpy(&m, message.data(), sizeof m);
-      // KNOWN: told that the other copy has records it does not have itself, a leader reads past the end of its log.
-      if (m.kind == Say::Confirm && m.seq > node->last()) m.seq = node->last();
-      // KNOWN: from the highest term there is, the next one is 0, and then it votes in old terms again.
-      m.term = std::min(m.term, u64(1) << 63);
       if (m.kind == Say::Append && m.term == led) m.term++;  // Two leaders in one term. Votes rule that out, and those are checked above.
       memcpy(message.data(), &m, sizeof m);
     }

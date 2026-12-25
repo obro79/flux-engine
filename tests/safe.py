@@ -75,7 +75,7 @@ def kill(rig, rnd, times=100):
     gaps = []
     for n in range(1, times + 1):
         rig.rest(rnd.uniform(0.05, 0.6))
-        old = rig.led()
+        old = rig.led_agreed()
         before = now()
         rig.signal(old, KILL)
         gaps.append(first_answer(rig, before))
@@ -114,7 +114,7 @@ def crowd(rig, rnd, traders=200):
     with concurrent.futures.ThreadPoolExecutor(traders) as threads:
         list(threads.map(come, everybody))
         rig.rest(0.3)
-        old, killed = rig.led(), time.monotonic()  # Before, because dying takes a while too.
+        old, killed = rig.led_agreed(), time.monotonic()  # Before, because dying takes a while too.
         rig.signal(old, KILL)
         waited = sorted((t - killed) * 1000 for t in threads.map(come, everybody))
     assert waited[-1] < 3000, f"the first trader was let in after {waited[0]:.0f} ms, the last after {waited[-1]:.0f}"
@@ -208,7 +208,7 @@ def freeze(rig, rnd, times=10):
     rig.trade(rnd)
     for _ in range(times):
         rig.rest(rnd.uniform(0.1, 0.6))
-        old = rig.led()
+        old = rig.led_agreed()
         before = now()
         rig.signal(old, STOP)
         first_answer(rig, before)
@@ -225,7 +225,7 @@ def cut(rig, rnd, times=10):
     manners(rig)
     for _ in range(times):
         rig.rest(rnd.uniform(0.1, 0.6))
-        old, mode, before = rig.led(), rnd.choice(["hold", "close"]), now()
+        old, mode, before = rig.led_agreed(), rnd.choice(["hold", "close"]), now()
         for link, proxy in rig.proxy.items():
             if old in link:
                 proxy.mode = mode

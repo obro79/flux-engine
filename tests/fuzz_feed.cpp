@@ -178,7 +178,6 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         Packet h = in.number<Packet>();
         std::string body(in.bytes(b % 4 * sizeof(Md)));
         body.resize(b % 4 * sizeof(Md));
-        h.sent %= i64(1) << 60;  // KNOWN: with times more than 100 years away, see_age() in feed.hpp overflows.
         const Pack kind = Pack(a % 5);
         if (b & 8) h.session = 1, h.first = 1 + h.first % 16;
         else if (b & 4) h.session = e.session.name, h.asked = x.asked;  // Or it would nearly always be thrown away.

@@ -310,6 +310,23 @@ Scenario disk_replaced_again() {
   };
   return s;
 }
+// Copy 0 hears nobody for a moment, so it does not write "only me". Meanwhile copy 1 may
+// restart, lose power or its disk, and what was on its way arrives late. Then copy 0 dies.
+// If waiting had cost anything, copy 1 would now lead without records copy 0 released.
+Scenario silence_then_death() {
+  Scenario s = scenario("pair, the leader hears nobody and then dies", often);
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    const i64 t = 500 * kMs + r(1, 1'000'000), heard = t + 100 * kMs + r(2, 350'000), gone = t + r(3, 400'000), dies = heard - 20 * kMs + r(4, 150'000);
+    return std::vector<Fault>{{Split, 0, 1, t + r(5, 30'000), heard + r(6, 60'000), 0, 1},
+                              {Split, 0, 2, t + r(7, 30'000), heard + r(8, 60'000), 0, 1},
+                              {mix(seed, 9) % 2 ? Kill : Power, 1, 0, gone, gone + r(10, 100'000), 0, mix(seed, 11)},
+                              {Delay, 1, 0, t - 20 * kMs, heard, 150 * kMs, mix(seed, 12)},
+                              {Lose, 0, 1, heard, dies, 300, mix(seed, 13)},
+                              {Kill, 0, 1, dies, dies + 2 * kSec, 0, mix(seed, 14)}};
+  };
+  return s;
+}
 }  // namespace
 
 int main(int n, char** a) {
@@ -332,6 +349,7 @@ int main(int n, char** a) {
   look(dies_while_filling(), 20'000);
   look(old_leader_finds_blank_disk(), 20'000);
   look(disk_replaced_again(), 20'000);
+  look(silence_then_death(), 20'000);
   look(scenario("pair"), 100'000);
   look(scenario("pair, one machine may never return", never, 200), 100'000);
   look(scenario("pair, any restart may bring a blank disk", often), 100'000);
