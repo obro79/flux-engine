@@ -106,8 +106,9 @@ h2 {
 
 .clock {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 4px 12px;
   color: var(--muted);
   font-size: 13px;
 }
@@ -116,7 +117,7 @@ h2 {
   font: 500 17px var(--mono);
 }
 #part {
-  flex: 1;
+  flex: 1 1 200px;
   height: 4px;
   background: var(--border);
 }
@@ -376,6 +377,16 @@ button[aria-disabled="true"]:hover {
 .press {
   display: grid;
   gap: 8px;
+}
+/* On a phone the buttons come before the picture, so nobody has to look for them. */
+@media (max-width: 759px) {
+  main {
+    display: flex;
+    flex-direction: column;
+  }
+  :is(.chart, .parts, .below, details) {
+    order: 1;
+  }
 }
 .press button {
   text-align: left;

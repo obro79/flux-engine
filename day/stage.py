@@ -78,7 +78,7 @@ class Look:
         """Quick, several times a second."""
         self.heard.read()
         now = runs.now_ns()
-        self.told.append((now, self.heard.last, dict(self.heard.told)))
+        self.told.append((now, self.heard.when[-1] if self.heard.when else 0, dict(self.heard.told)))
         ready = None
         while self.told and self.told[0][0] < now - SETTLED:
             ready = self.told.popleft()
@@ -91,13 +91,16 @@ class Look:
 
     def ask_judge(self):
         """Slow. The judge reads files that still grow, so what looks broken has to look so twice."""
-        covers = self.heard.last
+        covers = self.heard.when[-1]
         said, _ = self.run.ask_judge("so-far")
         if said["word"] == runs.BROKEN:
             if self.suspect == said["promise"]:
                 self.broken = said
             self.suspect = said["promise"]
             return
+        if not (said["reports"] and said["seen"] and said["copied"]):
+            print("day: the judge compared nothing:", said["word"], said["unknown"], flush=True)
+            return  # It gave up before it had compared anything. Then its zeros say nothing.
         self.suspect = None
         self.judged = said | {"covers": covers}
 
@@ -230,7 +233,7 @@ class Stage:
         """Asks the judge over and over, and rests twice as long as that took."""
         while not self.quitting.is_set():
             run, look, began = self.run, self.look, time.monotonic()
-            if run and run.phase == "playing" and not run.tape.real and look.heard.last:
+            if run and run.phase == "playing" and not run.tape.real and look.heard.when:
                 try:
                     look.ask_judge()
                 except (runs.Cannot, OSError, ValueError) as error:
@@ -320,7 +323,7 @@ class Stage:
             elif i == leader:
                 out.append("leading" if not run.machines.alone() else "alone")
             else:
-                out.append("following" if leader is not None and not run.machines.alone() else "returning")
+                out.append("waiting" if leader is None else "returning" if run.machines.alone() else "following")
         return out
 
     def tell(self):

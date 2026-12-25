@@ -3,7 +3,7 @@ MARCH ?= -march=native
 CXXFLAGS ?= -O2 -g
 FLAGS := -std=c++20 -pthread -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror $(MARCH) $(CXXFLAGS)
 OUT ?= build
-PROGRAMS := recorder engine tool exchange venue venue_client pair safe player
+PROGRAMS := recorder engine tool exchange venue venue_client pair safe player judge
 
 all: $(PROGRAMS:%=$(OUT)/%)
 $(OUT)/%: src/%.cpp $(wildcard src/*.hpp)
@@ -59,9 +59,12 @@ sim-planted:
 	python3 tests/sim_planted.py
 demo: all
 	python3 demo/server.py
+# A made-up trading day on a page, for whoever wants to kill the exchange. SCENARIO=FILE plays another one.
+day: all
+	python3 day/stage.py $(SCENARIO)
 # The engine and the exchange at work, on a page. RECORDING=DIR plays a recorder's log A instead of made up prices.
 live: all $(OUT)/look
 	python3 live/show.py $(if $(RECORDING),--recording "$(RECORDING)")
 clean:
 	rm -rf build build-asan build-tsan
-.PHONY: all tests check tsan clean sim every-order sim-planted demo live fuzz
+.PHONY: all tests check tsan clean sim every-order sim-planted demo live fuzz day

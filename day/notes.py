@@ -41,7 +41,6 @@ class Heard:
         self.reports = {}  # trader -> the newest report number
         self.told = {}  # trader -> how many commands were answered
         self.when, self.who, self.session = array("q"), array("H"), array("q")
-        self.last = 0  # When anything at all was heard last, also a welcome.
 
     def read(self):
         """Takes what is new. Returns how many answers that were."""
@@ -58,7 +57,6 @@ class Heard:
                     if not when:  # The rest of the file is not written yet.
                         return len(self.when) - before
                     self.at += HEARD.size
-                    self.last = when
                     if not number or number <= self.reports.get(trader, 0):
                         continue
                     self.reports[trader] = number

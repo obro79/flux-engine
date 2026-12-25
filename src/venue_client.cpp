@@ -169,7 +169,8 @@ static_assert(sizeof(Seen) == 48 && std::has_unique_object_representations_v<See
 
 struct Feed : FeedNode {
   FILE* record = nullptr;
-  FILE* seen = nullptr;
+  std::unique_ptr<File> seen;
+  std::string rows;  // Not written yet. Always whole ones, because somebody may be reading along.
   bool said_good = false;
   i64 looked = 0, saved = 0;
   std::vector<Md> picture;  // The book in the packet at hand, if it holds one.
@@ -179,7 +180,15 @@ struct Feed : FeedNode {
   std::function<void(u32, i64)> rose;
   void note(Seen s) {
     s.when = looked;
-    if (seen && fwrite(&s, sizeof s, 1, seen) != 1) fail("write seen");
+    if (seen) rows.append(bytes(s));
+  }
+  void save() {
+    for (size_t at = 0; at < rows.size();) {
+      const ssize_t n = write(seen->fd, rows.data() + at, rows.size() - at);
+      if (n < 0 && errno != EINTR) fail("write seen");
+      at += size_t(std::max<ssize_t>(n, 0));
+    }
+    rows.clear(), saved = looked;
   }
   // Before anything else is read. If this program itself stood still, it called nothing good
   // meanwhile, and the last moment at which it did was when it looked last.
@@ -189,7 +198,7 @@ struct Feed : FeedNode {
   }
   void note_good() {
     if (good() != said_good) said_good = good(), note({0, next() - 1, 0, 0, 0, 0, 0, said_good ? Seen::Good : Seen::NotGood, 0, 0, 0, 0});
-    if (seen && looked - saved > 50'000'000) saved = looked, fflush(seen);  // Somebody may be reading along.
+    if (seen && looked - saved > 50'000'000) save();
   }
   void receive(World& w, NodeId from, std::string_view m) override {
     Packet h;
@@ -251,7 +260,7 @@ int main(int argc, char** argv) try {
   std::array<int, 2> line{-1, -1};
   if (watch || react) line = {multicast_receiver(0, int(args.num("feed-port-a"))), multicast_receiver(1, int(args.num("feed-port-b")))};
   if (!args.str("record").empty() && !(feed.record = fopen(args.str("record").c_str(), "wb"))) fail("write record");
-  if (!args.str("seen").empty() && !(feed.seen = fopen(args.str("seen").c_str(), "wb"))) fail("write seen");
+  if (!args.str("seen").empty()) feed.seen = std::make_unique<File>(args.str("seen"), O_WRONLY | O_CREAT | O_TRUNC);
   const bool told = args.yes("told");
   if (told) fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
 
@@ -362,7 +371,7 @@ int main(int argc, char** argv) try {
     }
   }
   if (feed.record) fclose(feed.record);
-  if (feed.seen && fclose(feed.seen)) fail("write seen");
+  if (feed.seen) feed.save();
   auto n = [](u64 x) { return (unsigned long long)x; };
   printf("{\"role\":\"%s\",\"sent\":%llu,\"answered\":%llu,\"traded\":%llu", role.c_str(), n(sent), n(answered), n(traded));
   if (load) {

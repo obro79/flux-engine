@@ -38,7 +38,9 @@ function showTally(s) {
   if (stops && checked) {
     const some = stops.count === 1 ? "1 stop" : `${stops.count} stops`;
     const age = AGE[checked.sure];
-    if (stops.count) tally("stop", seconds(stops.longest_ms), "", stops.longest_ms > s.allow_ms ? "bad" : tone(checked), `${some} so far. From the last answer to the next${age}`);
+    // A stop that goes on is longer than anything the checker can know.
+    if (s.phase === "playing" && s.silent_ms > Math.max(150, stops.longest_ms)) tally("stop", seconds(s.silent_ms), "so far", s.silent_ms > s.allow_ms ? "bad" : "old", "Going on right now");
+    else if (stops.count) tally("stop", seconds(stops.longest_ms), "", stops.longest_ms > s.allow_ms ? "bad" : tone(checked), `${some} so far. From the last answer to the next${age}`);
     else tally("stop", "None", "", tone(checked), `Up to ${time(checked.upto)}${age}`);
     const all = checked.answers && checked.prices && checked.logs;
     const parts = [checked.answers && "answers", checked.prices && "prices", checked.logs && "both logs"].filter(Boolean);
@@ -75,7 +77,7 @@ function showBars(b, asked) {
   const some = b.counts.filter((n) => n > 0).sort((x, y) => x - y);
   const top = Math.max(4, (some[Math.floor(some.length / 2)] ?? 1) * 4);
   const cut = b.counts.some((n) => n > top);
-  put($("chartNote"), `Each bar is ${b.step_ms} ms.${cut ? " A yellow bar is too tall to draw in full: the orders that had waited, answered at once." : ""}`);
+  put($("chartNote"), `Each bar is ${b.step_ms} ms.${cut ? " A bar in the other color is too tall to draw in full: orders that had waited, answered at once." : ""}`);
   let out = "";
   b.counts.forEach((n, i) => {
     if (!n) return;
@@ -88,11 +90,11 @@ function showBars(b, asked) {
     ...b.marks.map((m, i) => {
       const node = tag("span", label(m));
       const at = (m.at_ms / b.step_ms) * each;
-      const right = at > w * 0.6;
+      const near = (o) => o && Math.abs(m.at_ms - o.at_ms) < b.of * b.step_ms * (w < 600 ? 0.42 : 0.16);
+      const right = at > w * 0.6 || (at > 100 && near(b.marks[i + 1])); // Two close together point away from each other.
       if (right) node.className = "left";
       node.style[right ? "right" : "left"] = `${right ? w - at : at}px`;
-      const before = b.marks[i - 1];
-      if (before && m.at_ms - before.at_ms < b.of * b.step_ms * (w < 600 ? 0.42 : 0.16)) node.classList.add("lower");
+      if (near(b.marks[i - 1])) node.classList.add("lower");
       return node;
     }),
   );
@@ -116,8 +118,8 @@ $("plot").addEventListener("pointerleave", () => ($("tip").hidden = true));
 // Who is alive, and the line that says what is going on.
 
 const STATE = {
-  leading: ["Leading", "good"], alone: ["Leading, alone", "mend"], following: ["Following", "good"], returning: ["Catching up", "mend"],
-  dead: ["Stopped", "bad"], frozen: ["Frozen", "bad"], working: ["Working", "good"], starting: ["Starting", "mend"], off: ["Not running", ""],
+  leading: ["Leading", "good"], alone: ["Leading, alone", "mend"], following: ["Following", "good"], returning: ["Catching up", "mend"], waiting: ["Waiting, nobody leads", "mend"],
+  dead: ["Dead", "bad"], frozen: ["Frozen", "bad"], working: ["Working", "good"], starting: ["Starting", "mend"], off: ["Not running", ""],
 }; // prettier-ignore
 function showParts(parts) {
   parts.forEach((state, i) => {

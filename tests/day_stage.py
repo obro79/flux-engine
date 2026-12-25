@@ -1,0 +1,378 @@
+"""Tests what stands around a market day: the scenario, the runner, its verdict and the page.
+
+    python3 tests/day_stage.py              every test
+    python3 tests/day_stage.py nothing bug  the ones you name
+    python3 tests/day_stage.py --short      what CI runs, 3 minutes
+
+The exchange has its own tests. Here the question is whether this can be fooled: whether a
+fault that never came, a player that slept or a lying exchange could still end in KEPT.
+"""
+
+import argparse
+import contextlib
+import http.client
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+ENGINE = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ENGINE / "day"), str(ENGINE / "tests")]
+import many_kills  # noqa: E402
+import notes  # noqa: E402
+import run as runs  # noqa: E402
+import safe_bugs  # noqa: E402
+import scenario  # noqa: E402
+import tape as tapes  # noqa: E402
+
+BUILD = ENGINE / "build"
+HEAD = "tape made-up, seed 3, 14 s\nsetup two copies, memory\nspeed 1\nallow trading stops for 3 s\n"
+SECOND = runs.SECOND
+
+
+def play(text, build=BUILD, **more):
+    lines = []
+    result = runs.once(scenario.parse(HEAD + text), build, say=lines.append, **more)
+    return result, "\n".join(lines)
+
+
+def refused(text):
+    try:
+        scenario.parse(text)
+    except scenario.Wrong as why:
+        return str(why)
+    raise AssertionError(f"this was taken for a scenario: {text}")
+
+
+def words():
+    """The scenario: nothing misspelled gets through, and what is written out reads back the same."""
+    line = "09:30:00 kill the leader, back after 3 s"
+    wrong = [
+        "09:30:00 kil the leader", "09:30:00 kill leader", "09:30:00 kill the leader for 3 s", "09:30:00 kill the leader, back after 3",
+        "09:30:00 freeze the follower", "09:30:00 lose 200% of prices on line A, for 1 s", "09:30:00 lose 20% of prices on line C, for 1 s",
+        "9:30 kill the leader", "24:00:00 kill the leader", "50 ms later kill the leader", "speed 2\nspeed 3", "speed fast", "tape nasdaq",
+        "random 3 faults, between 09:30:01 and 09:30:02", "random 3 faults, seed 1, between 09:30:02 and 09:30:01",
+        "random 3 faults, seed 1, between 09:30:01 and 09:30:02, only kill disk", "faults none", "allow anything", "setup one copy, memory",
+    ]  # fmt: skip
+    for text in wrong:
+        rest = "" if text.split()[0] in ("speed", "tape", "allow", "setup") else HEAD
+        base = "\n".join(x for x in HEAD.splitlines() if x.split()[0] != text.split()[0]) if not rest else HEAD
+        assert "line" in refused(f"{base}\n{text}"), text
+    assert "which" in refused(line)
+    for path in sorted((ENGINE / "day/scenarios").glob("*.txt")):
+        plan = scenario.read(path)
+        assert scenario.parse(plan.text()) == plan and "random" not in plan.text(), path
+    a, b, c = (scenario.parse(f"{HEAD}random 9 faults, seed {n}, between 09:30:00 and 09:30:50") for n in (5, 5, 6))
+    assert a.text() == b.text() != c.text() and len(scenario.groups(a.faults)) == 9
+    pressed = scenario.parse(HEAD + line).with_fault(*scenario.double(scenario.when("09:29:59")))
+    assert [f.after is not None for f in pressed.faults] == [False, True, False], pressed.text()
+    try:
+        pressed.check_against(scenario.when("09:29:50"), scenario.when("09:29:59"))
+        raise AssertionError("a fault after the end of the day was taken")
+    except scenario.Wrong:
+        pass
+    assert abs(many_kills.limit(20) - 0.139) < 0.001 and abs(many_kills.limit(1000) - 0.003) < 0.0001 and many_kills.limit(0) == 1
+    return {"wrong": len(wrong)}
+
+
+def day():
+    """The made-up day: the same bytes for the same seed, and never a second without orders."""
+    with tempfile.TemporaryDirectory() as folder:
+        a, b, c = (tapes.made_up(Path(folder) / str(i), seed, 14) for i, seed in enumerate((3, 3, 4)))
+        assert a.path.read_bytes() == b.path.read_bytes() != c.path.read_bytes()
+        due = [row[0] for row in a.rows()][a.standing :]
+        longest = max(y - x for x, y in zip(due, due[1:], strict=False))
+        assert longest < 50 * runs.MS, "for a moment no order is due, and a stop there would not be seen"
+        whole = a.path.read_bytes()
+        for bad in (whole[:-1], whole + b"x", b"", b"x" * 64):
+            (Path(folder) / "bad").write_bytes(bad)
+            with contextlib.suppress(tapes.BadTape):
+                tapes.read(Path(folder) / "bad")
+                raise AssertionError("half a tape was taken for a whole one")
+        return {"lines": a.lines, "trades": a.trades, "longest_gap_ms": round(longest / runs.MS, 1)}
+
+
+def twice():
+    """The same scenario twice: the same plan, the same faults with proof, the same trades. And as without any fault."""
+    calm, _ = play("")
+    assert calm["word"] == runs.KEPT, calm["why"]
+    text = "09:29:55 freeze the follower, for 300 ms\n50 ms later kill the leader, back after 1 s\n09:30:00 lose 50% of prices on both lines, for 1 s\n"
+    seen = []
+    for _ in range(2):
+        with tempfile.TemporaryDirectory() as folder:
+            keep = Path(folder) / "kept"
+            result, said = play(text, same_as=calm["judge"]["fingerprint"], keep=keep)
+            assert result["word"] == runs.KEPT, result["why"]
+            assert result["lost"] == 0 and result["answered"] == result["judge"]["lines"]
+            need = runs.room_for(tapes.read(keep / "tape"))
+            used = sum(f.stat().st_blocks * 512 for f in keep.rglob("*") if f.is_file())
+            assert need / 4 < used < need, f"the run used {used} bytes, and {need} were worked out"
+        faults = [(n["line"], n["what"], n["planned"]) for n in result["faults"]]
+        assert len(faults) == 3 and all(n["proof"] and n["orders_due"] for n in result["faults"]), result["faults"]
+        kill = next(n for n in result["faults"] if n["what"] == "kill")
+        assert 200 < kill["answers_again_ms"] < 3000 and "95% limit" in said, kill
+        seen.append((result["scenario"], faults, result["judge"]["fingerprint"]))
+    assert seen[0] == seen[1], seen
+    return {"answers_again_ms": kill["answers_again_ms"], "disk_mb": round(used / 1e6), "worked_out_mb": round(need / 1e6)}
+
+
+def nothing():
+    """A kill that hits somebody else, a freeze that does, and a loss that loses nothing. None may end in KEPT."""
+    hit, lose, seen = runs.Machines.hit, runs.Follower.lose, {}
+    bystanders = []
+
+    def miss(_, __, sign):
+        bystanders.append(subprocess.Popen(["sleep", "60"]))
+        bystanders[-1].send_signal(sign)
+
+    cases = {
+        "kill": ("09:29:55 kill the leader, back after 1 s", "lives on"),
+        "freeze": ("09:29:55 freeze the leader, for 300 ms", "nothing shows"),
+        "lose": ("09:29:55 lose 50% of prices on line A, for 300 ms", "no packet was thrown away"),
+    }
+    try:
+        for what, (text, why) in cases.items():
+            runs.Machines.hit = miss
+            runs.Follower.lose = lambda self, lines, _: lose(self, lines, 0)
+            result, _ = play(text)
+            assert result["word"] == runs.NOT_KNOWN and why in " ".join(result["why"]), (what, result["word"], result["why"])
+            assert result["judge"]["word"] == runs.NOT_KNOWN, "the judge was told that it happened"
+            seen[what] = result["why"][0]
+    finally:
+        runs.Machines.hit, runs.Follower.lose = hit, lose
+        for p in bystanders:
+            p.kill()
+            p.wait()
+    return seen
+
+
+def asleep():
+    """The player itself stands still for two seconds. Then the run says nothing about the exchange."""
+    def nap():
+        while not (found := [p for p in processes() if "build/player " in p and folder in p]):
+            time.sleep(0.05)
+        time.sleep(5)
+        os.kill(int(found[0].split()[0]), signal.SIGSTOP)
+        time.sleep(2)
+        os.kill(int(found[0].split()[0]), signal.SIGCONT)
+
+    with tempfile.TemporaryDirectory(prefix="flux-stage-") as folder:
+        thread = threading.Thread(target=nap)
+        thread.start()
+        result, _ = play("", keep=Path(folder) / "kept")
+        thread.join()
+    assert result["word"] == runs.NOT_KNOWN and "the player itself" in " ".join(result["why"]), result["why"]
+    return {"why": result["why"][0]}
+
+
+def stopped():
+    """The leader and the witness die together. Trading has to stop, and nothing may be lost."""
+    result, _ = play("09:29:56 kill the leader and the witness, back after 4 s")
+    assert result["word"] == runs.STOPPED and result["lost"] == 0, (result["word"], result["why"])
+    assert len(result["faults"]) == 2 and all(n["proof"] for n in result["faults"])
+    return {"longest_ms": round(result["judge"]["longest_stop_ns"] / runs.MS)}
+
+
+def bug():
+    """An exchange that answers before the other copy has the order. The double fault has to show it."""
+    name, file, right, wrong = safe_bugs.BUGS[0]
+    box = safe_bugs.plant(name, file, right, wrong, "safe")
+    try:
+        for program in ("pair", "player", "judge", "venue_client"):
+            shutil.copy(BUILD / program, box / "build")
+        for seed in range(1, 6):
+            result = runs.once(many_kills.plan("double", 6, seed), box / "build", say=lambda _: None)
+            if result["word"] == runs.BROKEN:
+                return {"seed": seed, "lost": result["lost"], "why": result["why"][0][:160]}
+        raise AssertionError(f"five days with six double faults each, and it was not found: {result['why']}")
+    finally:
+        shutil.rmtree(box)
+
+
+def disk():
+    """Without room nothing starts, and a run stops when the room goes away."""
+    free = runs.free
+    try:
+        with tempfile.TemporaryDirectory(prefix="flux-stage-") as folder:
+            os.environ["TMPDIR"], before = folder, os.environ.get("TMPDIR")
+            tempfile.tempdir = None
+            runs.free = lambda _: runs.KEEP_FREE + 1000
+            try:
+                play("")
+                raise AssertionError("it started without room")
+            except runs.Refused as why:
+                assert "2 GB" in str(why)
+            asked = []
+            runs.free = lambda _: asked.append(1) or (10**12 if len(asked) < 50 else 1000)
+            result, _ = play("")
+            assert result["word"] == runs.NOT_KNOWN and "filling up" in result["why"][0], result
+            assert not os.listdir(folder), "something was left behind"
+            os.environ.pop("TMPDIR") if before is None else os.environ.update(TMPDIR=before)
+    finally:
+        runs.free, tempfile.tempdir = free, None
+    return {}
+
+
+def processes():
+    """Each as "pid group command"."""
+    out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,pgid=,command="], capture_output=True, text=True, check=True)
+    return out.stdout.splitlines()
+
+
+def leaves():
+    """Ctrl-C and kill -9 in the middle of a kill and a freeze, of the runner and of the page. Nothing is left."""
+    text = HEAD + "09:29:53 freeze the follower, for 9 s\n50 ms later kill the leader, back after 9 s\n"
+    seen = {}
+    for program in ("run.py", "stage.py"):
+        for sign in (signal.SIGINT, signal.SIGKILL):
+            with tempfile.TemporaryDirectory(prefix="flux-stage-") as folder, tempfile.TemporaryDirectory() as other:
+                (Path(other) / "s.txt").write_text(text)
+                command = [sys.executable, ENGINE / "day" / program, Path(other) / "s.txt", "--build", BUILD]
+                command += ["--port", "0"] if program == "stage.py" else []
+                p = subprocess.Popen(
+                    command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=os.environ | {"TMPDIR": folder}
+                )
+                try:
+                    if program == "stage.py":
+                        Visitor(int(p.stdout.readline().rsplit(":", 1)[1])).wait("the day", lambda s: s.get("clock"))
+                    wait_for("the player", lambda: any("/player " in x for x in processes() if folder in x))
+                    time.sleep(5)
+                    group = {x.split()[1] for x in processes() if folder in x and x.split()[0] != str(p.pid)}
+                    p.send_signal(sign)
+                    code, began = p.wait(30), time.monotonic()
+                    wanted = -9 if sign == signal.SIGKILL else 130 if program == "run.py" else 0
+                    assert code == wanted, f"{program} ended with {code}: {p.stdout.read()}"
+                    left = lambda: [x for x in processes() if folder in x or x.split()[1] in group] + os.listdir(folder)  # noqa: E731
+                    wait_for(f"nothing to be left of {program}", lambda: not left(), 10)
+                    seen[f"{program} {sign.name}"] = round(time.monotonic() - began, 1)
+                finally:
+                    p.kill()
+                    p.wait()
+                    p.stdout.close()
+    return seen
+
+
+def wait_for(what, test, seconds=30):
+    end = time.monotonic() + seconds
+    while not (found := test()):
+        assert time.monotonic() < end, f"timed out waiting for {what}"
+        time.sleep(0.05)
+    return found
+
+
+class Visitor:
+    """Reads the page's stream, and presses buttons as the page does."""
+
+    def __init__(self, port):
+        self.port, self.states, self.over = port, [], False
+        self.link = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+        self.link.request("GET", "/live")
+        self.stream = self.link.getresponse()
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        with contextlib.suppress(Exception):
+            for line in self.stream:
+                if line.startswith(b"data: "):
+                    self.states.append(json.loads(line[6:]))
+
+    def wait(self, what, test, seconds=60):
+        return wait_for(what, lambda: self.states and test(self.states[-1]) and self.states[-1], seconds)
+
+    def press(self, what, to="", **headers):
+        link = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        link.request("POST", "/break", json.dumps({"what": what, "to": to}), {"Content-Type": "application/json"} | headers)
+        reply = link.getresponse()
+        return reply.status, json.loads(reply.read())
+
+
+def load_stage():
+    """demo/ has a stage.py too, so this one gets another name."""
+    spec = importlib.util.spec_from_file_location("day_stage_page", ENGINE / "day/stage.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def page():
+    """What the page says: a dash until something was checked, and green only for what was checked after the last fault."""
+    stage = load_stage()
+    server = stage.serve(0, BUILD, scenario.parse(HEAD.replace("14 s", "24 s")), planned=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        v = Visitor(server.server_port)
+        v.wait("the day to begin", lambda s: s.get("clock"))
+        assert v.press("kill", Origin="http://example.com")[0] == 403
+        assert v.press("format the disk")[0] == 400
+        first = v.wait("the first check", lambda s: s.get("checked"))
+        for s in v.states[: v.states.index(first)]:
+            assert "checked" not in s and "stops" not in s, "a number was shown before the judge had looked"
+        v.wait("green", lambda s: s["lost"]["sure"] == s["checked"]["sure"] == "good")
+        code, said = v.press("double")
+        assert code == 200, said
+        pressed = len(v.states)
+        code, said = v.press("kill")
+        assert code == 409 and "recovering" in said["error"], said
+        v.wait("green again", lambda s: len(v.states) > pressed and len(s["faults"]) == 2 and s["checked"]["sure"] == s["lost"]["sure"] == "good")
+        turned = [s for s in v.states[pressed:] if s.get("faults")]
+        assert turned[0]["checked"]["sure"] != "good" and turned[0]["lost"]["sure"] != "good", "green right after a fault"
+        dark = [s for s in turned if "dead" in s["parts"] and (s["silent_ms"] or 0) > 150]
+        assert dark and all(s["lost"]["sure"] != "good" for s in dark), "green while nobody was answered"
+        end = v.wait("the end", lambda s: s["phase"] in ("over", "failed"), 90)
+        assert end["verdict"]["word"] == runs.KEPT, end["verdict"]
+        marks = [m["what"] for m in end["bars"]["marks"]]
+        assert marks == ["freeze", "kill", "again"] and 0 in end["bars"]["counts"], end["bars"]
+        file = end["scenario"]
+        assert "09:29:5" in file and "50 ms later" in file and len(scenario.parse(file).faults) == 2, file
+        assert v.press("kill")[0] == 409
+        assert v.press("again", "same")[0] == 200
+        v.wait("the same day again", lambda s: s["phase"] == "playing" and s.get("scenario") == file)
+        return {"states": len(v.states), "longest_ms": end["verdict"]["longest_ms"]}
+    finally:
+        server.stage.close()
+        server.shutdown()
+        server.server_close()
+
+
+def tells():
+    """When may a number be green? And a lost order is counted."""
+    sure = load_stage().Stage.sure
+
+    class FakeRun:
+        class machines:  # noqa: N801
+            quiet = 200 * runs.MS
+
+    kill = {"what": "kill", "begin": 100 * SECOND, "end": None}
+    lose = {"what": "lose", "begin": 100 * SECOND, "end": 105 * SECOND}
+    at = lambda s, done, now: sure(FakeRun, done, int(s * SECOND), int(now * SECOND))  # noqa: E731
+    assert at(99.9, [], 101) == "good" and at(99.9, [], 105) == "old"
+    assert at(99.9, [kill], 101) == "before" and at(100.1, [kill], 101) == "before" and at(100.3, [kill], 101) == "good"
+    assert at(104, [lose], 106) == "before" and at(105.1, [lose], 106) == "good"
+    assert notes.lost({1: 10, 2: 5}, {1: 7, 2: 9}) == 3 and notes.lost({1: 10}, {}) == 10
+    return {}
+
+
+TESTS = {t.__name__: t for t in (words, tells, day, twice, nothing, asleep, stopped, bug, disk, leaves, page)}
+SHORT = ("words", "tells", "day", "nothing", "bug", "twice", "page")
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("tests", nargs="*", metavar="test", help=", ".join(TESTS))
+    parser.add_argument("--short", action="store_true", help=f"only {', '.join(SHORT)}")
+    options = parser.parse_args()
+    failed = False
+    for name in options.tests or (SHORT if options.short else TESTS):
+        began = time.monotonic()
+        try:
+            result = {"passed": True, **TESTS[name]()}
+        except Exception as error:
+            failed, result = True, {"passed": False, "why": f"{type(error).__name__}: {error}"}
+        print(json.dumps({"test": name, "seconds": round(time.monotonic() - began), **result}), flush=True)
+    sys.exit(failed)

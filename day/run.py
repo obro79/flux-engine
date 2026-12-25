@@ -123,10 +123,16 @@ class Machines(safe_rig.Rig):
     def alive(self, i):
         return self.up[i].poll() is None
 
+    def hit(self, i, sign):
+        self.up[i].send_signal(sign)
+
     def kill(self, i):
-        """What the system says about its end."""
-        self.up[i].send_signal(KILL)
-        code = self.up[i].wait(10)
+        """What the system says about its end, or None if it lives on."""
+        self.hit(i, KILL)
+        try:
+            code = self.up[i].wait(5)
+        except subprocess.TimeoutExpired:
+            return None
         self.say(i, "is dead")
         return code
 
@@ -286,7 +292,7 @@ class Breaker(threading.Thread):
             if alive and code == -KILL:
                 notes[-1]["proof"] = "ended by signal 9"
             else:
-                notes[-1]["why"] = f"it ended with {code}" if alive else "it was dead already"
+                notes[-1]["why"] = "it was dead already" if not alive else f"it ended with {code}" if code else "it lives on"
         if f.lasts is None:
             self.open = [o for o in self.open if o is not f]  # It stays dead, and that holds up nobody.
         else:
@@ -294,7 +300,8 @@ class Breaker(threading.Thread):
 
     def back(self, f, who, notes):
         for i in who:
-            self.machines.start(i)
+            if not self.machines.alive(i):
+                self.machines.start(i)
         self.end(f, *notes)
 
     def freeze(self, f, asked, who):
@@ -302,7 +309,7 @@ class Breaker(threading.Thread):
         for i in who:
             notes.append(self.note(f, asked, NAMES[i]))
             if self.machines.alive(i):
-                self.machines.up[i].send_signal(STOP)
+                self.machines.hit(i, STOP)
         self.look(f, who, notes)
 
     def look(self, f, who, notes):
