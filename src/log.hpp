@@ -357,6 +357,7 @@ class LogWriter {
     Stop stop = Stop::NextFile;
     for (u64 i = from; stop == Stop::NextFile; i++) {
       Map m = map_log(path(i), true);
+      if (!m && map_log(path(i))) fail(path(i) + " can be read but not written");
       if (!m) break;
       retire();
       old_ = std::exchange(map_, std::move(m));  // It may not be on the disk yet. tidy() sees to it.
