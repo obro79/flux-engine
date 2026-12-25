@@ -575,6 +575,7 @@ inline Result apply(Book& b, const Rec& r, const char* payload) {
     return out;
   } catch (const Malformed&) {
     b.valid = false;
+    b.next = 0;  // Count again from the next message, or the snapshot that mends this is refused too.
     return Result::Bad;
   }
 }
