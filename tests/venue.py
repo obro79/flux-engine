@@ -218,8 +218,9 @@ class Rig:
             shutil.rmtree(self.dir)
 
 
-def replay(rig, options=()):
-    """Replays the log from nothing, with the exchange gone. The replay also checks every snapshot there is."""
+def replay(rig, options=(), whole=True):
+    """Replays the log from nothing, with the exchange gone. The replay also checks every snapshot there is.
+    If the log is not `whole` it begins at a snapshot, and who logged in before that is not in it."""
     command = [rig.build / "venue", "--dir", rig.dir / "log", "--audit", rig.dir / "truth", *options]
     out = subprocess.run([str(x) for x in command], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
@@ -229,7 +230,7 @@ def replay(rig, options=()):
     for c in COMMAND.iter_unpack(read("commands")):
         if c[6] and c[3] not in programs[c[6]][-1:]:
             assert c[3] not in programs[c[6]], f"trader {c[6]}: a program that was replaced came back"
-            assert c[7] == LOGIN or c[3] == 0, "a new program traded without its login in the log"
+            assert c[7] == LOGIN or c[3] == 0 or not (whole or programs[c[6]]), "a new program traded without its login in the log"
             programs[c[6]].append(c[3])
         if c[7] != LOGIN or c[6] == 0:
             rig.commands[c[6]].append(c)

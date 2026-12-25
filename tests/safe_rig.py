@@ -137,6 +137,70 @@ class Follower(threading.Thread):
             return None
 
 
+class Archive(threading.Thread):
+    """Gives every file of the released log a second name, so that it stays when a machine deletes it or is
+    lost. At the end there is one log from the first record on, to judge everything by."""
+
+    def __init__(self, machines, folder):
+        super().__init__(daemon=True)
+        self.machines, self.dir, self.seen, self.files = machines, folder, set(), {}
+        self.filled = {}
+        self.over, self.error, self.lock = False, None, threading.Lock()
+        folder.mkdir()
+        self.start()
+
+    def run(self):
+        try:
+            while not self.over:
+                self.scan()
+                time.sleep(0.05)
+        except Exception as e:  # Shown by the main thread.
+            self.error = e
+
+    def scan(self):
+        with self.lock:
+            self.scan_now()
+
+    def scan_now(self):
+        for path in [p for m in self.machines for p in m.glob("R-*.log")]:
+            try:
+                inode = path.stat().st_ino
+                if inode not in self.seen:
+                    os.link(path, copy := self.dir / f"{path.stem}.{inode}")
+                    self.seen.add(inode)  # No other file gets this number while we hold it.
+                    self.files.setdefault(path.name, []).append(copy)
+            except FileNotFoundError:
+                pass
+        for name, copies in self.files.items():
+            gone = [c for c in copies if c.stat().st_nlink == 1]
+            if len(copies) > 1 and gone:  # The best one of those that no machine has is enough.
+                for c in gone:
+                    if c not in self.filled:  # Nobody writes to it any more.
+                        self.filled[c] = self.used(c)
+                best = max(gone, key=self.filled.get)
+                for c in gone:
+                    if c != best or self.filled[c] == 0:
+                        self.seen.discard(c.stat().st_ino)
+                        c.unlink()
+                        copies.remove(c)
+
+    @staticmethod
+    def used(path):
+        """How much of it is filled from its first byte on."""
+        data = path.read_bytes()
+        return len(data.rstrip(b"\0")) if any(data[:8]) else 0
+
+    def link_all(self, folder):
+        """The whole log, in a folder of its own."""
+        self.over = True
+        self.join()
+        self.scan()
+        for name, copies in self.files.items():
+            best = max(copies, key=self.used)
+            if self.used(best):
+                (folder / name).symlink_to(best)
+
+
 class Rig:
     def __init__(self, build, store="disk", proxies=True, more=()):
         # The lines between the machines are threads of this program. To look for garbage Python
@@ -151,6 +215,9 @@ class Rig:
         self.up, self.loads, self.crowd, self.more = {}, [], [], more
         self.errors = [open(self.dir / f"stderr{i}", "a") for i in range(4)]
         self.follower = Follower(self.lines, self.repair)
+        for i in range(3):
+            (self.dir / str(i)).mkdir()
+        self.archive = Archive([self.dir / str(i) for i in range(2)], self.dir / "archive")
         for i in range(3):
             self.start(i, "--new", "yes")
         self.whole()
@@ -185,11 +252,12 @@ class Rig:
     def lose(self, i, rnd):
         """Makes a dead machine look as if it lost its disk, or without syncs as if it lost power:
         another start of the computer, and the end of the journal is gone. Returns how to start it."""
+        self.archive.scan()
         if self.store == "disk":
             shutil.rmtree(self.dir / str(i))
             return ["--rejoin", "yes"]
         self.computer_restarted(i)
-        journal = self.dir / str(i) / "journal"
+        journal = pair.newest_journal(self.dir / str(i))
         os.truncate(journal, max(0, journal.stat().st_size - rnd.randint(0, 200_000)))
         return []
 
@@ -237,7 +305,7 @@ class Rig:
             self.watch = subprocess.Popen([str(x) for x in command], stdout=out, stderr=self.errors[3])
 
     def look(self):
-        for t in [*self.crowd, self.follower]:
+        for t in [*self.crowd, self.follower, self.archive]:
             if t.error:
                 raise t.error
         for p in self.loads:
@@ -274,11 +342,10 @@ class Rig:
             self.signal(i, signal.SIGTERM)
         for p in self.up.values():
             assert p.wait(20) == 0, self.log()
-        truths = [self.audit(i) for i in range(2)]
-        for what in ("commands", "md", "reports", "book"):
-            a, b = ((t.dir / f"truth.{what}").read_bytes() for t in truths)
-            assert a == b, f"the two machines ended with different {what}: {len(a)} and {len(b)} bytes"
-        truth, f = truths[0], self.follower
+        truth, f = self.audit("all"), self.follower
+        for i in range(2):
+            self.compare(self.audit(i), truth, i)
+        self.same_snapshots()
         for t in self.crowd:
             t.check(truth)
         assert f.next == truth.changes_count + 1, f"the follower has {f.next - 1} of {truth.changes_count} changes"
@@ -302,18 +369,43 @@ class Rig:
     def audit(self, i):
         t = types.SimpleNamespace(build=self.build, dir=self.dir / f"truth{i}")
         t.dir.mkdir()
-        (t.dir / "log").symlink_to(self.dir / str(i))
-        out = venue.replay(t)
+        if i == "all":
+            (t.dir / "log").mkdir()
+            self.archive.link_all(t.dir / "log")
+        else:
+            (t.dir / "log").symlink_to(self.dir / str(i))
+        out = venue.replay(t, whole=i == "all")
         t.count, t.changes_count = out["commands"], len(t.changes) // CHANGE.size
         t.sessions = [c[0] for c in venue.COMMAND.iter_unpack((t.dir / "truth.commands").read_bytes()) if c[6] == 0]
         return t
+
+    @staticmethod
+    def compare(mine, truth, i):
+        """What one machine still has must be the end of the whole. It may begin at a snapshot."""
+        for what in ("commands", "md", "book"):
+            a, b = ((t.dir / f"truth.{what}").read_bytes() for t in (mine, truth))
+            assert b.endswith(a) and (what != "book" or a == b), f"machine {i} ended with other {what} than the whole log says"
+        assert mine.count == truth.count, f"machine {i} ends at record {mine.count} and the log at {truth.count}"
+        for who, told in truth.reports.items():
+            kept = mine.reports[who]
+            assert kept and told[-len(kept) :] == kept, f"machine {i} has other reports for trader {who}"
+
+    def same_snapshots(self):
+        """A snapshot says the same on both machines, byte for byte, whoever took it."""
+        for a in (self.dir / "0").glob("R-*.snapshot"):
+            b = self.dir / "1" / a.name
+            assert not b.exists() or a.read_bytes() == b.read_bytes(), f"{a.name} differs"
+
+    def snapshots_taken_over(self):
+        """How often a machine got a snapshot from the other one."""
+        return sum((self.dir / f"stderr{i}").read_text().count("took a snapshot from the other") for i in range(2))
 
     def close(self, keep):
         for p in [*self.up.values(), *self.loads, getattr(self, "watch", None)]:
             if p and p.poll() is None:
                 p.kill()
                 p.wait()
-        self.follower.over = True
+        self.follower.over = self.archive.over = True
         for t in self.crowd:
             t.count = 0
         for p in self.proxy.values():

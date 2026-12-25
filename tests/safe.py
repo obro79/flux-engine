@@ -331,11 +331,59 @@ def chaos(rig, rnd, seconds=30):
     return {"faults": faults, **rig.finish()}
 
 
-ALL = (kill, crowd, freeze, cut, witness, together, chaos, power, no_power, synced, full, swapped)
+def size_of(folder):
+    """Bytes on the disk in the folder of one machine. Files come and go meanwhile."""
+    total = 0
+    for p in folder.rglob("*"):
+        try:
+            total += p.stat().st_blocks * 512
+        except FileNotFoundError:
+            pass
+    return total
+
+
+def memory_of(rig, i):
+    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(rig.up[i].pid)], capture_output=True, text=True).stdout)
+
+
+def forget(rig, rnd, times=6):
+    """The machines keep little, and one is away for longer than that, with its disk or without. While
+    trading goes on it gets a snapshot and the rest, and then the other one is killed. The files and the memory
+    of a machine stop growing."""
+    rig.trade(rnd)
+    rig.rest(3)
+    oldest = lambda i: min(int(p.stem[2:]) for p in (rig.dir / str(i)).glob("R-*.log"))  # noqa: E731
+    newest = lambda i: max(int(p.stem[2:]) for p in (rig.dir / str(i)).glob("R-*.snapshot"))  # noqa: E731
+    disk, memory = [], []
+    for n in range(times):
+        old = rig.led_agreed()
+        rig.signal(old, KILL)
+        options = rig.lose(old, rnd) if n % 2 else []
+        behind = newest(1 - old)
+        rig.wait("the other one to go on alone", lambda old=old: rig.leader() == 1 - old)
+        # What is not in the last two snapshots is needed. So after four new ones this machine lacks something.
+        rig.wait("new snapshots", lambda old=old, b=behind: newest(1 - old) > b + 40_000, 60)
+        taken = rig.snapshots_taken_over()
+        rig.start(old, *options)
+        rig.wait("it to take a snapshot", lambda t=taken: rig.snapshots_taken_over() > t)
+        rig.whole()
+        rig.rest(rnd.uniform(0, 0.5))
+        disk.append(max(size_of(rig.dir / str(i)) for i in range(2)) >> 20)
+        memory.append(max(memory_of(rig, i) for i in range(2)) >> 10)
+    assert min(oldest(i) for i in range(2)) > 10, "no old file was deleted"
+    assert max(disk) < 120, f"the files of a machine take {disk} MB"
+    assert memory[-1] < memory[1] * 1.5, f"the memory of a machine grows: {memory} MB"
+    return {"times_away": times, "snapshots_taken_over": rig.snapshots_taken_over(), "disk_mb": disk, "memory_mb": memory, **rig.finish()}
+
+
+ALL = (kill, crowd, freeze, cut, witness, together, chaos, forget, power, no_power, synced, full, swapped)
 TESTS = {test.__name__: test for test in ALL}
 # The others are run either way. A kill of all three at once is the harder test without syncs.
 STORE = dict(power="disk", swapped="disk", together="memory", no_power="memory", synced="memory", full="memory")
-MORE = {"full": ["--max-mb", 2]}  # Options for both machines.
+MORE = {  # Options for both machines.
+    "full": ["--max-mb", 2],
+    "forget": ["--file-mb", 1, "--keep-mb", 4, "--behind-mb", 2, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
+}
 
 
 def watched(build):

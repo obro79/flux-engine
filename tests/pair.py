@@ -480,21 +480,30 @@ def blank(rig, rnd, times=8):
     return {"replaced": times, "led_after_refilling": led, **rig.finish()}
 
 
+def newest_journal(folder):
+    """The part of a machine's journal that it is writing to. Before it begins one, the others are on the disk."""
+    parts = [p for p in folder.glob("journal*") if p.name.removeprefix("journal").removeprefix("-").isdigit()]
+    return max(parts, key=lambda p: int(p.name[8:]), default=folder / "journal")
+
+
 def power_cut(rig, i, gap=False):
     """Kill the program and take away what its disk was never told to keep.
     With `gap` the drive had written a later part of that but not an earlier one."""
-    journal, noted = rig.dir / str(i) / "journal", rig.dir / str(i) / "journal.synced"
+    journal = newest_journal(rig.dir / str(i))
+    noted = journal.with_name(journal.name + ".synced")
     if rig.up[i].poll() is None:
         # Not while slow_sync.h is writing that number down. The file is empty for a moment then.
         while True:
             rig.signal(i, STOP)
             os.waitpid(rig.up[i].pid, os.WUNTRACED)
-            if noted.read_text():
+            journal = newest_journal(rig.dir / str(i))  # A copy that forgets begins new ones.
+            noted = journal.with_name(journal.name + ".synced")
+            if not noted.exists() or noted.read_text():
                 break
             rig.signal(i, CONT)
             time.sleep(0.001)
         rig.signal(i, KILL)
-    synced = int(noted.read_text())
+    synced = int(noted.read_text()) if noted.exists() else 0
     data = bytearray(journal.read_bytes())
     if gap:
         assert len(data) - synced > 3000, "nothing was waiting for the disk"

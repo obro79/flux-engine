@@ -52,11 +52,10 @@ class Journal {
     if (size_t good = whole(stored); good < stored.size()) {
       fprintf(stderr, "pair: cut a bad end of %zu bytes. Either the disk had not confirmed them yet, or what it stored last was damaged since\n", stored.size() - good);
       stored.resize(good);
-      // A part of which nothing is left goes. It was begun just before the power went.
-      for (; ends.size() > 1 && ends[ends.size() - 2] >= good; ends.pop_back(), parts_.pop_back()) std::filesystem::remove(journal_path(path, parts_.back()));
-      open(parts_.back(), 0);
-      if (ftruncate(fd_, off_t(good - (ends.size() > 1 ? ends[ends.size() - 2] : 0)))) fail("cut " + path);
     }
+    // A part of which nothing is left goes. It was begun just before the power went. The pair does not know of it.
+    for (; ends.size() > 1 && ends[ends.size() - 2] >= stored.size(); ends.pop_back()) std::filesystem::remove(journal_path(path, parts_.back())), parts_.pop_back(), open(parts_.back(), 0);
+    if (stored.size() < ends.back() && ftruncate(fd_, off_t(stored.size() - (ends.size() > 1 ? ends[ends.size() - 2] : 0)))) fail("cut " + path);
     if (lseek(fd_, 0, SEEK_END) < 0) fail("find the end of " + path);
     // Losing this file means forgetting votes and records. Starting blank by
     // accident could hand the lead to a machine that knows nothing.
@@ -128,7 +127,7 @@ inline void add_released(LogWriter& log, const Pair& node) {
 }
 inline bool in_journal(const Pair& node, const Rec& r) {
   Rec want{};
-  if (r.seq && r.seq <= node.last()) want = in_released_log(node, r.seq);
+  if (r.seq > node.begin() && r.seq <= node.last()) want = in_released_log(node, r.seq);
   return !memcmp(&want, &r, sizeof r);
 }
 // Compares R with the journal, record by record, after the last one of the snapshot that we
