@@ -797,6 +797,42 @@ def forgotten(rig, rnd):
     return truth
 
 
+def other_options(rig, rnd):
+    """The exchange starts again and is told to keep more reports than before, then fewer. Its old snapshots are still
+    good, and the replay of the whole log says so. A damaged one is only reported: no start would use it."""
+    rig.kill()
+    rig.options = ("--keep-reports", 1000, "--snapshot-ms", 0)
+    rig.start()
+    rig.ready()
+    s = call(rig.port, 1)
+    for at in range(1, 15_001, 100):  # More than a file holds.
+        s.sendall(b"".join(command(CANCEL, i, 1) for i in range(at, at + 100)))
+        answers(s, 100)
+    snapshots = lambda: sorted((rig.dir / "log").glob("*.snapshot"))  # noqa: E731
+    end = time.time() + 10
+    while not snapshots() and time.time() < end:
+        time.sleep(0.01)
+    rig.kill()
+    for keep in (100_000, 10):
+        rig.options = ("--keep-reports", keep)
+        rig.start()
+        rig.ready()
+        s, hello, reports = come_back(rig.port, 1)
+        # What the snapshot no longer has does not come back. From there on all are kept.
+        assert len(reports) == 10 if keep == 10 else 1000 < len(reports) < 15_000, len(reports)
+        s.sendall(command(CANCEL, hello.order + 1, 1))
+        answers(s, 1)
+        rig.kill()
+        truth = rig.audit()
+        assert (truth["snapshots"], truth["unused"]) == (1, 0), rig.log()
+    raw = bytearray(snapshots()[0].read_bytes())
+    raw[len(raw) // 2] ^= 1
+    snapshots()[0].write_bytes(raw)
+    truth = rig.audit()
+    assert (truth["snapshots"], truth["unused"]) == (1, 1), truth
+    return truth
+
+
 def power(rig, rnd):
     """The machine loses power, again and again. At most the last second may be gone, and the exchange must start."""
     rig.kill()
@@ -918,7 +954,7 @@ def sweep(rig, rnd, orders=300_000):
     return {"taken_between": between, "median_ms": middle, "worst_ms": {k: round(max(v), 1) for k, v in waits.items()}}
 
 
-ALL = (kill, snapshot, lose, rude, hung, forgotten, power, crowd, spam, flood, sweep)
+ALL = (kill, snapshot, lose, rude, hung, forgotten, other_options, power, crowd, spam, flood, sweep)
 TESTS = {test.__name__: test for test in ALL}
 
 if __name__ == "__main__":

@@ -40,7 +40,7 @@ inline Command command_in(const Rec& r, const char* payload) {
 }  // namespace flux
 
 namespace flux::snapshot {
-inline constexpr u64 kMagic = 0x31305356584c4600;  // Change it when anything in a snapshot changes.
+inline constexpr u64 kMagic = 0x31305356584c4600;  // Change it when anything in a snapshot changes, or what the exchange does with a command.
 
 // The two ways through carry(). Only types without hidden gaps go in, so the same
 // state always gives the same bytes. The tests compare states that way.
@@ -139,8 +139,11 @@ inline void save(const std::string& dir, char name, const Saved& s, const Step& 
   step("named");
 }
 
-// Reads one. Throws if it is not whole.
-inline Saved load(const std::string& path) {
+// Reads one. Throws if it is not whole or does not belong to this log. A log is only
+// ever added to or cut, so if the last record that the snapshot includes is still
+// there, then so is everything before it.
+inline Saved load(const std::string& dir, char name, u64 seq) {
+  const std::string path = path_of(dir, name, seq);
   // Not mapped into memory. A page that the disk can not read would kill us there. Here
   // it is only an error, and then the snapshot before this one is used.
   const File file(path, O_RDONLY);
@@ -162,21 +165,18 @@ inline Saved load(const std::string& path) {
   if (magic != kMagic) throw std::runtime_error("another version of this program wrote it");
   r(s.at), r(venue), r(repair);
   s.venue = r.in.substr(0, venue), s.repair = r.in.substr(venue, repair);
+  LogReader(dir, name, s.at).resume();  // Throws if its record is not there.
   return s;
 }
-// The newest one that is whole and belongs to this log, or nothing. The rest are
-// complained about. A log is only ever added to or cut, so if the last record that
-// the snapshot includes is still there, then so is everything before it. `before`:
-// only those older than that record count.
+// The newest good one, or nothing. The rest are complained about. `before`: only those
+// older than that record count.
 inline std::shared_ptr<const Saved> newest(const std::string& dir, char name, u64 before = ~u64(0)) {
   const auto found = all(dir, name);
   for (auto seq = found.rbegin(); seq != found.rend(); ++seq) {
     if (*seq >= before) continue;
     const std::string path = path_of(dir, name, *seq);
     try {
-      auto s = std::make_shared<Saved>(load(path));
-      LogReader(dir, name, s->at).resume();  // Throws if its record is not there.
-      return s;
+      return std::make_shared<Saved>(load(dir, name, *seq));
     } catch (const std::exception& e) {
       fprintf(stderr, "snapshot %s is not used: %s\n", path.c_str(), e.what());
     }

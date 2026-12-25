@@ -104,21 +104,33 @@ void audit(const std::string& dir, const std::string& out, u64 reports_kept, siz
   venue.book().each_level([&](u8 s, u32 price, u64 qty, u32) { fprintf(levels, "%u %u %llu\n", s, price, (unsigned long long)qty); });
   for (FILE* f : {all, changes, reports, levels}) fclose(f);
 
-  auto state = [&](const std::shared_ptr<const snapshot::Saved>& from) {
-    VenueNode v(kMaxOrders, reports_kept);
-    RepairNode c(changes_kept);
-    if (from) snapshot::put_into(v, from->venue), snapshot::put_into(c, from->repair);
-    replay(v, &c, from ? from->at : Place{});
-    return snapshot::state_of(v) + snapshot::state_of(c);
+  struct Both {
+    VenueNode venue;
+    RepairNode repair;
+    std::string state() { return snapshot::state_of(venue) + snapshot::state_of(repair); }
   };
+  const Both nothing{VenueNode(kMaxOrders, reports_kept), RepairNode(changes_kept)};
   const auto snapshots = snapshot::all(dir, name);
-  const std::string whole = snapshots.empty() ? "" : state(nullptr);
+  size_t unused = 0;
+  Both whole = nothing;
+  if (!snapshots.empty()) replay(whole.venue, &whole.repair, {});
   for (u64 seq : snapshots) {
-    auto s = std::make_shared<const snapshot::Saved>(snapshot::load(snapshot::path_of(dir, name, seq)));
-    if (state(s) != whole) throw std::runtime_error("the snapshot at record " + std::to_string(seq) + " does not lead to what the whole log says");
+    snapshot::Saved saved;
+    try {
+      saved = snapshot::load(dir, name, seq);
+    } catch (const std::exception& e) {  // No start would use it either.
+      fprintf(stderr, "the snapshot at record %llu is not used: %s\n", (unsigned long long)seq, e.what()), unused++;
+      continue;
+    }
+    Both jumped = nothing, same = whole;
+    snapshot::put_into(jumped.venue, saved.venue), snapshot::put_into(jumped.repair, saved.repair);
+    replay(jumped.venue, &jumped.repair, saved.at);
+    // What was forgotten before the snapshot can not be compared: perhaps we keep more now.
+    same.venue.forget_as(jumped.venue), same.repair.forget_as(jumped.repair);
+    if (jumped.state() != same.state()) throw std::runtime_error("the snapshot at record " + std::to_string(seq) + " does not lead to what the whole log says");
   }
-  printf("{\"commands\":%llu,\"changes\":%llu,\"resting\":%zu,\"replay_per_second\":%.0f,\"snapshots\":%zu}\n", (unsigned long long)commands,
-         (unsigned long long)venue.changes(), venue.book().resting(), double(commands) / seconds, snapshots.size());
+  printf("{\"commands\":%llu,\"changes\":%llu,\"resting\":%zu,\"replay_per_second\":%.0f,\"snapshots\":%zu,\"unused\":%zu}\n", (unsigned long long)commands,
+         (unsigned long long)venue.changes(), venue.book().resting(), double(commands) / seconds, snapshots.size(), unused);
 }
 }  // namespace
 
@@ -127,6 +139,7 @@ int main(int argc, char** argv) try {
                          {"spin", "0"}, {"die-at", ""}, {"die-on", "0"}, {"audit", ""}, {"snapshots", "yes"}, {"snapshot-ms", "1000"}, {"delete-logs", "no"},
                          // How many of each trader's reports a program that comes back can ask for, and how many
                          // price changes a follower can. They are 80 and 32 bytes each, in memory and in a snapshot.
+                         // More than before counts from now on: what a snapshot no longer has does not come back.
                          {"keep-reports", "100000"}, {"keep-changes", "1048576"}});
   stop_on_signals();
   const std::string dir = args.str("dir");
