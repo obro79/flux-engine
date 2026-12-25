@@ -27,7 +27,7 @@ inline constexpr u32 kMaxOrders = 1u << 20;  // Waiting at once.
 // hold up everyone for as long as the book is deep.
 inline constexpr u32 kMaxTrades = 1000;
 
-enum class Act : u8 { Limit, Market, Ioc, PostOnly, Cancel, Replace, Login, Begin };  // The core ignores the last two.
+enum class Act : u8 { Limit, Market, Ioc, PostOnly, Cancel, Replace, Login, Begin };  // The core refuses the last two.
 enum class What : u8 { Accepted, Traded, Canceled, Replaced, Rejected, LevelSet, Welcome, Refused };  // Nor does it send the last two.
 enum class Why : u8 { None, Asked, NoMoreToTrade, OwnOrder, AlreadyFilled, BadPrice, BadQty, BadCommand, UnknownOrder, WouldTrade, BookFull,
                       AlreadyDone, NumberGap, NotLoggedIn, UnknownReport, TooManyTrades, TakenOver };
@@ -47,15 +47,15 @@ struct Command {
 static_assert(sizeof(Command) == 48);
 
 struct Event {
-  u64 order;    // The trader's id for the order this is about.
+  u64 order;    // The trader's id for the order this is about. Rejected: the command's target.
   u64 request;  // The command this answers, or 0. Every command gets exactly one answer.
   u64 qty;
-  u32 price, open;  // `open` is what is left of the order. For LevelSet, how many orders are there.
+  u32 price, open;  // `open` is what is left of the order. LevelSet: how many orders are there. Rejected: always 0.
   u16 trader;
   What what;
   Why why;
   u8 side;
-  bool maker;  // This order was already waiting in the book.
+  bool maker;  // Traded: this is the order that was waiting in the book.
   bool operator==(const Event&) const = default;
 };
 
@@ -281,7 +281,7 @@ class Matcher {
     say_level(o.side, o.price);
   }
   // The new quantity counts what already traded. A trader who asks for 10 while
-  // 4 of them trade unseen ends with 10 in all, not 14. Asking for less at the
+  // 4 of them trade unseen ends with 10 in all, not 14. Asking for no more at the
   // same price keeps the order's place in the queue. Anything else loses it.
   void replace(const Command& c) {
     u32 i = find(c);
@@ -316,7 +316,8 @@ class Matcher {
     free_.reserve(orders);
     for (u32 i = orders; i; i--) free_.push_back(i);  // Slot 0 stays unused, so 0 can mean nobody.
   }
-  // Adds this command's events to `out`. The caller must not repeat an id.
+  // Adds this command's events to `out`. Ids run from 1 to 2^48 - 1, and
+  // the caller must not repeat one.
   void apply(const Command& c, std::vector<Event>& out) {
     out_ = &out;
     if (c.act <= Act::PostOnly) enter(c);
