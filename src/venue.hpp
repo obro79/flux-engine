@@ -106,7 +106,8 @@ class VenueNode : public Node {
     std::set<i64> replaced;  // All the ones before it. Kept for ever: nobody can tell when the last of them will wake up.
     NodeId at = 0;  // The connection on which it logged in last, or 0. Its reports go there.
     NodeId asks = 0;  // The connection of a new program, while its login is on its way into the log,
-    i64 login = 0;    // and the time that login was stamped with, which no other record has.
+    i64 login = 0;    // the time that login was stamped with, which no other record has,
+    i64 coming = 0;   // and that program.
     bool waiting = false;
   };
   Matcher book_;
@@ -167,6 +168,10 @@ class VenueNode : public Node {
   }
 
  protected:
+  // Nobody is logged in any more. Whoever owns the connections closes them.
+  void forget_connections() {
+    for (auto& t : trader_) t.at = 0;
+  }
   // The four things that differ when the log is a pair of machines (safe.hpp).
   // Puts a command at the end of the log. It has not happened before happened()
   // is called. Our own log has it at once.
@@ -236,10 +241,13 @@ class VenueNode : public Node {
     if (c.act == Act::Login) {
       if (!agrees(c)) return tell(w, from, c.trader, What::Refused, Why::UnknownReport);
       if (c.program != t.program) {  // First the log, then the welcome. Or a restart could forget who was replaced.
-        t.asks = from, t.login = c.t = next_time(w);
+        t.asks = from, t.login = c.t = next_time(w), t.coming = c.program;
         return put_forward(w, c);
       }
       t.at = from;
+      // Its first login was slow, so it sent another one, and the first has let it in. If we
+      // went on waiting for the other, we would drop its orders without a word.
+      if (t.coming == c.program) t.asks = 0;
       t.sent = c.id, t.seen = t.reports.size();
       tell(w, from, c.trader, What::Welcome, Why::None);
       if (t.sent < t.reports.size()) wants_reports(c.trader);
