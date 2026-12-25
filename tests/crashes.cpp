@@ -1736,6 +1736,26 @@ int frozen_feed_program() {
   return 0;
 }
 
+// In a mark, `sent` says which start of the machine it is from, and only the recorder
+// knows. A feed that puts the time there would make the other, healthy copy look dead.
+int mark_from_the_feed() {
+  Dir d;
+  const std::string port = d.path + "/feed";
+  int door = open_link(port, true);
+  pid_t r = start({"recorder", "--dir", d.path, "--name", "A", "--port", port, "--file-mb", "1"});
+  int fd = accept(door, nullptr, nullptr);
+  Wire w{0, kAll, Close, 0, now_ns(), 7, 0, 0};
+  w.head = head_crc(w);
+  CHECK(send(fd, &w, sizeof w, 0) == sizeof w);
+  LogReader log(d.path, 'A');
+  Rec x{};
+  const char* p;
+  CHECK(until([&] { return log.next(x, p) && x.src == 7; }));
+  end(r, SIGKILL), close(fd), close(door);
+  CHECK(x.kind == Close && x.sent == boot_number(d.path));
+  return 0;
+}
+
 // A slip in an option must not run something else than was asked for, or destroy
 // a file.
 int wrong_options() {
@@ -1942,6 +1962,7 @@ int main(int argc, char** argv) {
            {"a log that lost its number begins again", log_without_a_number},
            {"guard: damage after a prune", damage_after_a_prune},
            {"a frozen feed does not freeze the recorder", frozen_feed_program},
+           {"a feed cannot say which boot it is", mark_from_the_feed},
            {"a wrong option is refused", wrong_options},
            {"only one engine and one checkpoint program", only_one_of_each},
            {"two writers would tear an answer", two_writers_tear_a_slot},

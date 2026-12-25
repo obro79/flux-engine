@@ -100,7 +100,7 @@ int main(int argc, char** argv) try {
             Rec r{};
             r.len = w.len;
             r.t = now;
-            r.sent = w.sent;
+            r.sent = w.kind == Open || w.kind == Close ? boot : w.sent;  // Only we know which start of the machine this is.
             r.src = w.src;
             r.stream = w.stream;
             r.kind = w.kind;
