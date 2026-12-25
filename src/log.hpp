@@ -14,6 +14,9 @@
 // "not finished yet". All ones means "carry on in the next file". There is always
 // room for that mark, and the next file is there before it is written.
 //
+// Damage is never stepped over: a wrong CRC, a number that is not the next one, or
+// a finished record or a used file beyond an empty place.
+//
 // The header has a CRC of its own, because a reader uses the time, length and
 // number of every record, even one whose payload it does not check.
 #pragma once
@@ -95,9 +98,10 @@ inline u64 last_in_use(const std::string& dir, char name) {
   }
 }
 // Is there a finished record anywhere after this empty place? A writer that was
-// killed never leaves one. A power cut can: pages reach the disk in any order, and
-// one that never did reads as zeros, just like the end of the log. If the place was
-// filled while this looked, the log is only growing.
+// killed never leaves one, unless a message is itself a piece of a log. A power
+// cut can: pages reach the disk in any order, and one that never did reads as
+// zeros, just like the end of the log. If the place was filled while this looked,
+// the log is only growing.
 inline bool more_after(const Map& m, size_t empty, u64 next) {
   Rec r;
   for (size_t at = empty; at + sizeof r <= m.size(); at += 8)
@@ -329,8 +333,9 @@ class LogWriter {
   }
 
   // Goes on in the next file. Gets it before closing this one, so a failure
-  // changes nothing. An empty file is only left because one huge message does not
-  // fit in it. Then it is made again, larger, and so is the next one.
+  // loses no record. Add no more after one, though: a spare file may be missing.
+  // An empty file is only left because one huge message does not fit in it. Then it
+  // is made again, larger, and so is the next one.
   void roll(size_t need) {
     // Starting a thread takes 30 us or more, so this leaves that to tidy(). A program
     // that has not called it since the last change of file has to wait for it here.
