@@ -10,11 +10,12 @@ import re
 import struct
 import sys
 import zlib
+from fractions import Fraction
 from pathlib import Path
 
 HEADER = struct.Struct("<IIQqqQHBBI")
 SEED = 0x58554C46  # Payload CRCs start from this.
-QUOTE = struct.Struct("<2Q2I6q8B")
+QUOTE = struct.Struct("<2Q2I6q8B4I")
 FRAME, SNAPSHOT, OPEN, CLOSE, TICK, END = range(1, 7)
 ASSETS = "BTC ETH SOL XRP DOGE ADA LINK AVAX LTC SUI XLM DOT".split()
 ORDER = [1, 10, 100, 5000, 20000, 5000, 200, 200, 50, 2000, 20000, 1000]
@@ -142,7 +143,7 @@ def pick(copies, stream):
     return good.index(True) if any(good) else 2
 
 
-def quote(copies, asset):
+def quote(copies, asset, fees):
     source = [pick(copies, v * 12 + asset) for v in range(4)]
     books = {v: copies[s].books[v * 12 + asset] for v, s in enumerate(source) if s != 2}
 
@@ -154,19 +155,21 @@ def quote(copies, asset):
         return price, min(v for p, v in found if p == price)
 
     def route(s):
-        rows = [(p, q) for v, b in books.items() for p, q in b.levels(s, PROVEN[v])]
+        # Every level at its price after the fee, as an exact fraction. Only the sum is rounded.
+        kept = [1 + Fraction(fee if s else -fee, 10**6) for fee in fees]
+        rows = [(p * kept[v], q) for v, b in books.items() for p, q in b.levels(s, PROVEN[v])]
         rows.sort(key=lambda row: row[0], reverse=not s)
         left, total = ORDER[asset] * ONE, 0
         for price, size in rows:
             take = min(left, size)
             total += price * take
             left -= take
-        return total // ONE, ORDER[asset] * ONE - left
+        return min(total // ONE, 2**63 - 1), ORDER[asset] * ONE - left
 
     (bid, bid_venue), (ask, ask_venue) = best(0), best(1)
     (buy, bought), (sell, sold) = route(1), route(0)
     heads = [c.head for c in copies]
-    return (*heads, bid, ask, buy, sell, bought, sold, bid_venue, ask_venue, asset, len(books), *source)
+    return (*heads, bid, ask, buy, sell, bought, sold, bid_venue, ask_venue, asset, len(books), *source, *fees)
 
 
 def truth(directory, used):
@@ -204,6 +207,7 @@ def proven(book):
 def check(directory):
     audit = (Path(directory) / "audit").read_bytes()
     board = (Path(directory) / "board").read_bytes()
+    audit = audit[: len(audit) // QUOTE.size * QUOTE.size]  # A killed engine can leave half an answer at the end.
     # What viewers see comes from the board, not the audit file. Check both.
     shown = [board[i * SLOT + 8 : i * SLOT + 8 + QUOTE.size] for i in range(12)]
     shown.sort(key=lambda q: QUOTE.unpack(q)[:2])
@@ -221,8 +225,8 @@ def check(directory):
             while copy.seq < position and copy.step():
                 pass
         checked += 1
-        wrong += quote(copies, asset) != tuple(answer)
-        for v, source in enumerate(answer[12:]):
+        wrong += quote(copies, asset, answer[16:]) != tuple(answer)
+        for v, source in enumerate(answer[12:16]):
             if source != 2:
                 stream = v * 12 + asset
                 book = copies[source].books[stream]
@@ -233,7 +237,7 @@ def check(directory):
             pass
     # Once everything is quiet the board must match the end of the logs.
     late = [QUOTE.unpack(q)[2:] for q in shown]
-    late = sum(quote(copies, q[10])[2:] != q[2:] for q in late)
+    late = sum(quote(copies, q[10], q[16:])[2:] != q[2:] for q in late)
     books = {}
     for i in range(48):
         source = pick(copies, i)

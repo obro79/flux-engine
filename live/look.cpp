@@ -71,8 +71,8 @@ class Follower {
       }
     }
     checked++;
-    agreed = state_->quote(coin_) == q;
-    wrong += !agreed;
+      agreed = state_->quote(coin_, q.fee) == q;
+      wrong += !agreed;
     quote = q;
   }
 };

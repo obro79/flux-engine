@@ -2,11 +2,13 @@
 //
 // The input: a byte of choices, two bytes that say where the second file begins,
 // and the files. No fuzzer guesses a checksum, so choice 1 makes them right in
-// every record. Three bits of its fmt can ask to leave one of these as it is: its
-// number, the checksum of its payload, the checksum of its header.
+// every record. Four bits of its fmt can ask to leave one of these as it is: its
+// length, its number, the checksum of its payload, the checksum of its header.
 //
 // What must hold, against a reader so simple that it is plainly right:
-//   - LogReader returns the same records, and says so when something is wrong
+//   - LogReader returns the same records, and says so when something is wrong: at
+//     once where someone who follows the log can tell, or else in check_end()
+//   - a new one that starts from any place it had reached goes on just the same
 //   - a recorder that starts on these files keeps exactly those records, says so
 //     when it had to cut something, and then the log is whole and can go on
 #include <algorithm>
@@ -21,6 +23,7 @@ namespace {
 struct Plain {
   std::vector<std::string> records;  // Header and payload.
   bool whole = false;                // It ended as a log ends that nobody hurt.
+  bool quiet = false;                // Whoever follows it sees nothing wrong, and waits for more.
   bool room = false;                 // A mark still fits behind the last one.
 };
 bool good(const std::string& f, size_t at, Rec& r) {
@@ -46,6 +49,7 @@ Plain read(const std::vector<std::string>& files) {
     }
     p.room = at + 8 <= f.size();
     if (word(f, at)) continue;  // Carry on in the next file.
+    p.quiet = i + 1 == files.size() || !word(files[i + 1], 0);
     // An empty place is the end, unless something finished comes after it.
     for (size_t later = at; later < f.size(); later += 8)
       if (word(f, later) && good(f, later, r) && r.seq > p.records.size()) return p;
@@ -60,31 +64,38 @@ void mend(std::string& f, u64& seq) {
     while (at + sizeof r < f.size() && !word(f, at)) at += 8;
     if (word(f, at) == kNextFile || at + sizeof r > f.size()) return;
     memcpy(&r, f.data() + at, sizeof r);
-    if (at + record_size(r.len % 256) > f.size()) return;
-    r.len %= 256;
+    if (!(r.fmt & 16)) r.len %= 256;
+    const bool fits = at + record_size(r.len) <= f.size();
     if (!(r.fmt & 64)) r.seq = ++seq;
-    if (!(r.fmt & 128)) r.crc = crc32(f.data() + at + sizeof r, r.len, kSeed);
+    if (fits && !(r.fmt & 128)) r.crc = crc32(f.data() + at + sizeof r, r.len, kSeed);
     if (!(r.fmt & 32)) r.head = head_crc(r);
     memcpy(f.data() + at, &r, sizeof r);
+    if (!fits) return;
   }
 }
-// The same with the real reader. False if it had something to complain about.
-bool read(const std::string& dir, std::vector<std::string>& out) {
-  auto state = std::make_unique<State>();
-  LogReader log(dir, 'A');
-  Rec r;
-  const char* payload;
-  try {
-    while (log.next(r, payload)) {
-      out.push_back(std::string(reinterpret_cast<const char*>(&r), sizeof r).append(payload, r.len));
-      state->apply(0, r, payload);  // Whatever a whole record says, it must do no harm.
+// The same with the real reader.
+struct Read {
+  std::vector<std::string> records;
+  std::vector<Place> places;  // Where it was after each.
+  bool whole = false, quiet = false;
+  explicit Read(const std::string& dir, const Place& from = {}) {
+    auto state = std::make_unique<State>();
+    LogReader log(dir, 'A', from);
+    Rec r;
+    const char* payload;
+    try {
+      while (log.next(r, payload)) {
+        records.push_back(std::string(reinterpret_cast<const char*>(&r), sizeof r).append(payload, r.len));
+        places.push_back(log.place());
+        state->apply(0, r, payload);  // Whatever a whole record says, it must do no harm.
+      }
+      quiet = true;
+      log.check_end();
+      whole = true;
+    } catch (const std::runtime_error&) {
     }
-    log.check_end();
-  } catch (const std::runtime_error&) {
-    return false;
   }
-  return true;
-}
+};
 }  // namespace
 
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
@@ -102,10 +113,16 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     fuzz::spill(log_path(dir.path, 'A', i + 1), files[i]);
   }
   const Plain plain = read(files);
-  std::vector<std::string> got;
-  MUST(read(dir.path, got) == plain.whole && got == plain.records);
+  const auto same = [&](const Read& got) { return got.records == plain.records && got.whole == plain.whole && got.quiet == plain.quiet; };
+  const Read all(dir.path);
+  MUST(same(all));
+  if (!all.places.empty()) {
+    const size_t n = choice / 4 % all.places.size();
+    const Read rest(dir.path, all.places[n]);
+    MUST(rest.whole == plain.whole && rest.quiet == plain.quiet);
+    MUST(std::equal(rest.records.begin(), rest.records.end(), plain.records.begin() + long(n + 1), plain.records.end()));
+  }
 
-  got.clear();
   try {
     LogWriter w(dir.path, 'A', 1024);
     MUST(w.seq() == plain.records.size() && w.damage().empty() == plain.whole);
@@ -113,11 +130,12 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     r.len = 5;
     w.add(r, "after");
   } catch (const std::runtime_error&) {  // Only when there is no room to go on, and then it has changed nothing.
-    MUST(!plain.room && read(dir.path, got) == plain.whole && got == plain.records);
+    MUST(!plain.room && same(Read(dir.path)));
     return 0;
   }
-  MUST(read(dir.path, got) && got.size() == plain.records.size() + 1 && got.back().ends_with("after"));
-  got.pop_back();
-  MUST(got == plain.records);
+  Read now(dir.path);
+  MUST(now.whole && now.records.size() == plain.records.size() + 1 && now.records.back().ends_with("after"));
+  now.records.pop_back();
+  MUST(now.records == plain.records);
   return 0;
 }

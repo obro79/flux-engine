@@ -1,0 +1,6 @@
+0
+{"channel":"l2_data","timestamp":"2026-01-02T03:04:05.000001Z","sequence_num":0,"events":[{"type":"snapshot","product_id":"BTC-USD","updates":[{"side":"bid","event_time":"x","price_level":"98","new_quantity":"1"},{"side":"offer","event_time":"x","price_level":"101","new_quantity":"1"}]}]}
+{"channel":"l2_data","timestamp":"2026-01-02T03:04:05.000001Z","sequence_num":1,"events":[{"type":"update","product_id":"BTC-USD","updates":[{"side":"bid","event_time":"x","price_level":"97.5","new_quantity":"3"}]},{"type":"update","product_id":"BTC-USD","updates":[{"side":"bid","event_time":"x","price_level":"99","new_quantity":"2"}]}]}
+{"channel":"l2_data","timestamp":"2026-01-02T03:04:05.000001Z","sequence_num":2,"events":[{"type":"update","product_id":"BTC-USD","updates":[{"side":"bid","event_time":"x","price_level":"97.25","new_quantity":"3"}]},{"type":"update","product_id":"BTC-USD","updates":[{"side":"bid","event_time":"x","price_level":"99.000000001","new_quantity":"2"}]}]}
+{"channel":"l2_data","timestamp":"2026-00-02T03:04:05.000001Z","sequence_num":3,"events":[{"type":"snapshot","product_id":"BTC-USD","updates":[{"side":"bid","event_time":"x","price_level":"98","new_quantity":"1"},{"side":"offer","event_time":"x","price_level":"101","new_quantity":"1"}]}]}
+{"type":"error","message":"no"}

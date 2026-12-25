@@ -9,12 +9,15 @@
 //     the middle of a command, it is the exchange's book at that change, level by
 //     level, and the exchange said something less than 100 ms ago
 // One step is a packet that the exchange never sent, with a right checksum. Nobody
-// can see through that one. After it, all we ask is that nothing breaks.
+// can see through that one. After it, all we ask is that nothing breaks. The
+// exchange's repair service gets the same packet as a question, and has to give a
+// whole answer to that question or none.
 #include <map>
 #include <vector>
 
 #include "feed.hpp"
 #include "fuzz_help.hpp"
+#include "venue_io.hpp"
 using namespace flux;
 
 namespace {
@@ -92,9 +95,40 @@ struct Reader : FeedNode, World {
     MUST(best(0) == bid && best(1) == ask);
   }
 };
+struct Repairer : World {
+  RepairNode node{4, 16};  // It remembers only the last four changes.
+  Packet ask;
+  Repairer() {
+    node.follow(session_mark(1));
+    for (u32 i = 1; i <= 9; i++) node.follow({0, i, 0, 1, 100 + i, 5, 1, Act::Limit, 0, kCommandMagic});
+  }
+  i64 now() override { return 7; }
+  void wake_at(i64) override {}
+  void append(std::string_view) override {}
+  void flush() override {}
+  void send(NodeId to, std::string_view m) override {
+    Packet h;
+    std::string_view body;
+    MUST(to == 20 && read_packet(m, h, body) && h.asked == ask.sent && h.session == 1);
+    const u64 last = node.changes();
+    if (h.kind == Pack::Snapshot) MUST(h.first == last && h.count == last);  // Every order here has a price of its own.
+    else if (h.kind == Pack::Heartbeat) MUST(h.first == last + 1 && (!ask.count || ask.first > last));
+    else MUST(h.kind == Pack::Data && h.first == ask.first && h.count == std::min<u64>(ask.count, last + 1 - ask.first) && md_at(body, 0).price == 100 + h.first);
+  }
+  // As a connection does it: the size first.
+  void question(const std::string& m) {
+    memcpy(&ask, m.data(), sizeof ask);
+    try {
+      if (const size_t n = ask_size(m.data(), m.size())) node.receive(*this, 20, std::string_view(m).substr(0, n));
+    } catch (const std::invalid_argument&) {  // Not a question. That ends the connection.
+      MUST(ask.kind < Pack::AskRange && ask.count);
+    }
+  }
+};
 }  // namespace
 
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
+  static Repairer repairer;
   Input in(data, size);
   Reader x;
   x.start(x, "");
@@ -145,9 +179,13 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         std::string body(in.bytes(b % 4 * sizeof(Md)));
         body.resize(b % 4 * sizeof(Md));
         h.sent %= i64(1) << 60;  // KNOWN: with times more than 100 years away, see_age() in feed.hpp overflows.
-        if (b & 4) h.session = e.session.name, h.asked = x.asked;  // Or it would nearly always be thrown away.
-        h.magic = kPacketMagic, h.kind = Pack(a % 5), h.count = b % 4, h.crc = packet_crc(h, body);
+        const Pack kind = Pack(a % 5);
+        if (b & 8) h.session = 1, h.first = 1 + h.first % 16;
+        else if (b & 4) h.session = e.session.name, h.asked = x.asked;  // Or it would nearly always be thrown away.
+        h.magic = kPacketMagic, h.kind = kind, h.count = b % 4, h.crc = packet_crc(h, body);
         x.receive(x, from, std::string(bytes(h)) + body);
+        if (kind >= Pack::AskRange) h.count = in.number(), h.crc = packet_crc(h, "");  // A question has a count, but nothing follows it.
+        repairer.question(std::string(bytes(h)) + body);
       }
     }
     if (step & 128 && x.mail.size() > before) x.arrive(x.mail.back(), from);

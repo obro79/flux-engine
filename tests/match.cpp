@@ -326,20 +326,50 @@ void huge_orders(u64 seed) {
   printf("ok   %llu orders were too big for one command\n", (unsigned long long)capped);
 }
 
+// Mostly new orders and cancels, as on real markets, where few orders ever trade. Of
+// 100 commands about 49 add an order that waits, 49 cancel one and 2 take what is
+// there. As many come as go, so the book keeps its size. Any waiting order is as
+// likely to be canceled as any other, which is hard on the processor's cache.
+struct Quoting {
+  Random rnd;
+  u32 width;
+  std::vector<Command> waiting;  // Some have traded meanwhile. Canceling those is refused.
+  std::array<u64, kTraders> last{};
+  static u32 price(u8 side, u32 away) { return side ? 100'101 + away : 99'999 - away; }
+  Command next() {
+    Command c{};
+    const u64 roll = rnd.below(100);
+    c.act = roll < 2 ? Act::Market : roll < 51 ? Act::Limit : Act::Cancel;
+    c.trader = u16(1 + rnd.below(100)), c.side = u8(rnd.below(2));
+    c.price = price(c.side, u32(rnd.below(width))), c.qty = 1 + u32(rnd.below(100));
+    if (c.act == Act::Cancel) {
+      std::swap(waiting[rnd.below(waiting.size())], waiting.back());
+      c.trader = waiting.back().trader, c.target = waiting.back().id;
+      waiting.pop_back();
+    }
+    c.id = ++last[c.trader];
+    if (c.act == Act::Limit) waiting.push_back(c);
+    return c;
+  }
+};
+
 void speed() {
-  for (auto [depth, width] : {std::pair{10'000u, 200u}, std::pair{500'000u, 20'000u}}) {
+  for (int run = 0; run < 4; run++) {
+    const u32 depth = run % 2 ? 500'000 : 10'000, width = run % 2 ? 20'000 : 200;
+    const bool quoting = run >= 2;
     std::vector<Command> commands;
     Random rnd{99};
     // Fill the book first, away from the middle, so it has a realistic size.
     for (u32 i = 0; i < depth; i++) {
       u8 side = u8(i & 1);
       u32 away = u32(rnd.below(width));
-      commands.push_back({0, i + 1, 0, 0, side ? 100'101 + away : 99'999 - away, 1 + u32(rnd.below(100)), 200, Act::Limit, side, 0});
+      commands.push_back({0, i + 1, 0, 0, Quoting::price(side, away), 1 + u32(rnd.below(100)), 200, Act::Limit, side, 0});
     }
     Flow flow{{7}, 100, 200, 100, false, {}, {}};
+    Quoting quotes{{7}, width, commands};
     for (int i = 0; i < 4'000'000; i++) {
-      commands.push_back(flow.next());
-      commands.back().price = 99'950 + commands.back().price % 200;  // Stay near the middle.
+      commands.push_back(quoting ? quotes.next() : flow.next());
+      if (!quoting) commands.back().price = 99'950 + commands.back().price % 200;  // Stay near the middle.
     }
     // Many of these cancel an order that is already gone. Refusing is quick, so
     // it would flatter the result. A refused command changes nothing, so leaving
@@ -386,7 +416,7 @@ void speed() {
         for (auto& e : out) trades += e.what == What::Traded && e.maker;
       }
       auto share = [&](u64 n) { return 100 * double(n) / count; };
-      printf("{\"commands\":\"%s\",\"resting\":%zu,\"per_second\":%.0f,\"ns_each\":%.1f,\"events_each\":%.2f,\"trades_each\":%.2f,\"allocations\":%llu,\"one_command_ns\":%s,", name,
+      printf("{\"flow\":\"%s\",\"commands\":\"%s\",\"resting\":%zu,\"per_second\":%.0f,\"ns_each\":%.1f,\"events_each\":%.2f,\"trades_each\":%.2f,\"allocations\":%llu,\"one_command_ns\":%s,", quoting ? "mostly new orders and cancels" : "much trading", name,
              resting, count / seconds, seconds * 1e9 / count, double(made) / count, double(trades) / count, (unsigned long long)asked, each.json().c_str());
       printf("\"mix_percent\":{\"rejected\":%.1f,\"limit\":%.1f,\"market\":%.1f,\"ioc\":%.1f,\"post_only\":%.1f,\"cancel\":%.1f,\"replace\":%.1f}}\n", share(rejected), share(kind[0]),
              share(kind[1]), share(kind[2]), share(kind[3]), share(kind[4]), share(kind[5]));

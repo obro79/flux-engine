@@ -61,6 +61,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Fuzz every place where bytes come in, a minute each
         run: make -k -j4 fuzz CXX=clang++ FUZZ_SECONDS=60
+      # The machine is gone afterwards, and libFuzzer prints only short inputs itself.
+      - name: The input that failed, for base64 -d and then build/fuzz_NAME FILE
+        if: failure()
+        run: |
+          shopt -s nullglob
+          for f in build/*.{crash,leak,oom,timeout}-*; do echo "$f"; base64 "$f"; done
 
   gcc:
     name: gcc (ubuntu-latest)

@@ -583,6 +583,62 @@ int answers_from_lost_records(bool power_cut) {
   CHECK(field(output("tool verify --dir " + d.path), "answers_wrong") == 1);
   return 0;
 }
+// An engine is started again with other fees. Every answer is replayed with its own,
+// and whoever asks for one set of fees is not given a proof about another.
+int answers_name_their_fees() {
+  Dir d;
+  LogWriter a(d.path, 'A', 65536), b(d.path, 'B', 65536);
+  int code = 0;
+  auto run = [&](const std::string& fees, const char* cost, const char* every) {
+    pid_t e = start({"engine", "--dir", d.path, "--audit-every", every, "--fees-ppm", fees});
+    bool shown = until([&] {
+      auto v = view(d);
+      return has(v, cost) && has(v, "\"fees_ppm\":[" + fees + "]");
+    });
+    end(e, SIGTERM);
+    return shown;
+  };
+  auto refused = [&](const std::string& fees, const std::string& why) {
+    auto v = output("tool verify --dir " + d.path + " --fees-ppm '" + fees + "' 2>&1", &code);
+    return code == 1 && has(v, why) && !has(v, "answers_checked");
+  };
+  const std::string verify = "tool verify --dir " + d.path, first = "1,20000,3000,4", second = "1,20000,1000,4";
+  for (int i = 1; i <= 20; i++) live(a, 100, i), live(b, 100, i);  // Bitstamp only, which is third.
+  CHECK(refused(first, "nothing was checked"));                    // No answer yet.
+  CHECK(run(first, "\"buy_cost\":101.30300000", "1"));
+  auto v = output(verify + " --fees-ppm " + first, &code);
+  CHECK(!code && field(v, "answers_checked") > 0 && field(v, "answers_wrong") == 0);
+  CHECK(refused("4,20000,3000,1", "not 4,20000,3000,1") && refused("1,20000,3000,5", "not 1,") && refused("", "are not four whole numbers"));
+  // Nothing new arrives, and the next one gives far fewer than a thousand answers. Still its fees must show.
+  const size_t before = slurp(d.path + "/audit").size();
+  CHECK(run(second, "\"buy_cost\":101.10100000", "1000"));
+  v = output(verify, &code);
+  CHECK(!code && field(v, "answers_checked") > double(before / sizeof(Quote)) && field(v, "answers_wrong") == 0);
+  CHECK(refused(first, "not " + first) && refused(second, "not " + second));
+  // The live page's checker and the speed test count them too.
+  CHECK(has(output("look --dir " + d.path + " --coin 0 & sleep 0.5; kill $!"), "\"checked\":1,\"wrong\":0"));
+  auto speed = [&](const std::string& fees) {
+    auto s = output("tool bench --dir " + d.path + " --fees-ppm " + fees);
+    return s.substr(s.rfind("\"check\""));
+  };
+  CHECK(speed(first) != speed(second) && speed(first) == speed(first));
+  // An answer that names other fees than it was made with is wrong.
+  const auto audit = slurp(d.path + "/audit");
+  auto changed = audit;
+  size_t at = 0;
+  for (Quote q{}; !q.buy_cost; at += sizeof(Quote)) memcpy(&q, audit.data() + at, sizeof q);  // One with a cost. No book, no fee.
+  changed[at - sizeof(Quote) + offsetof(Quote, fee) + 2 * sizeof(u32)] ^= 1;
+  spill(d.path + "/audit", changed);
+  v = output(verify, &code);
+  CHECK(code == 1 && field(v, "answers_wrong") == 1);
+  // Answers from before they named their fees were 80 bytes. They are not read as something else.
+  std::string old;
+  for (at = 0; at < audit.size(); at += sizeof(Quote)) old += audit.substr(at, 80);
+  spill(d.path + "/audit", old);
+  v = output(verify + " 2>&1", &code);
+  CHECK(code == 1 && has(v, "is not an answer") && !has(v, "answers_checked"));
+  return 0;
+}
 int answers_from_a_lost_second() { return answers_from_lost_records(true); }
 int answers_before_a_cut() { return answers_from_lost_records(false); }
 
@@ -1752,6 +1808,7 @@ int wrong_options() {
   CHECK(refused({"recorder", "--dir", d.path, "--name", "A", "--port", "1", "--spin", "on"}));
   for (auto name : {"C", "AB", ""}) CHECK(refused({"recorder", "--dir", d.path, "--name", name, "--port", "1"}));  // Nobody would read it.
   CHECK(refused({"engine", "--dir", d.path, "--checkpoint", "true"}));
+  CHECK(refused({"engine", "--dir", d.path, "--fees-ppm", "0.26,0,0,0"}));
   CHECK(refused({"exchange", "--spin", "1", "--port", d.path + "/feed"}));
   spill(d.path + "/notes.txt", "keep me");
   CHECK(refused({"exchange", "--port", d.path + "/notes.txt"}) && slurp(d.path + "/notes.txt") == "keep me");
@@ -1904,6 +1961,7 @@ int main(int argc, char** argv) {
            {"guard: a change of file after a cut", change_of_file_after_a_cut},
            {"answers from a lost second are not called wrong", answers_from_a_lost_second},
            {"nor are answers from before a cut", answers_before_a_cut},
+           {"an answer is replayed with the fees it names", answers_name_their_fees},
            {"a rebuild never joins two logs", rebuild_across_a_repair},
            {"engine and recorder may start together", start_together},
            {"a checkpoint must fit its log", checkpoint_ahead_of_log},

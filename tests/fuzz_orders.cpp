@@ -3,11 +3,14 @@
 // well-formed command (or nothing would ever trade), a pause, or a restart.
 //
 // What must hold:
+//   - whole messages come out of a connection as they went in, both ways, however
+//     they were cut or joined on the way
 //   - each trader's commands get into the log with numbers 1, 2, 3 and no holes, and
 //     never from a program that was replaced
 //   - the simple book of match.cpp, given that log, says the same about every order
 //   - an exchange that starts again from that log has the same reports
-//   - every report that went out is one of those
+//   - a trader who logs in is sent every one of those after the last he says he has,
+//     in order, and is not let in if he has one that the exchange does not know
 #define main match_main  // For its simple book. Its tests are not run here.
 #include "match.cpp"
 #undef main
@@ -19,12 +22,16 @@
 
 namespace {
 constexpr u32 kRoom = 8;  // Waiting orders. So few that the book is often full.
+constexpr std::array<u32, 4> kPrice{99, 100, 200, kPrices - 1};  // Few, so that orders meet, and in all three steps of a PriceSet.
 struct Line {
   int ours = -1;
   NodeId id = 0;
   i64 program = 0;
   std::unique_ptr<Pipe> pipe;
-  std::string heard;
+  std::string late;         // The end of a command that the next write brings.
+  std::string wrote, read;  // Bytes to the exchange.
+  std::string said, heard;  // Bytes from it.
+  std::map<u16, u64> next;  // For each trader who logged in here, the report he needs next.
 };
 struct Exchange : World {
   std::unique_ptr<VenueNode> venue;
@@ -34,6 +41,7 @@ struct Exchange : World {
   i64 clock = 1000;
   std::map<u16, u64> taken;
   std::map<u16, i64> trades;  // The program that may trade for each trader.
+  Command got{};  // What the exchange is answering.
 
   i64 now() override { return clock; }
   void wake_at(i64) override {}
@@ -49,8 +57,20 @@ struct Exchange : World {
     else MUST(c.id == ++taken[c.trader] && trades.contains(c.trader) && trades[c.trader] == c.program);
   }
   void send(NodeId to, std::string_view m) override {
-    for (auto& l : line)
-      if (l.id == to) l.pipe->put(m);
+    for (auto& l : line) {
+      if (l.id != to) continue;
+      l.pipe->put(m), l.said += m;
+      Report r;
+      MUST(m.size() == sizeof r);
+      memcpy(&r, m.data(), sizeof r);
+      MUST(r.magic == kReportMagic);
+      auto& all = venue->reports(r.trader);
+      if (r.what == What::Welcome) {
+        MUST(!got.id || (got.id <= all.size() && all[got.id - 1].session == i64(got.target)));
+        l.next[r.trader] = got.id + 1;
+      }
+      if (r.number) MUST(r.number == l.next[r.trader]++ && r.number <= all.size() && m == bytes(all[r.number - 1]));
+    }
   }
   void restart() {
     for (auto& l : line) close(l);
@@ -64,26 +84,39 @@ struct Exchange : World {
   }
   static void close(Line& l) {
     if (l.pipe) ::close(l.ours);
-    l.pipe.reset(), l.id = 0;
+    MUST(l.heard == l.said);
+    const i64 program = l.program;
+    l = {}, l.program = program;
   }
   void write(Line& l, std::string_view m) {
     if (!l.pipe) {
-      int fd[2];
+      int fd[2], small = 200;  // So that an answer often has to wait for the reader.
       MUST(!socketpair(AF_UNIX, SOCK_STREAM, 0, fd));
       l.ours = fd[0], l.pipe = std::make_unique<Pipe>(fd[1]), l.id = next_id++, l.program++;
       fcntl(l.ours, F_SETFL, O_NONBLOCK);
+      setsockopt(fd[1], SOL_SOCKET, SO_SNDBUF, &small, sizeof small);
+      setsockopt(fd[0], SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
     }
     if (m.empty()) return;
     MUST(::send(l.ours, m.data(), m.size(), 0) == ssize_t(m.size()));
+    l.wrote += m;
     // As venue.cpp does it.
     bool stays = l.pipe->read(command_size, [] { return true; }, [&](std::string_view text) {
-      Command c;
-      memcpy(&c, text.data(), sizeof c);
+      l.read += text;
+      memcpy(&got, text.data(), sizeof got);
       venue->receive(*this, l.id, text);
-      if (!venue->logged_in(l.id, c)) throw std::invalid_argument("not logged in");
+      if (!venue->logged_in(l.id, got)) throw std::invalid_argument("not logged in");
     });
+    MUST(l.wrote.starts_with(l.read) && (!stays || l.wrote.size() - l.read.size() < sizeof(Command)));
     venue->wake(*this);
-    for (auto& x : line) hear(x);
+    for (auto& x : line) {
+      hear(x);
+      for (auto [who, next] : x.next) {
+        Command his{};
+        his.trader = who, his.program = trades[who];
+        if (venue->logged_in(x.id, his)) MUST(next == venue->reports(who).size() + 1);
+      }
+    }
     if (!stays) close(l);
   }
   void hear(Line& l) {
@@ -109,15 +142,22 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     } else if (what / 4 % 8 == 6) {
       x.clock += 20'000'000;
     } else if (what / 4 % 8 >= 4) {
-      x.write(line, in.bytes(in.number()));
+      x.write(line, std::exchange(line.late, {}).append(in.bytes(in.number())));
     } else {
       const u8 kind = in.number(), price = in.number(), back = in.number(), cut = in.number();
       Command c{};
-      c.act = Act(kind % 8), c.side = kind / 8 % 2, c.trader = u16(1 + kind / 16 % 2), c.price = 100 + price % 4, c.qty = price / 4;
-      if (c.act != Act::Login) c.id = x.taken[c.trader] + 1, c.target = c.id - back % 16;
+      c.act = Act(kind % 8), c.side = kind / 8 % 2, c.trader = u16(1 + kind / 16 % 2), c.price = kPrice[price % 4], c.qty = price / 4;
+      if (c.act != Act::Login) {
+        c.id = x.taken[c.trader] + 1 + !line.late.empty(), c.target = c.id - back % 16;
+      } else if (auto& all = x.venue->reports(c.trader); back) {  // He says how many reports he has. It may be too many, or from another session.
+        c.id = all.size() - std::min<u64>(all.size(), back % 16) + back / 64;
+        c.target = u64(back / 32 % 2 + (c.id && c.id <= all.size() ? all[c.id - 1].session : 0));
+      }
       c.program = line.program + !line.pipe + i64(&line - x.line.data()) * 1000, c.magic = kCommandMagic;
-      x.write(line, bytes(c).substr(0, cut % sizeof c));
-      x.write(line, bytes(c).substr(cut % sizeof c));
+      std::string all = std::exchange(line.late, {}).append(bytes(c));
+      const size_t now = all.size() - cut % sizeof c;
+      x.write(line, all.substr(0, now));
+      if (line.pipe) line.late = all.substr(now);
     }
   }
 
@@ -146,14 +186,6 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   std::stable_sort(simply.begin(), simply.end(), [](auto& a, auto& b) { return std::pair(a[0], a[1]) < std::pair(b[0], b[1]); });
   MUST(waiting == simply && book.resting() == simply.size());
   MUST(!book.best(0) || !book.best(1) || book.best(0) < book.best(1));
-  for (auto& l : x.line) {
-    MUST(l.heard.size() % sizeof(Report) == 0);
-    for (size_t at = 0; at < l.heard.size(); at += sizeof(Report)) {
-      Report r;
-      memcpy(&r, l.heard.data() + at, sizeof r);
-      MUST(r.magic == kReportMagic && (!r.number || (r.number <= x.venue->reports(r.trader).size() && bytes(r) == bytes(x.venue->reports(r.trader)[r.number - 1]))));
-    }
-    x.close(l);
-  }
+  for (auto& l : x.line) x.close(l);
   return 0;
 }

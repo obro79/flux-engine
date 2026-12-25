@@ -1,0 +1,14 @@
+3
+{"event":"subscribed","channel":"book","chanId":7,"symbol":"tBTCUSD"}
+[7,[[99,1,1],[101,1,-1]],1]
+{"event":"info","code":20051,"msg":"x"}
+[7,[[99,1,1],[101,1,-1]],2]
+{"event":"info","code":20060,"msg":"x"}
+[7,[[99,1,1],[101,1,-1]],3]
+{"event":"info","code":20061,"msg":"x"}
+[7,[[99,1,1],[101,1,-1]],4]
+{"event":"error","msg":"x","code":1}
+[7,[[99,1,1],[101,1,-1]],5]
+{"event":"unsubscribed","status":"OK","chanId":7}
+[7,[[99,1,1],[101,1,-1]],6]
+{"event":"info","version":2,"platform":{"status":0}}

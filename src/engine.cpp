@@ -55,6 +55,7 @@ struct Job {
   u32 mine;
   const Start& start;
   i64 started;
+  Fees fee;
 };
 
 Totals work(const Job& job, std::unique_ptr<State> state) {
@@ -142,10 +143,11 @@ Totals work(const Job& job, std::unique_ptr<State> state) {
     }
     for (int asset = 0; asset < kAssets; asset++) {
       if (!(dirty >> asset & 1)) continue;
-      Quote q = state->quote(asset);
+      Quote q = state->quote(asset, job.fee);
       job.board.quote[asset].write(q);
       for (int v = 0; v < kVenues; v++) shown[size_t(v * kAssets + asset)] = q.from[v];
-      if (audit_every && ++status.published % audit_every == 0) audited.push_back(q);
+      // The first as well, so that an engine that gave only a few leaves its fees behind.
+      if (audit_every && status.published++ % audit_every == 0) audited.push_back(q);
     }
     dirty = 0;
     now = now_ns();
@@ -187,7 +189,8 @@ Totals work(const Job& job, std::unique_ptr<State> state) {
 int main(int argc, char** argv) try {
   Args args(argc, argv,
             {{"dir", ""}, {"threads", "2"}, {"rebuild-threads", "2"}, {"audit-every", "1000"}, {"checkpoint", "yes"},
-             {"stats", ""}, {"stall-at", "0"}, {"stall-us", "0"}, {"spin", "no"}, {"cpu", "-1"}});
+             {"stats", ""}, {"stall-at", "0"}, {"stall-us", "0"}, {"spin", "no"}, {"cpu", "-1"}, {"fees-ppm", "0,0,0,0"}});
+  const Fees fee = read_fees(args.str("fees-ppm"));
   stop_on_signals();
   const i64 started = now_ns();
   const std::string dir = args.str("dir");
@@ -221,7 +224,7 @@ int main(int argc, char** argv) try {
   for (size_t me = 0; me < workers; me++) {
     auto own = std::make_unique<State>();
     for (size_t s = 0; s < 2; s++) own->take(start->state, s, mine[me]);
-    Job job{args, *board, {&**ask[0], &**ask[1]}, audit, board->boot, me, workers, mine[me], *start, started};
+    Job job{args, *board, {&**ask[0], &**ask[1]}, audit, board->boot, me, workers, mine[me], *start, started, fee};
     running.push_back(std::async(std::launch::async, [job, own = std::move(own)]() mutable {
       try {
         return work(job, std::move(own));

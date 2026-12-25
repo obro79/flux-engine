@@ -3,7 +3,8 @@
 // map and numbers as text for as long as it can. It shares no code with book.hpp.
 //
 // It only has an opinion on a message with exactly the fields an exchange sends, in
-// the same order. About anything else it says Unclear, and then nothing is compared.
+// the same order, with quotes where the exchange puts them. About anything else it
+// says Unclear, and then nothing is compared.
 #pragma once
 #include <algorithm>
 #include <climits>
@@ -26,7 +27,7 @@ inline void right(bool ok) {
 }
 
 struct Json {
-  char kind = 0;  // One of " { [ or 0 for a number.
+  char kind = 0;  // One of " { [ or 0 for a number or a bare word.
   std::string text, keys;  // Keys of an object, with commas between them.
   std::vector<Json> at;
 };
@@ -55,11 +56,17 @@ inline Json read(std::string_view& s, int depth = 0) {
     }
     clear(c == end);
   } else {
+    auto plain = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == 'E' || c == '.' || c == '+' || c == '-'; };
+    clear(plain(j.kind));
     j.text = j.kind, j.kind = '0';
-    while (!s.empty() && std::string_view("0123456789.eE+-").find(s[0]) != std::string_view::npos) j.text += take();
+    while (!s.empty() && plain(s[0])) j.text += take();
   }
   return j;
 }
+
+inline const std::string& quoted(const Json& j) { return clear(j.kind == '"'), j.text; }
+inline const std::string& bare(const Json& j) { return clear(j.kind == '0'), j.text; }
+inline const std::vector<Json>& list(const Json& j) { return clear(j.kind == '['), j.at; }
 
 inline bool digits(const std::string& s) { return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos; }
 inline i64 whole(const std::string& s) { return clear(digits(s) && s.size() <= 18), std::stoll(s); }
@@ -128,26 +135,26 @@ struct Market {
     valid = true;
   }
   void advance(const Json& number) {
-    const u64 n = u64(whole(number.text));
+    const u64 n = u64(whole(bare(number)));
     right(!next || next == n + 1);
     next = n + 2;
   }
 
   Result kraken(const Json& m, const std::string& asset) {
-    clear(m.keys == "channel,type,data" && m.at[0].text == "book" && m.at[2].kind == '[' && m.at[2].at.size() == 1);
-    const bool snapshot = m.at[1].text == "snapshot";
+    clear(m.keys == "channel,type,data" && quoted(m.at[0]) == "book" && list(m.at[2]).size() == 1);
+    const bool snapshot = quoted(m.at[1]) == "snapshot";
     right(snapshot || m.at[1].text == "update");
     if (!snapshot && !valid) return Result::Ignored;
     const Json& d = m.at[2].at[0];
-    clear(d.keys == "symbol,bids,asks,checksum,timestamp" && d.at[0].text.find('/') != std::string::npos);
+    clear(d.keys == "symbol,bids,asks,checksum,timestamp" && quoted(d.at[0]).find('/') != std::string::npos);
     right(d.at[0].text.substr(0, d.at[0].text.find('/')) == asset);
     begin(snapshot);
     for (size_t s = 0; s < 2; s++)
-      for (const Json& row : d.at[1 + s].at) {
-        clear(row.keys == "price,qty" && row.at[0].kind == '0' && row.at[1].kind == '0');
+      for (const Json& row : list(d.at[1 + s])) {
+        clear(row.keys == "price,qty");
         std::string text, shape;
         for (const Json& x : row.at) {
-          clear(x.text.find_first_of("eE-") == std::string::npos);
+          clear(bare(x).find_first_not_of("0123456789.") == std::string::npos);
           const size_t point = std::min(x.text.find('.'), x.text.size() - 1), decimals = x.text.size() - 1 - point;
           clear(decimals <= 8);
           shape += std::to_string(decimals) + ' ';
@@ -161,7 +168,7 @@ struct Market {
         right(shape == places);
         put(snapshot, s, price, size, text);
       }
-    const i64 sum = whole(d.at[3].text), time = nanoseconds(d.at[4].text);
+    const i64 sum = whole(bare(d.at[3])), time = nanoseconds(quoted(d.at[4]));
     finish(snapshot, 25);
     std::string text;
     size_t n = 0;
@@ -177,20 +184,20 @@ struct Market {
   }
   Result coinbase(const Json& m, const std::string& asset) {
     clear(m.keys == "channel,timestamp,sequence_num,events" && m.at[3].kind == '[');
-    const i64 time = nanoseconds(m.at[1].text);
+    const i64 time = nanoseconds(quoted(m.at[1]));
     advance(m.at[2]);
-    if (m.at[0].text != "l2_data") return Result::Ignored;
+    if (quoted(m.at[0]) != "l2_data") return Result::Ignored;
     right(!m.at[3].at.empty());
     for (const Json& e : m.at[3].at) {
-      clear(e.keys == "type,product_id,updates" && e.at[2].kind == '[' && e.at[1].text.find('-') != std::string::npos);
-      const bool snapshot = e.at[0].text == "snapshot";
+      clear(e.keys == "type,product_id,updates" && quoted(e.at[1]).find('-') != std::string::npos);
+      const bool snapshot = quoted(e.at[0]) == "snapshot";
       right((snapshot || e.at[0].text == "update") && e.at[1].text.substr(0, e.at[1].text.find('-')) == asset);
       begin(snapshot);
-      for (const Json& row : e.at[2].at) {
+      for (const Json& row : list(e.at[2])) {
         clear(row.keys == "side,event_time,price_level,new_quantity");
-        for (const Json& x : row.at) clear(x.kind == '"');
-        right(row.at[0].text == "bid" || row.at[0].text == "offer");
-        put(snapshot, row.at[0].text == "offer", units(row.at[2].text), units(row.at[3].text));
+        quoted(row.at[1]);
+        right(quoted(row.at[0]) == "bid" || row.at[0].text == "offer");
+        put(snapshot, row.at[0].text == "offer", units(quoted(row.at[2])), units(quoted(row.at[3])));
       }
       finish(snapshot, SIZE_MAX);
     }
@@ -199,32 +206,31 @@ struct Market {
   }
   Result bitstamp(const Json& m) {
     clear(m.keys == "data,channel,event" && m.at[0].keys == "timestamp,microtimestamp,bids,asks");
-    const i64 micros = whole(m.at[0].at[1].text);
+    quoted(m.at[0].at[0]);
+    const i64 micros = whole(quoted(m.at[0].at[1]));
     right(micros <= INT64_MAX / 1000);
     if (micros * 1000 <= stamp) return Result::Ignored;
     begin(true);
-    for (size_t s = 0; s < 2; s++) {
-      clear(m.at[0].at[2 + s].kind == '[');
-      for (const Json& row : m.at[0].at[2 + s].at) {
-        clear(row.kind == '[' && row.at.size() == 2 && row.at[0].kind == '"' && row.at[1].kind == '"');
-        put(true, s, units(row.at[0].text), units(row.at[1].text));
+    for (size_t s = 0; s < 2; s++)
+      for (const Json& row : list(m.at[0].at[2 + s])) {
+        clear(list(row).size() == 2);
+        put(true, s, units(quoted(row.at[0])), units(quoted(row.at[1])));
       }
-    }
     finish(true, 25);
     stamp = micros * 1000;
     return Result::Updated;
   }
   Result bitfinex(const Json& m) {
     clear(m.kind == '[' && m.at.size() == 3);
-    if (whole(m.at[0].text) != channel) return Result::Ignored;
+    if (whole(bare(m.at[0])) != channel) return Result::Ignored;
     const Json& d = m.at[1];
     if (d.kind == '"' && d.text == "hb") return advance(m.at[2]), Result::Ignored;
     clear(d.kind == '[' && !d.at.empty());
     const bool snapshot = d.at[0].kind == '[';
     begin(snapshot);
     for (const Json& row : snapshot ? d.at : std::vector<Json>{d}) {
-      clear(row.kind == '[' && row.at.size() == 3 && row.at[0].kind == '0' && row.at[1].kind == '0' && row.at[2].kind == '0');
-      const i64 price = units(row.at[0].text), count = whole(row.at[1].text), amount = units(row.at[2].text);
+      clear(list(row).size() == 3);
+      const i64 price = units(bare(row.at[0])), count = whole(bare(row.at[1])), amount = units(bare(row.at[2]));
       right(amount != 0);
       put(snapshot, amount < 0, price, count ? std::abs(amount) : 0);
     }
@@ -232,9 +238,20 @@ struct Market {
     finish(snapshot, SIZE_MAX);
     return Result::Updated;
   }
+  // The messages with which an exchange says that it sends no more, or that what it sent is not to be trusted.
+  static bool stopped(u8 venue, const Json& m) {
+    if (venue == Coinbase) return m.keys == "type,message" && quoted(m.at[0]) == "error";
+    if (venue == Kraken) return m.keys == "error,method,success" && bare(m.at[2]) == "false";
+    const std::string said = m.keys.starts_with("event,") ? quoted(m.at[0]) : "";
+    if (venue == Bitstamp) return m.keys == "event,channel,data" && (said == "bts:error" || said == "bts:request_reconnect" || said == "bts:unsubscription_succeeded");
+    if (m.keys == "event,version,platform") return said == "info" && m.at[2].keys == "status" && bare(m.at[2].at[0]) == "0";
+    if (m.keys == "event,code,msg" && said == "info") return bare(m.at[1]) == "20051" || m.at[1].text == "20060" || m.at[1].text == "20061";
+    return (m.keys == "event,msg,code" && said == "error") || (m.keys == "event,status,chanId" && said == "unsubscribed");
+  }
   Result apply(u8 venue, const Json& m, const std::string& asset) {
     checksum.clear();
     try {
+      right(!stopped(venue, m));
       return venue == Coinbase ? coinbase(m, asset) : venue == Kraken ? kraken(m, asset) : venue == Bitstamp ? bitstamp(m) : bitfinex(m);
     } catch (const Wrong&) {
       return valid = false, Result::Bad;

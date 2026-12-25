@@ -78,7 +78,7 @@ inline Map map_log(const std::string& path, bool write = false) {
 }
 // Reads a header, if a whole and undamaged one is there.
 inline bool good_head(const Map& m, size_t at, Rec& r) {
-  if (at + sizeof r > m.size()) return false;
+  if (m.size() < sizeof r || at > m.size() - sizeof r) return false;  // `at + sizeof r` could wrap: a checkpoint names the place.
   memcpy(&r, m.data() + at, sizeof r);
   return head_crc(r) == r.head && r.len <= kMaxPayload;
 }

@@ -1,0 +1,8 @@
+2
+{"data":{"timestamp":"1","microtimestamp":"5","bids":[["99","1"]],"asks":[["101","1"]]},"channel":"c","event":"data"}
+{"event":"bts:request_reconnect","channel":"","data":""}
+{"data":{"timestamp":"1","microtimestamp":"6","bids":[["99","1"]],"asks":[["101","1"]]},"channel":"c","event":"data"}
+{"event":"bts:error","channel":"","data":""}
+{"data":{"timestamp":"1","microtimestamp":"7","bids":[["99","1"]],"asks":[["101","1"]]},"channel":"c","event":"data"}
+{"event":"bts:unsubscription_succeeded","channel":"c","data":{}}
+{"data":{"timestamp":"1","microtimestamp":"9999999999999999","bids":[["99","1"]],"asks":[["101","1"]]},"channel":"c","event":"data"}

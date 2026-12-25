@@ -6,10 +6,20 @@ how long a killed engine takes to come back.
 Delay runs from when the fake exchange meant to send a message to when the
 answer was readable. Counting from the plan, not from the actual send, keeps a
 stall from hiding the messages that were stuck behind it. Each speed runs three
-times: sleeping when idle over TCP, the same over a Unix socket, which is what
+ways: sleeping when idle over TCP, the same over a Unix socket, which is what
 cuts the sleeping median, then spinning, which costs a whole core per program.
-The slowest of a thousand is only given when at least 100 messages decide it. On
-a laptop one pause of the system sets it, so expect it to swing from 0.03 to 8 ms.
+Each way runs five times, in turns, and all five speeds take about 20 minutes.
+Name some to run only those: delay 2000 50000.
+
+The slowest one in a thousand is a range over the five runs, not one number. A run
+is long enough that 100 messages are slower than it, but those come in a few bunches:
+one pause delays every message behind it. Most of them wait because a program that is
+ready to run has no core. That was looked into on a Linux machine with four cores, at
+50,000 a second, sleeping: it was the reason for 96 in 100. With the recorders and the
+engine first in line for a core, the time from recorded to answered fell from 1.1-2.8
+ms to 0.04-0.06 ms. On macOS it is likely the same, but nobody has looked. "Once
+recorded" leaves out the exchange, the link and the recorder, so it says on which
+side of the log the time went.
 
 Pinned is for Linux with at least four cores. Everything spins, with one worker, so that each of
 the four threads can have a core to itself. It runs with and without pinning in turn, so that a
@@ -34,10 +44,12 @@ import zlib
 import break_it
 
 
-def delay(rate, spin, tcp=False, seconds=6, workers=2, cores={}):
+def delay(rate, spin, tcp=False, workers=2, cores={}):
+    """One run: microseconds from when a message was due until its answer, and the part of that after it was recorded."""
+    seconds = max(6, 100 * 1000 / rate)  # So that at least 100 messages are slower than the slowest one in a thousand.
     engine = ["--audit-every", "0", "--threads", str(workers)]
     rig = break_it.Rig(
-        rate * seconds, rate, seed=3, engine=engine, checkpoints=False, spin=spin, tcp=tcp, cores=cores
+        int(rate * seconds), rate, seed=3, engine=engine, checkpoints=False, spin=spin, tcp=tcp, cores=cores
     )
     try:
         rig.wait("the exchange to finish", rig.done, 60 + seconds)
@@ -45,11 +57,7 @@ def delay(rate, spin, tcp=False, seconds=6, workers=2, cores={}):
         rig.up["engine"].terminate()
         rig.up["engine"].wait(10)
         stats = json.loads((rig.dir / "stats").read_text())
-        us = {k: round(v / 1000, 1) for k, v in stats["sent_ns"].items() if k != "count"}
-        if rate * seconds < 100_000:
-            del us["p999"]
-        how = {"rate": rate, "spin": spin, "tcp": tcp}
-        return {**how, "sent_to_answer_us": us, "exchange_late_ms": rig.summary["late_ms"]}
+        return [{k: v / 1000 for k, v in stats[part].items()} for part in ("sent_ns", "arrival_ns")]
     finally:
         rig.close(False)
 
@@ -60,9 +68,31 @@ def pinned(rounds=5):
         runs = {False: [], True: []}
         for _ in range(rounds):
             for pin in runs:
-                runs[pin].append(delay(rate, True, workers=1, cores=own if pin else {})["sent_to_answer_us"])
+                runs[pin].append(delay(rate, True, workers=1, cores=own if pin else {})[0])
         for pin, all_runs in runs.items():
             yield {"rate": rate, "pinned": pin, **{k: sorted(run[k] for run in all_runs) for k in all_runs[0]}}
+
+
+def delays(rate, runs=5):
+    """The usual delay as a median of the runs. The rare ones as a range, because each run has its own accidents."""
+    ways = {"sleeping, TCP": (False, True), "sleeping": (False, False), "spinning": (True, False)}
+    got = {way: [] for way in ways}
+    for _ in range(runs):  # In turn, so a busy moment on the machine hits them all.
+        for way, how in ways.items():
+            got[way].append(delay(rate, *how))
+    for way, rows in got.items():
+        whole, engine = zip(*rows, strict=True)
+        yield {
+            "rate": rate, "way": way, "runs": runs,
+            **{f"{q}_us": round(statistics.median(us[q] for us in whole), 1) for q in ("p50", "p99")},
+            **{f"{q}_us_from_to": spread(us[q] for us in whole) for q in ("p999", "max")},
+            "p999_us_once_recorded": spread(us["p999"] for us in engine),
+        }  # fmt: skip
+
+
+def spread(values):
+    values = sorted(values)
+    return [round(values[0], 1), round(values[-1], 1)]
 
 
 def freezes():
@@ -185,9 +215,9 @@ def recovery(messages=5_000_000):
 
 if __name__ == "__main__":
     if sys.argv[1] == "delay":
-        for rate in (2_000, 10_000, 50_000, 100_000, 200_000):
-            for spin, tcp in ((False, True), (False, False), (True, False)):
-                print(json.dumps(delay(rate, spin, tcp)), flush=True)
+        for rate in map(int, sys.argv[2:] or (2_000, 10_000, 50_000, 100_000, 200_000)):
+            for row in delays(rate):
+                print(json.dumps(row), flush=True)
     elif sys.argv[1] == "pinned":
         for row in pinned():
             print(json.dumps(row), flush=True)

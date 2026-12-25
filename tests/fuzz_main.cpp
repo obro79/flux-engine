@@ -102,10 +102,12 @@ bool survives(F f, bool quiet = false) {
   if (WIFSIGNALED(how) && !quiet) fprintf(stderr, "ended by signal %d%s\n", WTERMSIG(how), WTERMSIG(how) == SIGALRM ? ", because it did not end by itself" : "");
   return WIFEXITED(how) && !WEXITSTATUS(how);
 }
-// Leaves out pieces, large ones first, for as long as it still fails.
+// Leaves out pieces, large ones first, for as long as it still fails. Each try is a
+// crash with a whole report, or a hang of a minute, so it stops after half a minute.
 Bytes smaller(Bytes in) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
   for (size_t n = in.size() / 2; n; n /= 2)
-    for (size_t at = 0; at + n <= in.size();) {
+    for (size_t at = 0; at + n <= in.size() && std::chrono::steady_clock::now() < end;) {
       Bytes less(in);
       less.erase(less.begin() + long(at), less.begin() + long(at + n));
       survives([&] { run(less); }, true) ? void(at += n) : in.swap(less);
@@ -144,9 +146,12 @@ int main(int argc, char** argv) {
   const bool fine = survives([&] { search(pool, seed, std::chrono::seconds(seconds)); });
   printf("%s: %llu tries, %llu kept because they reached something new\n", name.c_str(), (unsigned long long)shared->tries, (unsigned long long)shared->kept);
   if (fine) return 0;
-  const Bytes bad = smaller(Bytes(shared->data, shared->data + shared->size));
   const std::string saved = std::string(argv[0]) + ".failed";
-  std::ofstream(saved, std::ios::binary).write(reinterpret_cast<const char*>(bad.data()), long(bad.size()));
-  printf("FAILED. To see it again: %s %s\n", argv[0], saved.c_str());
+  const auto save = [&](const Bytes& bad) { std::ofstream(saved, std::ios::binary).write(reinterpret_cast<const char*>(bad.data()), long(bad.size())); };
+  const Bytes bad(shared->data, shared->data + shared->size);
+  save(bad);
+  printf("FAILED. To see it again: %s %s\nMaking that file smaller, for half a minute...\n", argv[0], saved.c_str());
+  fflush(stdout);
+  save(smaller(bad));
   return 1;
 }

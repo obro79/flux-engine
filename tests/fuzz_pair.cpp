@@ -6,7 +6,8 @@
 // lead when it should not. But whatever comes in, what must hold is:
 //   - it never releases a record that it does not have, and one that was released
 //     stays as it is until the program ends. Only what is released goes to a client
-//   - it votes once in each term, also after a restart
+//   - it votes once in each term, also after a restart, and never with a disk that
+//     was replaced and is not refilled
 //   - it says nothing that rests on bytes it has not synced
 //   - it can start again from what it stored, and then has the same records
 #include <algorithm>
@@ -22,6 +23,7 @@ using namespace flux::pair;
 namespace {
 struct Alone : World {
   NodeId me;
+  u64 blank = 0;  // Not 0: its disk was replaced.
   std::unique_ptr<Pair> node;
   std::string disk;
   size_t synced = 0;
@@ -46,6 +48,7 @@ struct Alone : World {
     const bool votes = (m.kind == Say::Vote && m.yes) || m.kind == Say::Ask;  // Who asks has voted for itself.
     if (votes || (m.kind == Say::Confirm && m.yes)) MUST(disk.size() - synced <= sizeof(StoredHead));  // Only the mark that says so.
     if (votes) {
+      MUST(!node->blank());
       const NodeId who = m.kind == Say::Ask ? me : to;
       MUST(vote.try_emplace(m.term, who).first->second == who);
     }
@@ -58,7 +61,7 @@ struct Alone : World {
   }
   void start() {
     Config config;
-    config.max_bytes = 2000;
+    config.max_bytes = 2000, config.blank = blank;
     node = std::make_unique<Pair>(me, config);
     final.clear();
     node->start(*this, std::string(disk));
@@ -88,7 +91,8 @@ struct Alone : World {
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   Input in(data, size);
   Alone x;
-  x.me = in.number() % 3;
+  const u8 first = in.number();
+  x.me = first % 3, x.blank = first / 3 % 2;
   x.start();
   try {
     for (; !in.left.empty(); x.check()) {

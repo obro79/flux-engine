@@ -1,7 +1,7 @@
 // The live state: every book from both recorders, and the best way to trade.
 //
-// Everything here is a pure function of how far each log has been read. That is
-// what makes a replay able to check any answer the live engine ever gave.
+// Everything here is a pure function of how far each log has been read, and of the
+// fees. An answer says both, so a replay can check any one the live engine ever gave.
 #pragma once
 #include <memory>
 #include <numeric>
@@ -9,17 +9,33 @@
 #include "book.hpp"
 
 namespace flux {
+// What each exchange takes for a trade, in millionths of the money: 2600 is 0.26%.
+// In the order of `Venue`. Always less than all of it.
+using Fees = std::array<u32, kVenues>;
+inline constexpr i64 kMillion = 1'000'000;
+
+// Reads "6000,2600,3000,2000". A slip here would make every cost wrong, so anything that does not fit is an error.
+inline Fees read_fees(const std::string& text) {
+  Fees f{};
+  int end = 0;
+  const int n = sscanf(text.c_str(), "%6u,%6u,%6u,%6u%n", &f[0], &f[1], &f[2], &f[3], &end);
+  if (n != 4 || text[size_t(end)] || *std::max_element(f.begin(), f.end()) >= kMillion)
+    throw std::runtime_error("the fees \"" + text + "\" are not four whole numbers under a million, like 6000,2600,3000,2000 for coinbase, kraken, bitstamp, bitfinex");
+  return f;
+}
+
 struct Quote {
   u64 pos[2];               // How much of log A and log B this answer used. Zero for a log that was given up on.
   u32 head[2];              // The header CRC of those two records. A log can lose its end, and then other records get their numbers.
-  i64 bid, ask;             // Best single prices across venues. Zero if none.
-  i64 buy_cost, sell_cost;  // Whole cost of the asset's standard order, in hundred-millionths of a dollar.
+  i64 bid, ask;             // Best single prices across venues, before fees. Zero if none.
+  i64 buy_cost, sell_cost;  // What the asset's standard order costs or brings in all, after fees, in hundred-millionths of a dollar.
   i64 buy_filled, sell_filled;
   u8 bid_venue, ask_venue, asset, venues;
   u8 from[kVenues];  // 0 log A, 1 log B, 2 unavailable
+  Fees fee;          // The fees counted in the two costs.
   bool operator==(const Quote&) const = default;
 };
-static_assert(sizeof(Quote) == 80);
+static_assert(sizeof(Quote) == 96);
 
 struct Side {
   std::array<Book, kStreams> book;
@@ -131,8 +147,9 @@ class State {
     return ga ? 0 : gb ? 1 : 2;
   }
 
-  Quote quote(int asset) const {
+  Quote quote(int asset, const Fees& fee = {}) const {
     Quote q{};
+    q.fee = fee;
     for (size_t s = 0; s < 2; s++) q.pos[s] = side[s].seq, q.head[s] = side[s].head;
     q.asset = u8(asset);
     q.bid_venue = q.ask_venue = 255;
@@ -148,34 +165,49 @@ class State {
       if (!q.ask || ask < q.ask) q.ask = ask, q.ask_venue = u8(v);
     }
     i64 want = kOrder[size_t(asset)] * kOne;
-    route(book, 1, want, q.buy_cost, q.buy_filled);
-    route(book, 0, want, q.sell_cost, q.sell_filled);
+    route(book, 1, want, q.buy_cost, q.buy_filled, kProven, fee);
+    route(book, 0, want, q.sell_cost, q.sell_filled, kProven, fee);
     return q;
   }
 
-  // Take the best remaining price from any venue until the order is full.
+  // Take the best remaining price, fee counted in, from any venue until the order is full.
+  //
+  // Why no other way is cheaper: the fee is a share of the money, so a coin offered at
+  // p on venue v costs p * (1 + fee[v]), whatever else is bought. Take any plan that
+  // leaves out one coin and buys a dearer one. Swapping the two makes it cheaper, so
+  // the cheapest plan is simply the cheapest coins, or all of them if there are too
+  // few. The fee does not change which of one venue's prices is best, so a venue can
+  // fill it: its best prices first.
+  // Selling is the same with 1 - fee, and the most money.
+  //
+  // A fixed fee for each order breaks this. A coin then has no cost of its own: the
+  // first one from a venue brings the whole fee with it, and a swap can add or save
+  // one. It would take trying all 16 sets of venues, with this loop inside each. A fee
+  // that falls with the size of the order breaks it too.
   static void route(const std::array<const Book*, kVenues>& book, int s, i64 want, i64& cost, i64& filled,
-                    const std::array<size_t, kVenues>& depth = kProven) {
+                    const std::array<size_t, kVenues>& depth = kProven, const Fees& fee = {}) {
+    std::array<i64, kVenues> times;  // What is paid or kept of each million, with the fee.
+    for (size_t v = 0; v < kVenues; v++) times[v] = s ? kMillion + fee[v] : kMillion - fee[v];
     std::array<size_t, kVenues> at{};
-    __int128 total = 0;
+    __int128 total = 0;  // In millionths, and only rounded at the end. A price is under 2^63, `times` 2^21 and an order 2^41.
     filled = 0;
     while (filled < want) {
       int pick = -1;
-      i64 price = 0;
+      __int128 price = 0;
       for (size_t v = 0; v < kVenues; v++) {
         if (!book[v]) continue;
         auto& levels = book[v]->side[s];
         if (at[v] >= levels.size() || at[v] >= depth[v]) continue;
-        i64 p = levels[levels.size() - 1 - at[v]].price;
-        if (pick < 0 || Book::better(s, p, price)) pick = int(v), price = p;
+        const __int128 p = __int128(levels[levels.size() - 1 - at[v]].price) * times[v];
+        if (pick < 0 || (s ? p < price : p > price)) pick = int(v), price = p;
       }
       if (pick < 0) break;
       auto& levels = book[size_t(pick)]->side[s];
       i64 take = std::min(want - filled, levels[levels.size() - 1 - at[size_t(pick)]++].size);
-      total += __int128(price) * take;
+      total += price * take;
       filled += take;
     }
-    cost = i64(total / kOne);
+    cost = i64(std::min<__int128>(total / (kOne * kMillion), LLONG_MAX));  // A nonsense price must not come out as a small cost.
   }
 
  private:

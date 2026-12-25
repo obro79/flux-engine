@@ -6,7 +6,10 @@
 //
 // What must hold: the file is refused and nothing was changed, or it was used from
 // the first byte to the last. Then saving gives the same file again, and every book
-// that says it may be used can be priced.
+// that says it may be used can be priced. And it is said to fit a log only when the
+// record it names is really there.
+#include <algorithm>
+
 #include "fuzz_disk.hpp"
 #include "fuzz_help.hpp"
 using namespace flux;
@@ -16,6 +19,18 @@ using Places = std::array<Place, 2>;
 std::string saved(const fuzz::Folder& dir, const State& s, const Places& at) {
   checkpoint::save(dir.path + "/again", s, at);
   return fuzz::slurp(dir.path + "/again");
+}
+// A log of three records, and the place of each.
+std::vector<Place> make_log(const std::string& dir) {
+  {
+    LogWriter w(dir, 'A', 1024);
+    for (int i = 0; i < 3; i++) w.add(Rec{}, "");
+  }
+  std::vector<Place> all;
+  LogReader log(dir, 'A');
+  Rec r;
+  for (const char* payload; log.next(r, payload);) all.push_back(log.place());
+  return all;
 }
 void made_up(State& s) {
   for (size_t i = 0; i < 4; i++) {
@@ -30,13 +45,14 @@ void made_up(State& s) {
 
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   static fuzz::Folder dir("checkpoint");
+  static const std::vector<Place> places = make_log(dir.path);
   Input in(data, size);
   const u8 choice = in.number();
   std::string file(in.left);
   if (choice & 2) {
     State real;
     made_up(real);
-    file = saved(dir, real, {{{1, 48, 7, 8}, {2, 96, 7, 8}}});
+    file = saved(dir, real, {{places[1], {2, 96, 7, 8}}});
     while (!in.left.empty()) {
       const u8 what = in.number();
       const size_t at = in.number<u16>() % (file.size() + 1), n = what / 4;
@@ -60,6 +76,12 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   const bool used = checkpoint::load(path, s, at);
   MUST(saved(dir, s, at) == (used ? file : before));
   for (auto& x : s.side)
-    for (auto& b : x.book) MUST(!b.valid || b.sane());
+    for (auto& b : x.book) {
+      MUST(!b.valid || b.sane());
+      MUST(b.pdec >= 0 && b.pdec <= kDecimals && b.qdec >= 0 && b.qdec <= kDecimals);
+    }
+  Place& p = at[0];
+  const bool there = p.seq && std::any_of(places.begin(), places.end(), [&](auto& q) { return q.file == p.file && q.offset == p.offset && q.head == p.head; });
+  MUST(checkpoint::fits(dir.path, 0, p) == there);
   return 0;
 }
