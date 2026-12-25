@@ -314,13 +314,14 @@ def page():
         first = v.wait("the first check", lambda s: s.get("checked"))
         for s in v.states[: v.states.index(first)]:
             assert "checked" not in s and "stops" not in s, "a number was shown before the judge had looked"
-        v.wait("green", lambda s: s["lost"]["sure"] == s["checked"]["sure"] == "good")
+        green = lambda s: all(s.get(k, {}).get("sure") == "good" for k in ("lost", "checked"))  # noqa: E731
+        v.wait("green", green)
         code, said = v.press("double")
         assert code == 200, said
         pressed = len(v.states)
         code, said = v.press("kill")
         assert code == 409 and "recovering" in said["error"], said
-        v.wait("green again", lambda s: len(v.states) > pressed and len(s["faults"]) == 2 and s["checked"]["sure"] == s["lost"]["sure"] == "good")
+        v.wait("green again", lambda s: len(v.states) > pressed and len(s["faults"]) == 2 and green(s))
         turned = [s for s in v.states[pressed:] if s.get("faults")]
         assert turned[0]["checked"]["sure"] != "good" and turned[0]["lost"]["sure"] != "good", "green right after a fault"
         dark = [s for s in turned if "dead" in s["parts"] and (s["silent_ms"] or 0) > 150]
@@ -335,6 +336,31 @@ def page():
         assert v.press("again", "same")[0] == 200
         v.wait("the same day again", lambda s: s["phase"] == "playing" and s.get("scenario") == file)
         return {"states": len(v.states), "longest_ms": end["verdict"]["longest_ms"]}
+    finally:
+        server.stage.close()
+        server.shutdown()
+        server.server_close()
+
+
+def nobody():
+    """Leader and witness dead, again and again. The last confirmed order is then in no log that can be read, for
+    seconds. The page must not call it lost, and must not be green either. The last word is that of a day that stood still."""
+    stage = load_stage()
+    times = ("09:29:54", "09:30:00", "09:30:06")
+    faults = "".join(f"{t} kill the leader and the witness, back after 2 s\n" for t in times)
+    plan = scenario.parse(HEAD.replace("14 s", "28 s").replace("for 3 s", "for 1 s") + faults)
+    server = stage.serve(0, BUILD, plan, planned=False)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        v = Visitor(server.server_port)
+        end = v.wait("the end", lambda s: s["phase"] in ("over", "failed"), 120)
+        assert end["verdict"]["word"] == runs.STOPPED, end["verdict"]
+        assert not [s["broken"] for s in v.states if s.get("broken")], "a mistake was shown that was none"
+        still = [s for s in v.states if s["phase"] == "playing" and (s.get("silent_ms") or 0) > 1000]
+        assert len(still) > 5, "it never saw the exchange stand still"
+        for s in still:
+            assert s["lost"]["sure"] != "good" and s["checked"]["sure"] != "good", ("green while nobody was answered", s)
+        return {"longest_ms": end["verdict"]["longest_ms"], "looked": len(still)}
     finally:
         server.stage.close()
         server.shutdown()
@@ -359,7 +385,7 @@ def tells():
     return {}
 
 
-TESTS = {t.__name__: t for t in (words, tells, day, twice, nothing, asleep, stopped, bug, disk, leaves, page)}
+TESTS = {t.__name__: t for t in (words, tells, day, twice, nothing, asleep, stopped, bug, disk, leaves, page, nobody)}
 SHORT = ("words", "tells", "day", "nothing", "bug", "twice", "page")
 
 if __name__ == "__main__":

@@ -522,7 +522,7 @@ class Run:
         command += ["--same-as", same_as] if same_as else []
         ran = subprocess.run([str(x) for x in command], capture_output=True, text=True, timeout=600)
         if ran.returncode not in (0, 1, 2, 3):
-            raise Cannot(f"the judge failed: {ran.stderr.strip()}")
+            raise Cannot(f"the judge failed with {ran.returncode}: {ran.stderr.strip()}")
         return json.loads(said.read_text()), ran.stdout
 
     def close(self):

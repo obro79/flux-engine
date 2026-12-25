@@ -90,9 +90,18 @@ class Look:
             self.lost = {"orders": gone, "of": sum(ready[2].values()), "covers": ready[1]}
 
     def ask_judge(self):
-        """Slow. The judge reads files that still grow, so what looks broken has to look so twice."""
+        """Slow. The judge reads files that still grow, so what looks broken has to look so twice.
+
+        And somebody has to lead. An order is in both copies before it is answered, but it gets into
+        the log that others can read a moment later. If the leader dies in between, only the next
+        leader writes it there. Until there is one, that order looks lost, and nobody can say."""
+        leader = self.run.machines.leader()
+        if leader is None:
+            return
         covers = self.heard.when[-1]
         said, _ = self.run.ask_judge("so-far")
+        if self.run.machines.leader() != leader or not self.run.machines.alive(leader):
+            return
         if said["word"] == runs.BROKEN:
             if self.suspect == said["promise"]:
                 self.broken = said
@@ -101,7 +110,7 @@ class Look:
         if not (said["reports"] and said["seen"] and said["copied"]):
             print("day: the judge compared nothing:", said["word"], said["unknown"], flush=True)
             return  # It gave up before it had compared anything. Then its zeros say nothing.
-        self.suspect = None
+        self.suspect = self.broken = None  # Each time it reads everything from the start. What is really lost stays so.
         self.judged = said | {"covers": covers}
 
     def bars(self):

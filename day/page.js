@@ -91,7 +91,7 @@ function showBars(b, asked) {
       const node = tag("span", label(m));
       const at = (m.at_ms / b.step_ms) * each;
       const near = (o) => o && Math.abs(m.at_ms - o.at_ms) < b.of * b.step_ms * (w < 600 ? 0.42 : 0.16);
-      const right = at > w * 0.6 || (at > 100 && near(b.marks[i + 1])); // Two close together point away from each other.
+      const right = at > w * 0.6 || (at > 88 && near(b.marks[i + 1])); // Two close together point away from each other.
       if (right) node.className = "left";
       node.style[right ? "right" : "left"] = `${right ? w - at : at}px`;
       if (near(b.marks[i - 1])) node.classList.add("lower");
