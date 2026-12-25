@@ -87,14 +87,16 @@ inline bool good_head(const Map& m, size_t at, Rec& r) {
   memcpy(&r, m.data() + at, sizeof r);
   return head_crc(r) == r.head && r.len <= kMaxPayload && at + record_size(r.len) <= m.size();
 }
-// The last file in use, or zero if there are no files. Those made ahead are all
-// zeros. One that cannot be read, or is missing before a later one, is in use.
+// A file made ahead, which nothing was written to yet, is all zeros.
+inline bool blank(const Map& m) { return !m.word(0) && !memcmp(m.data(), m.data() + 8, m.size() - 8); }
+// The last file in use, or zero if there are no files. One that cannot be read, or
+// is missing before a later one, is in use.
 inline u64 last_in_use(const std::string& dir, char name) {
   const auto files = log_files(dir, name);
   if (files.empty()) return 0;
   for (u64 file = files.back();; file--) {
     const Map m = map_log(log_path(dir, name, file));
-    if (file == files.front() || !m || m.word(0) || memcmp(m.data(), m.data() + 8, m.size() - 8)) return file;
+    if (file == files.front() || !m || !blank(m)) return file;
   }
 }
 // Is there a finished record anywhere after this empty place? A writer that was
@@ -177,10 +179,12 @@ class LogReader {
   // Is the end of the log really the end? Too slow to ask while following it.
   void check_end() const {
     if (map_ && more_after(map_, at_, seq() + 1)) wrong("finished records follow an empty place");
-    // This place is looked at once more at the very end, because the log may be growing.
-    // And a file that is just gone was a spare one: a recorder that starts makes those again.
+    // A recorder that starts makes the spare files again, so one that was gone a moment
+    // ago may be back. That is why this asks whether something is in it.
     const u64 last = last_in_use(dir_, name_);
-    if (map_ && last > index_ && map_log(log_path(dir_, name_, last)) && !map_.word(at_)) wrong("a later file is in use");
+    const Map later = map_log(log_path(dir_, name_, last));
+    // This place is looked at once more at the very end, because the log may be growing.
+    if (map_ && last > index_ && later && !blank(later) && !map_.word(at_)) wrong("a later file is in use");
   }
 
  private:
