@@ -84,8 +84,12 @@ class History {
   // Forgets by count and never by time, so that a replay forgets the very same ones.
   void add(const Report& r, u64 keep) {
     kept_.push_back(r);
+    trim(keep);
+  }
+  void trim(u64 keep) {
     for (; kept_.size() > keep; forgotten_++) kept_.pop_front();
   }
+  void forget_as(const History& other) { trim(other.kept_.size()); }
   template <class Io>
   void carry(Io& io) {
     io(forgotten_), io.list(kept_);
@@ -201,7 +205,14 @@ class VenueNode : public Node {
   void carry(Io& io) {
     io(session_), io(md_first_), io(newest_t_);
     book_.carry(io);
-    for (auto& t : trader_) io(t.taken), io(t.program), io.list(t.replaced), t.reports.carry(io);
+    for (auto& t : trader_) {
+      io(t.taken), io(t.program), io.list(t.replaced), t.reports.carry(io);
+      if constexpr (Io::kReads) t.reports.trim(keep_);  // It may be from a run that kept more.
+    }
+  }
+  // Has no more reports than the other one has. Then the two can be compared.
+  void forget_as(const VenueNode& other) {
+    for (size_t t = 0; t < kTraders; t++) trader_[t].reports.forget_as(other.trader_[t].reports);
   }
   // May the sender of this message trade?
   bool logged_in(NodeId from, const Command& c) const {
@@ -324,6 +335,7 @@ class RepairNode : public Node {
       for (u64 n = first_; n <= last_; n++) io(kept_[n & (kept_.size() - 1)]);
     }
   }
+  void forget_as(const RepairNode& other) { first_ = std::max(first_, other.first_); }
   void start(World&, std::string_view stored) override {
     each_command(stored, [&](const Command& c) { follow(c, true); });
   }
