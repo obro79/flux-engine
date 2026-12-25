@@ -436,8 +436,9 @@ Scenario dies_while_filling() {
 // written "only me" and nobody knows. Copy 1 leads, releases records alone and loses its
 // disk. Now copy 0 hears copy 1 again and still believes it leads. Only the witness
 // knows better, and that link is still cut. Copy 0 must not let the blank disk in.
-Scenario old_leader_finds_blank_disk() {
-  Scenario s = scenario("pair, an old leader finds a blank disk", copy_1_at_once);
+// With `forgets`, copy 0 gives it a snapshot. That must not make it count either.
+Scenario old_leader_finds_blank_disk(bool forgets = false) {
+  Scenario s = scenario(forgets ? "pair, records are forgotten, an old leader finds a blank disk" : "pair, an old leader finds a blank disk", copy_1_at_once, 0, 0, forgets);
   s.aim = [](u64 seed) {
     auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
     i64 t = 500 * kMs + r(1, 1'000'000), dies = t + 280 * kMs + r(2, 90'000), back = dies + 5 * kMs;
@@ -548,6 +549,7 @@ int main(int n, char** a) {
   look(scenario("pair, records are forgotten, one machine may never return", never, 200, 0, true), 50'000);
   look(scenario("pair, records are forgotten, any restart may bring a blank disk", often, 0, 0, true), 100'000);
   look(scenario("pair, records are forgotten, one disk breaks its word", never, 0, only({Lie, Rot}), true), 50'000);
+  look(old_leader_finds_blank_disk(true), 20'000);
   if (number < o.from) return puts("there are not so many scenarios"), 2;
   printf("  %llu snapshots given to the other copy, %llu starts from the older of two\n", (unsigned long long)::given, (unsigned long long)older);
   printf("  %llu times a node came back without what it had confirmed, %llu times it then decided an election, %llu times a copy stopped because of that,\n  %llu times a node refused to start with a damaged disk\n", (unsigned long long)forgot, (unsigned long long)decided, (unsigned long long)loud, (unsigned long long)refused);

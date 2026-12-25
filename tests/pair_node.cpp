@@ -876,6 +876,36 @@ void a_bad_line_to_the_witness_is_enough() {
 }
 }  // namespace
 
+// Whoever gets a snapshot has to know each client's last record in it, not in the whole log.
+void clients_at_any_place() {
+  pair::MemoryLog log;
+  std::vector<std::map<NodeId, u64>> then{{}};
+  auto as_map = [](const std::vector<pair::Newest>& all) {
+    std::map<NodeId, u64> m;
+    for (auto& c : all) m[c.client] = c.n;
+    return m;
+  };
+  for (u64 i = 1; i <= 60; i++) {
+    const NodeId client = pair::kFirstClient + NodeId(i * i % 7 % 3);
+    auto now = then.back();
+    log.add({1 + i / 20, ++now[client], client, 1}, "x");
+    then.push_back(now);
+  }
+  auto look = [&](const pair::MemoryLog& l) {
+    for (u64 seq = l.begin(); seq <= l.last(); seq++) expect(as_map(l.newest_at(seq)) == then[seq], "a client's last record is wrong");
+  };
+  look(log);
+  log.forget(25);
+  look(log);
+  log.cut(50);
+  look(log);
+  pair::MemoryLog other;
+  other.begin_at(30, log.term_at(30), log.sum_at(30), log.newest_at(30));
+  for (u64 i = 31; i <= log.last(); i++) other.add({log.at(i).term, log.at(i).n, log.at(i).client, 1}, log.at(i).data);
+  look(other);
+  expect(other.sum_at(other.last()) == log.sum_at(log.last()), "a log that begins after a snapshot has another checksum");
+}
+
 int main(int argc, char** argv) {
   u64 from = argc > 1 ? std::stoull(argv[1]) : 1, to = argc > 2 ? std::stoull(argv[2]) : 300;
   int bad = 0;
@@ -916,7 +946,8 @@ int main(int argc, char** argv) {
            {"one question is little work", one_question_is_little_work},
            {"frozen leader gives way", frozen_leader_gives_way},
            {"silence everywhere is no death", silence_everywhere_is_no_death},
-           {"a bad line to the witness is enough", a_bad_line_to_the_witness_is_enough}}) try {
+           {"a bad line to the witness is enough", a_bad_line_to_the_witness_is_enough},
+           {"clients at any place", clients_at_any_place}}) try {
       story();
       printf("ok   %s\n", name);
     } catch (const std::exception& e) {

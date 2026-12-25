@@ -85,7 +85,8 @@ BUGS = [
 ]  # fmt: skip
 
 # In rules 8 and 9: how records are forgotten, and a snapshot takes their place. Only those parts of sim_pair and
-# every_order know of that. Three more were tried and turned out to be harmless:
+# every_order know of that. Four more were tried and turned out to be harmless:
+#   A snapshot goes on being sent after the lead was lost and won again: the other copy says that it has it.
 #   A copy goes on collecting under the name of an older snapshot: the checksum of the whole is wrong, and it begins again.
 #   The journal is not synced before a new part begins: the World does that by itself.
 #   A copy does not look whether its log has the last record of a snapshot: the World would have deleted that one.
@@ -112,7 +113,6 @@ FORGETS = [
     ("stores a record again that it has forgotten", RULES, "if (seq < log_.begin()) return;", ";"),
     ("begins after a snapshot without the checksum of the log", RULES, "log_.begin_at(m.seq, m.seq_term, p.seal.log, clients);", "log_.begin_at(m.seq, m.seq_term, 0, clients);"),
     ("forgets the checksum of the log together with the records", LOG, "begin_sum_ = e.sum, ", ""),
-    ("a snapshot goes on being sent by the next leader", RULES, "blank_ = sent_ = 0;\n    giving_ = {};", "blank_ = sent_ = 0;"),
 ]  # fmt: skip
 
 
@@ -192,10 +192,17 @@ def simulated(box):
 
 
 def forgets(box):
-    make(box, "sim_pair")
+    make(box, "sim_pair", "pair_node", "every_order")
     tries = [runs_until_found(box, first, "--from", "18", "--runs", "20000", "--threads", "2") for first in FIRST[:2]]
     counts = " / ".join("never" if runs is None else f"{runs:,}" for runs, _ in tries)
-    return all(runs for runs, _ in tries), f"sim_pair, runs: {counts}. {tries[0][1]}"
+    if all(runs for runs, _ in tries):
+        return True, f"sim_pair, runs: {counts}. {tries[0][1]}"
+    for other in (["pair_node"], ["every_order", "7"]):
+        ran = subprocess.run([box / "build" / other[0], *other[1:]], capture_output=True, text=True, timeout=900)
+        if ran.returncode:
+            said = re.search(r"^FAIL (.*)", ran.stdout, re.M) or re.search(r"^7[^:]*: (.*)", ran.stdout, re.M)
+            return True, f"sim_pair, runs: {counts}. {' '.join(other)}: {said[1] if said else 'crashed'}"
+    return False, f"sim_pair, runs: {counts}. NOT FOUND"
 
 
 def for_real(box, test):
