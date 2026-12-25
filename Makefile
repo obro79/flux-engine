@@ -3,10 +3,14 @@ MARCH ?= -march=native
 CXXFLAGS ?= -O2 -g
 FLAGS := -std=c++20 -pthread -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror $(MARCH) $(CXXFLAGS)
 OUT ?= build
-PROGRAMS := recorder engine tool exchange venue venue_client pair safe
+PROGRAMS := recorder engine tool exchange venue venue_client pair safe player
 
 all: $(PROGRAMS:%=$(OUT)/%)
 $(OUT)/%: src/%.cpp $(wildcard src/*.hpp)
+	@mkdir -p $(OUT)
+	$(CXX) $(FLAGS) $< -o $@
+# The programs that play a day into the exchange.
+$(OUT)/%: src/day/%.cpp $(wildcard src/*.hpp src/day/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $< -o $@
 # Fuzzing: any bytes at all, wherever bytes from outside come in. Linux has a tool
@@ -29,7 +33,7 @@ run_fuzz_%: $(OUT)/fuzz_%
 	$< -max_total_time=$(FUZZ_SECONDS) -timeout=60 -artifact_prefix=$(OUT)/$*. $(OUT)/found/$* tests/fuzz_seeds/$*
 fuzz: $(FUZZERS:%=run_fuzz_%)
 .PRECIOUS: $(OUT)/fuzz_%
-$(OUT)/%: tests/%.cpp $(wildcard src/*.hpp tests/*.hpp)
+$(OUT)/%: tests/%.cpp $(wildcard src/*.hpp src/day/*.hpp tests/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
 $(OUT)/%: live/%.cpp $(wildcard src/*.hpp)
@@ -44,9 +48,9 @@ check: all tests
 tsan:
 	$(MAKE) build-tsan/threads OUT=build-tsan CXXFLAGS="-O1 -g -fsanitize=thread -include tests/one_map.h"
 	build-tsan/threads
-# The failure simulator: checks itself, then the pair, then the exchange, then one on the other.
-sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed $(OUT)/sim_safe
-	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000 && $(OUT)/sim_safe --runs 3000
+# The failure simulator: checks itself, then the pair, then the exchange, then one on the other, then who plays a day into it.
+sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed $(OUT)/sim_safe $(OUT)/sim_player
+	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000 && $(OUT)/sim_safe --runs 3000 && $(OUT)/sim_player --runs 3000
 # Every order of events, for small cases of the pair's rules. With 4 cores and 3 GB it takes under 2 minutes.
 every-order: $(OUT)/every_order
 	$(OUT)/every_order
