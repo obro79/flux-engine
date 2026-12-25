@@ -3,16 +3,16 @@ MARCH ?= -march=native
 CXXFLAGS ?= -O2 -g
 FLAGS := -std=c++20 -pthread -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror $(MARCH) $(CXXFLAGS)
 OUT ?= build
-PROGRAMS := recorder engine tool exchange venue venue_client pair safe
+PROGRAMS := recorder engine tool exchange venue venue_client pair safe itch_tool
 
 all: $(PROGRAMS:%=$(OUT)/%)
-$(OUT)/%: src/%.cpp $(wildcard src/*.hpp)
+$(OUT)/%: src/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $< -o $@
 # Fuzzing: any bytes at all, wherever bytes from outside come in. Linux has a tool
 # for it, libFuzzer. Apple's compiler does not, so there tests/fuzz_main.cpp does the
 # same in a simpler way. This rule has to come before the next one.
-FUZZERS := parse log checkpoint orders feed pair nasdaq_orders
+FUZZERS := parse log checkpoint orders feed pair nasdaq_orders itch mold
 FUZZ_SECONDS ?= 20
 FUZZ_FLAGS := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 ifeq ($(shell uname),Darwin)
@@ -32,10 +32,10 @@ fuzz: $(FUZZERS:%=run_fuzz_%)
 $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp tests/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-$(OUT)/%: live/%.cpp $(wildcard src/*.hpp)
+$(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-TESTS := unit threads crashes match feed snapshot snapshot_files pair_node nasdaq_orders
+TESTS := unit threads crashes match feed snapshot snapshot_files pair_node nasdaq_orders nasdaq_prices
 HELPERS := pair_load pair_reader look
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
