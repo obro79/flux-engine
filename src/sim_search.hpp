@@ -245,8 +245,9 @@ inline u64 number(const char* option, const char* text) {
 // The command line every scenario shares:
 //   --runs N --first SEED --threads N   look for failures
 //   --seed SEED                         repeat one run and show everything
+//   --from N                            where there are many scenarios: leave out those before the Nth
 struct Options {
-  u64 runs = 20'000, first = 1;
+  u64 runs = 20'000, first = 1, from = 1;
   std::optional<u64> seed;
   int threads = int(std::max(1u, std::thread::hardware_concurrency()));
   Options(int n, char** a) {
@@ -256,6 +257,7 @@ struct Options {
       if (k == "--runs") runs = v;
       else if (k == "--first") first = v;
       else if (k == "--seed") seed = v;
+      else if (k == "--from") from = v;
       else if (k == "--threads") threads = int(std::min<u64>(v, 1000));
       else fprintf(stderr, "bad option %s\n", a[i]), exit(2);
     }

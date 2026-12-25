@@ -29,7 +29,7 @@ BUGS = [
     ("prices carry the time now", SAFE, "return pair_.sure_at(w.now());", "return w.now();"),
     ("sure while alone, before the witness agreed", PAIR, "return alone() && agreed_ ? now", "return alone() ? now"),
     ("time from its own clock only", VENUE, "std::max({w.now(), newest_t_ + 1, after + 1})", "w.now()"),
-    ("time not after what is still on its way", SAFE, "pair_.last() ? command(pair_.last()).t : 0", "0"),
+    ("time not after what is still on its way", SAFE, "pair_.last() > pair_.begin() ? command(pair_.last()).t : 0", "0"),
     ("welcome before the login is released", VENUE, "        return put_forward(w, c);\n      }\n      t.at", "        put_forward(w, c), t.asks = 0;\n      }\n      t.at"),
     ("takes orders while a new program's login is on its way", VENUE, "if (t.asks || c.id <= newest(c.trader)) return;", "if (c.id <= newest(c.trader)) return;"),
     ("a login that is in the log twice replaces itself", VENUE, "    if (login.program == t.program || t.replaced.contains(login.program)) return;\n", ""),
@@ -50,21 +50,37 @@ BUGS = [
     ("without syncs, confirms what is still inside the program", "pair_files.hpp", "    write_out();\n    if (!disk_) return;", "    if (!disk_) return;\n    write_out();"),
 ]  # fmt: skip
 
-PROGRAM, DOOR = "safe.cpp", "venue_net.hpp"
+# How a machine forgets. Only the last parts of sim_safe know of that.
+FORGETS = [
+    ("begins with a snapshot, and then does all of the log again", SAFE, "      applied_ = seq;\n", ""),
+    ("the exchange does not take what is in the snapshot", SAFE, "      snapshot::put_into(static_cast<VenueNode&>(*this), saved_->venue);\n", ""),
+    ("a snapshot leaves out who was replaced", VENUE, "io(t.program), io.list(t.replaced), t.", "io(t.program), t."),
+    ("a snapshot leaves out the session", VENUE, "    io(session_), io(md_first_), io(newest_t_);\n    book_", "    io(md_first_), io(newest_t_);\n    book_"),
+    ("forgets what has not happened here yet", PAIR, "u64 end = seals_.back().seq;", "u64 end = last();"),
+]  # fmt: skip
+PROGRAM, DOOR, SHELF = "safe.cpp", "venue_net.hpp", "safe_files.hpp"
 REAL = [
-    ("answers before the disk has it", PROGRAM, "|| rejoin, !memory);", "|| rejoin, false);", "power"),
-    ("after a restart, uses a journal that was not synced", PROGRAM, "lost = text != now && std::filesystem::exists(journal);", "", "no_power"),
+    ("answers before the disk has it", PROGRAM, "blank_ok, !memory);", "blank_ok, false);", "power"),
+    ("after a restart, uses a journal that was not synced", PROGRAM, "lost = text != now && !pair::journal_parts(journal).empty();", "", "no_power"),
     ("answers about prices for any session", PROGRAM, "return c.t == mine;", "return true;", "cut"),
-    ("hangs up on a trader whose login is on its way", PROGRAM, "if (!venue.keeps(from, c))", "if (!venue.logged_in(from, c))", "cut"),
+    ("hangs up on a trader whose login is on its way", PROGRAM, "if (!venue.keeps(from_whom, c))", "if (!venue.logged_in(from_whom, c))", "cut"),
     ("hangs up without saying why", SAFE, "tell(w, from, c.trader, What::Refused, Why::NotLoggedIn);", "return;", "cut"),
     ("prices carry the time now, for real", SAFE, "return pair_.sure_at(w.now());", "return w.now();", "cut"),
     ("the released log starts again from nothing", PROGRAM, "    while (log.seq() < venue.applied())", "    while (false)", "cut"),
-    ("keeps a connection that is not logged in", PROGRAM, "    if (!venue.keeps(from, c)) throw std::invalid_argument(\"not logged in\");\n", "", "cut"),
+    ("keeps a connection that is not logged in", PROGRAM, "    if (!venue.keeps(from_whom, c)) throw std::invalid_argument(\"not logged in\");\n", "", "cut"),
     ("prices on one line only", PROGRAM, "    if (to == kLineA) door.flush();", "    if (to == kLineB) return;\n    if (to == kLineA) door.flush();", "cut"),
     ("a synced journal still counts as not synced", PROGRAM, "  if (!memory) std::filesystem::remove(dir + \"/not-synced\");", "", "synced"),
     ("a second start changes the folder before it is refused", PROGRAM, "  const Lock only(dir,", "  if (false) Lock(dir,", "synced"),
     ("a new leader can not begin when the log is full", SAFE, "stored(c), is_session_mark(c));", "stored(c));", "full"),
     ("does not mind the journal of another machine", PAIR, "if (state_.whose != me_) throw", "if (false) throw", "swapped"),
+    ("no snapshot counts", PROGRAM, "    for (auto& w : finished.take()) venue.have_snapshot(world, w.at.seq, w.size, w.sum);\n", "", "forget"),
+    ("the journal goes on in one file for ever", PROGRAM, "config.part_bytes = size_t(args.num(\"file-mb\")) << 20;", "", "forget"),
+    ("deletes nothing of the released log", SHELF, "if (bytes <= most_) return;", "return;", "forget"),
+    ("deletes what the older snapshot needs of the released log", SHELF, "n < std::min(file, reads)", "n < std::max(file, reads) + 3", "forget"),
+    ("deletes a snapshot that the pair has not heard of", SHELF, "if (seq < newest) std::filesystem::remove", "std::filesystem::remove", "forget"),
+    ("after a snapshot, the released log begins with nothing before it", "pair_files.hpp", "  if (from.seq) {\n    std::filesystem::create_directory(made);", "  if (false) {\n    std::filesystem::create_directory(made);", "forget"),
+    ("the repair service does not begin with the snapshot", PROGRAM, "return c.t == mine; }, saved, changes);", "return c.t == mine; }, nullptr, changes);", "forget"),
+    ("starts again as a machine with a new disk", PROGRAM, "blank_ok = false, config.blank = 0)", ")", "forget"),
     ("lets in one trader for each round", DOOR, "n < kAtOnce && (fd =", "n < 1 && (fd =", "crowd"),
 ]  # fmt: skip
 
@@ -84,10 +100,10 @@ def plant(name, file, right, wrong, *programs):
     return box
 
 
-def found(box):
+def found(box, *options):
     """What failed first, and after how many runs of that part."""
     with subprocess.Popen(
-        [box / "build/sim_safe", "--runs", RUNS], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        [box / "build/sim_safe", "--runs", RUNS, *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     ) as p:
         for line in p.stdout:
             if hit := re.search(r"^(.*?)(?:: seed (\d+))? FAILS: (.*)", line):
@@ -107,12 +123,13 @@ def found_for_real(box, test):
 
 
 def main():
-    bugs = [b for b in BUGS + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
+    bugs = [b for b in BUGS + FORGETS + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
     missed = 0
     for name, file, right, wrong, *test in bugs:
         programs = ("safe", "pair", "venue", "venue_client") if test else ("sim_safe",)
         box = plant(name, file, right, wrong, *programs)
-        said = found_for_real(box, *test) if test else found(box)
+        forgets = ["--from", "15"] if (name, file, right, wrong) in FORGETS else []
+        said = found_for_real(box, *test) if test else found(box, *forgets)
         shutil.rmtree(box)
         missed += not said
         print(f"{name}\n    {said or 'NOT FOUND'}", flush=True)

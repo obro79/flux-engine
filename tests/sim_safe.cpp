@@ -190,6 +190,7 @@ int main(int n, char** a) {
   setvbuf(stdout, nullptr, _IOLBF, 1 << 16);
   Options o(n, a);
   int failed = !flushed_is_out_of_the_program();
+  u64 number = 0;
   constexpr u32 kMachines = 0b111 << kExchange, kAnybody = 0xffe;
   for (auto& s : {scenario("safe, an old leader goes on talking", {.aim = old_leader}),
                   scenario("safe, a winner that is not sure yet", {.aim = winner_not_sure}),
@@ -209,9 +210,11 @@ int main(int n, char** a) {
                   scenario("safe, records are forgotten, one machine may never return", {.mortal = kMachines, .stays_dead = 300, .forgets = true}),
                   scenario("safe, records are forgotten, any restart may bring a blank disk", {.mortal = kMachines, .blank_in_10 = 3, .forgets = true}),
                   scenario("safe, records are forgotten, stored in memory only", {.mortal = kMachines, .memory = true, .forgets = true})}) {
+    if (++number < o.from) continue;
     failed += explore(s, o);
     printf("  %llu takeovers, %llu programs replaced, %llu times stopped for good, %llu jumps by snapshot, %llu snapshots given to the other machine\n  oldest prices called good: %.1f ms\n\n", (unsigned long long)takeovers.exchange(0),
            (unsigned long long)replaced.exchange(0), (unsigned long long)stopped.exchange(0), (unsigned long long)jumps.exchange(0), (unsigned long long)given.exchange(0), double(oldest.exchange(0)) / 1e6);
   }
+  if (number < o.from) return puts("there are not so many scenarios"), 2;
   return failed;
 }

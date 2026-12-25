@@ -506,10 +506,7 @@ class Pair : public Node {
       probe_ = std::max(probe_, log_.begin());
     }
     // The next part repeats what is not released yet, so this waits while that is much.
-    if (config_.part_bytes && part_size_ >= config_.part_bytes && log_.bytes(released_, last()) <= 2 * kBatch) {
-      flush(w);
-      new_part(w, released_);
-    }
+    if (config_.part_bytes && part_size_ >= config_.part_bytes && log_.bytes(released_, last()) <= 2 * kBatch) new_part(w, released_);
   }
   // Whoever has this part and a snapshot of all up to `seq` or further needs nothing from before.
   void new_part(World& w, u64 seq) {

@@ -29,7 +29,8 @@ class World {
   virtual void flush() = 0;
 
   // ---- Only a node that takes snapshots needs the rest. It can drop the start of its storage.
-  // Begins a new part of it. A start gets all the parts there are as one piece, oldest first.
+  // Begins a new part of it. All before it is safe first, so a power cut never leaves this without
+  // the end of that. A start gets all the parts there are as one piece, oldest first.
   virtual void append_part(std::string_view first) { append(first); }
   virtual void keep_parts(size_t) {}  // Only the last so many are needed. The others may go, now or later.
   // A snapshot is too large to append, so it stands apart, under a number. It is there as a

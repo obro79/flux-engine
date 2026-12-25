@@ -412,8 +412,10 @@ int main(int n, char** a) {
   setvbuf(stdout, nullptr, _IOLBF, 1 << 16);
   Options o(n, a);
   int failed = 0;
+  u64 number = 0;
   // Enough runs to find every bug in tests/pair_bugs.py, unless --runs says otherwise.
   auto look = [&](const Scenario& s, u64 runs) {
+    if (++number < o.from) return;
     Options mine = o;
     if (std::none_of(a, a + n, [](const char* x) { return std::string(x) == "--runs"; })) mine.runs = runs;
     failed += explore(s, mine);
@@ -435,6 +437,7 @@ int main(int n, char** a) {
   look(scenario("pair, records are forgotten", never, 0, true), 100'000);
   look(scenario("pair, records are forgotten, one machine may never return", never, 200, true), 50'000);
   look(scenario("pair, records are forgotten, any restart may bring a blank disk", often, 0, true), 100'000);
+  if (number < o.from) return puts("there are not so many scenarios"), 2;
   printf("  %llu snapshots given to the other copy, %llu starts from the older of two\n", (unsigned long long)::given, (unsigned long long)older);
   return failed;
 }

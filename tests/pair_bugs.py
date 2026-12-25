@@ -52,15 +52,15 @@ BUGS = [
     ("releases before the partner confirms", RULES, "std::min(durable_, match_));", "durable_);"),
     ("leader calls its records stored before the sync", RULES, "if (!waiting && durable_ < last()) flush(w);", "if (!waiting) durable_ = last();"),
     ("confirms records before storing them", RULES, "        put(w, h, data);\n        must_store_ = true;", "        put(w, h, data);"),
-    ("copies onto a different past", RULES, " && log_.term_at(m.seq) == m.seq_term", ""),
-    ("keeps its own record where the leader has another", RULES, "seq <= last() && log_.term_at(seq) == h.term", "seq <= last()"),
+    ("copies onto a different past", RULES, "me_ == kWitness || m.seq < log_.begin() || log_.has(m.seq, m.seq_term);", "me_ == kWitness || m.seq <= last();"),
+    ("keeps its own record where the leader has another", RULES, "seq < log_.begin() || log_.has(seq, h.term)", "seq <= last()"),
     ("follower calls records final that it lacks", RULES, "std::min(m.released, reply.seq)", "m.released"),
     ("counts a confirmation from an old term", RULES, "role_ == Leader && m.term == state_.term) confirmed", "role_ == Leader) confirmed"),
     ("takes a repeated record twice", RULES, "n != newest_from(client) + 1", "n > newest_from(client) + 1"),
     ("takes a record after a lost one", RULES, "n != newest_from(client) + 1", "n <= newest_from(client)"),
     ("a dropped record cannot come again", LOG, "newest_[log_.back().client] = log_.back().n - 1;", ";"),
     ("does not sync at restart", RULES, "flush(w);  // Rule 1.", "must_store_ = false, durable_ = last();  // Rule 1."),
-    ("synced mark written before the sync", RULES, "    w.flush();\n    w.append(stored_form(kSynced, {}));", "    w.append(stored_form(kSynced, {}));\n    w.flush();"),
+    ("synced mark written before the sync", RULES, "    w.flush();\n    store(w, stored_form(kSynced, {}));", "    store(w, stored_form(kSynced, {}));\n    w.flush();"),
     ("a blank disk may vote", RULES, "return !state_.blank && ", "return "),
     ("a blank disk may lead", RULES, "if (!state_.blank) poll(w);", "poll(w);"),
     ("a blank disk is let in by any note", RULES, "state_.blank && m.blank == state_.blank && m.note.only == kNobody", "state_.blank && m.note.only == kNobody"),
@@ -74,13 +74,42 @@ BUGS = [
     ("helps to replace a leader it can hear", RULES, "idle && may_lead(from, m.note)", "may_lead(from, m.note)"),
     ("what a silent copy confirmed before still counts", RULES, "lose_place();\n      if (either) write_note(w, me_);", "if (either) lose_place(), write_note(w, me_);"),
     ("says only me though it hears nobody", RULES, "      if (either && w.now() - heard_[kWitness] >= config_.quiet / 2) return;\n", ""),
-    ("does not listen again after a silence of both", RULES, "      if (heard_[other_] > before - half) heard_[other_] = std::max(heard_[other_], w.now() - half);\n", ""),
+    ("does not listen again after a silence of both", RULES, "      if (heard_[other_] > before - half) heard_[other_] = std::max(heard_[other_], now - half);\n", ""),
     ("excuses a dead copy after each silence of the witness", RULES, "if (heard_[other_] > before - half) heard_", "if (w.now() - before >= half) heard_"),
     ("releases alone while it hears nobody", RULES, "if (alone() && agreed_ && !nearly)", "if ((alone() && agreed_ && !nearly) || (!here(w) && w.now() - heard_[kWitness] >= config_.quiet / 2))"),
-    ("takes any answer for a sign that a batch was lost", RULES, "answered_ = std::max(answered_, m.asked)", "answered_ = asked_"),
+    ("takes any answer for a sign that a batch was lost", RULES, "    answered_ = std::max(answered_, m.asked);\n    if (m.yes", "    answered_ = asked_;\n    if (m.yes"),
     ("never notices that a batch was lost", RULES, "sent_ > probe_ && answered_ < batch_", "sent_ > probe_"),
     ("waits for a batch from an earlier lead", RULES, "blank_ = sent_ = 0;", "blank_ = 0;"),
     ("a follower takes records too", RULES, "role_ != Leader || n != newest_from", "n != newest_from"),
+]  # fmt: skip
+
+# In rules 8 and 9: how records are forgotten, and a snapshot takes their place. Only those parts of sim_pair and
+# every_order know of that. Three more were tried and turned out to be harmless:
+#   A copy goes on collecting under the name of an older snapshot: the checksum of the whole is wrong, and it begins again.
+#   The journal is not synced before a new part begins: the World does that by itself.
+#   A copy does not look whether its log has the last record of a snapshot: the World would have deleted that one.
+FORGETS = [
+    ("forgets what no snapshot covers", RULES, "u64 end = seals_.back().seq;", "u64 end = released_;"),
+    ("never sends a snapshot", RULES, "if (match_ < log_.begin()) begin_to_give();", ";"),
+    ("old storage goes with the newest snapshot, not the one before", RULES, "parts_[1] <= seals_[0].seq", "parts_[1] <= seals_.back().seq"),
+    ("old storage goes before the disk has the note of the snapshot", RULES, "bytes_of(seals_.back())));\n    flush(w);", "bytes_of(seals_.back())));"),
+    ("takes a snapshot that is older than what it has", RULES, "const bool have = m.seq < log_.begin() || log_.has(m.seq, m.seq_term);", "const bool have = false;"),
+    ("takes half a snapshot for all of it", RULES, "if (have || !all_here()) return;", "if (have) return;"),
+    ("begins with a snapshot that has gone bad", RULES, "if (size == s.size && sum == s.sum) break;", "break;"),
+    ("says that it has a snapshot before it is stored", RULES, "    w.keep(m.seq, coming_.bytes);\n    log_.begin_at", "    log_.begin_at"),
+    ("a new part of the storage lacks the clients' last numbers", RULES, "    const auto clients = log_.newest_at(seq);\n    std::string all", "    const std::vector<Newest> clients;\n    std::string all"),
+    ("a snapshot comes with the clients' numbers at the end of the log", LOG, "then[at(i).client] = at(i).n - 1;", ";"),
+    ("a blank disk counts as full once it has a snapshot", RULES, "    seals_ = {p.seal};\n", "    seals_ = {p.seal}, state_.blank = 0;\n"),
+    ("the leader takes a snapshot that arrived for a confirmation", RULES, "if (giving_.from >= giving_.seal.size) giving_ = {};", "if (giving_.from >= giving_.seal.size) match_ = std::max(match_, m.seq), giving_ = {};"),
+    ("keeps its own records after a snapshot that says otherwise", RULES, "if (!log_.has(p.seq, p.term)) log_.begin_at", "if (p.seq > last()) log_.begin_at"),
+    ("does not know the term of the last record it forgot", LOG, "begin_term_ = e.term, ", ""),
+    ("a new part of the storage lacks votes and notes", RULES, "Part{state_, seq,", "Part{State{0, {}, kNobody, me_, 0}, seq,"),
+    ("the records in a new part of the storage are left out", RULES, "for (u64 i = seq + 1; i <= last(); i++) log_.add_to(all, i);", ""),
+    ("still counts on a snapshot that has gone bad", RULES, "if (!all_good) new_part(w, released_), flush(w);", ""),
+    ("does not know that what a snapshot covers was released", RULES, "    released_ = seals_.back().seq;\n    log_.forget(released_);", "    log_.forget(seals_.back().seq);"),
+    ("says that it lacks what it has forgotten", RULES, "me_ == kWitness || m.seq < log_.begin() || ", "me_ == kWitness || "),
+    ("stores a record again that it has forgotten", RULES, "if (seq < log_.begin() || log_.has(seq, h.term)) return;", "if (log_.has(seq, h.term)) return;"),
+    ("a snapshot goes on being sent by the next leader", RULES, "blank_ = sent_ = 0;\n    giving_ = {};", "blank_ = sent_ = 0;"),
 ]  # fmt: skip
 
 
@@ -133,10 +162,10 @@ def make(box, *programs):
     )
 
 
-def runs_until_found(box, first):
+def runs_until_found(box, first, *options):
     """How many runs were needed by the first part of sim_pair that found it, and what it said."""
     with subprocess.Popen(
-        [box / "build/sim_pair", "--first", str(first)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        [box / "build/sim_pair", "--first", str(first), *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     ) as p:
         for line in p.stdout:
             if found := re.search(r"^(.*): seed (\d+) FAILS: (.*)", line):
@@ -159,6 +188,13 @@ def simulated(box):
     return found, f"sim_pair, runs: {counts}. {tries[0][1]}\n    pair_node: {said[1] if said else 'not found'}"
 
 
+def forgets(box):
+    make(box, "sim_pair")
+    tries = [runs_until_found(box, first, "--from", "15", "--runs", "20000", "--threads", "2") for first in FIRST[:2]]
+    counts = " / ".join("never" if runs is None else f"{runs:,}" for runs, _ in tries)
+    return all(runs for runs, _ in tries), f"sim_pair, runs: {counts}. {tries[0][1]}"
+
+
 def for_real(box, test):
     make(box, "pair", "pair_load", "pair_reader")
     ran = subprocess.run([sys.executable, "-B", box / "tests/pair.py", test], capture_output=True, text=True)
@@ -169,16 +205,16 @@ def for_real(box, test):
 
 
 def main():
-    bugs = [b for b in BUGS + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
+    bugs = [b for b in BUGS + FORGETS + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
     lines, missed = [], 0
     for name, file, right, wrong, *test in bugs:
         box = plant(name, file, right, wrong)
-        found, said = for_real(box, *test) if test else simulated(box)
+        found, said = for_real(box, *test) if test else forgets(box) if (name, file, right, wrong) in FORGETS else simulated(box)
         shutil.rmtree(box)
         missed += not found
         lines.append(f"{name}\n    {said}")
         print(lines[-1], flush=True)
-    if len(bugs) == len(BUGS + REAL):
+    if len(bugs) == len(BUGS + FORGETS + REAL):
         seeds = ", ".join(f"{f:,}" for f in FIRST)
         head = f"Written by tests/pair_bugs.py: {len(bugs)} bugs, and what found each.\nRuns needed by sim_pair are given for first seeds {seeds}, with what it said the first time.\n\n"
         (HERE / "pair_bugs.txt").write_text(head + "\n".join(lines) + "\n")

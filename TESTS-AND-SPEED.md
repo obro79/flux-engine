@@ -29,6 +29,7 @@ Each script has more tests than are listed here.
 | The leader is killed, frozen, cut off or loses its disk, under up to 40,000 commands a second, while the other is level with it | The other takes over. Every report that a trader was told stays true, and each order is done once | `safe.py kill freeze cut` |
 | All three programs are killed at once | It goes on, and nothing told is lost | `safe.py together` |
 | Power is lost everywhere (imitated) | With `--store disk` it goes on, and nothing told is lost. **With `--store memory` it stays down for good**, and says so | `safe.py power` (macOS), `safe.py no_power` |
+| One machine is away for longer than the other one remembers, six times, with its disk or without | It gets a snapshot and the rest while the traders go on. The files and the memory of a machine stop growing | `safe.py forget` |
 | The witness is gone, and then the leader too | Trading goes on without the witness. With the second one gone it stops until one is back | `safe.py witness` |
 | Only one copy has the newest records, and it is gone | The other refuses to lead, rather than forget them | `pair.py halt`, on the shared log alone |
 | **The exchange's decisions, in the simulator** | | |
