@@ -4,7 +4,7 @@ The second page of the [README](README.md), for a reader who wants to check some
 
 ## What each test does
 
-Tests named `x.py` are in `tests/` and use the real programs. Name the tests to run: `python3 tests/venue.py kill lose`. The two marked "by hand" take no names.
+Tests named `x.py` are in `tests/` and use the real programs. Name the tests to run: `python3 tests/venue.py kill lose`. The first two marked "by hand" take no names.
 Each script has more tests than are listed here.
 "Two copies" are programs on one computer, always.
 
@@ -40,7 +40,7 @@ Each script has more tests than are listed here.
 
 The checks on 500 busy connections allow an honest order a median of 20 ms, not microseconds.
 The market data tests use a fake exchange that speaks Kraken's format on all 48 markets. The readers for the other three formats have unit tests.
-CI runs these tests on Linux (Intel and ARM) and macOS, except the two marked "by hand". On Linux it skips the ones that need macOS to imitate a power cut.
+CI runs these tests on Linux (Intel and ARM) and macOS, except those marked "by hand". On Linux it skips the ones that need macOS to imitate a power cut.
 
 ## Speed
 
