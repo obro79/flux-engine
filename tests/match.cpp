@@ -120,7 +120,11 @@ struct Simple {
     if (c.act > Act::Replace) return reject(c, Why::BadCommand);
     if (c.stock < 1 || c.stock > kStocks - 1) return reject(c, Why::UnknownStock);
     bool bad_price = c.price < 1 || c.price > kPrices - 1, bad_qty = c.qty < 1 || c.qty > kMaxQty;
-    auto old = std::find_if(all.begin(), all.end(), [&](auto& o) { return o.trader == c.trader && o.id == c.target && o.stock == c.stock; });
+    auto old = std::find_if(all.begin(), all.end(), [&](auto& o) { return o.trader == c.trader && o.id == c.target; });
+    if (c.act >= Act::Cancel && old != all.end() && old->stock != c.stock) {
+      reject(c, Why::OtherStock);
+      return void(out.back().stock = old->stock);
+    }
     switch (c.act) {
       case Act::Limit:
       case Act::PostOnly:
@@ -252,7 +256,7 @@ void compare(u64 commands, u64 seed, u32 room, u32 traders, u32 width, u16 stock
     CHECK(std::count_if(out.begin(), out.end(), [&](auto& e) { return e.request == c.id; }) == 1);
     u16 last_maker = 0;
     for (auto& e : out) {
-      CHECK(e.stock == c.stock);  // No command touches another stock.
+      CHECK(e.stock == c.stock || (e.what == What::Rejected && e.why == Why::OtherStock));  // No command touches another stock.
       if (e.what == What::LevelSet) {
         if (e.qty) told[{e.stock, e.side, e.price}] = {e.qty, e.open};
         else CHECK(told.erase({e.stock, e.side, e.price}) == 1);  // Never twice, or for a price nobody was at.
@@ -336,7 +340,9 @@ void by_hand() {
   CHECK(e.size() == 4 && e[1].trader == 1 && e[1].order == 6 && e[1].stock == stock && m.best(7, 1) == 50 && m.best(stock, 0) == 0);
   for (Act act : {Act::Cancel, Act::Replace}) {
     go(act, 1, 7, 1, 50, 1, 5);  // That order is for stock 7.
-    CHECK(e.size() == 1 && e[0].why == Why::UnknownOrder && m.resting() == 2);
+    CHECK(e.size() == 1 && e[0].what == What::Rejected && e[0].why == Why::OtherStock && e[0].stock == 7 && m.resting() == 2);
+    go(act, 2, 4, 1, 50, 1, 5);  // And it is not this trader's. That is all he hears.
+    CHECK(e.size() == 1 && e[0].why == Why::UnknownOrder && e[0].stock == stock && m.resting() == 2);
   }
   for (u16 wrong : {u16(0), kStocks, u16(65'535)})
     for (u8 act = 0; act <= u8(Act::Replace); act++) {
@@ -461,10 +467,13 @@ void full_house() {
   const u64 allocated = allocations;
   const u32 sides = 2 * (kStocks - 1);
   auto order = [&](Act act, u32 n) {
-    // The highest of the five steps has up to 31 ways, each of the others two.
-    const u32 k = n / sides, low = (k & 1) | (k & 2) << 5 | (k & 4) << 10 | (k & 8) << 15;
-    Command c{0, u64(n) + 1, 0, 0, (1 + k / 16) << 24 | low, 1, u16(1 + n % 255), act, u8(n % 2), u16(1 + n % sides / 2), kCommandMagic};
-    if (c.side) c.price |= 1u << 29;  // Sellers ask for more than anyone pays.
+    // 128 prices on each side of each stock, and at each of seven steps only two ways to go.
+    // A few of them have one more.
+    const u32 k = n / sides;
+    u32 price = 1u << 28 | (k >> 7) << 25;
+    for (u32 bit = 0; bit < 7; bit++) price |= (k >> bit & 1) << 4 * bit;
+    Command c{0, u64(n) + 1, 0, 0, price, 1, u16(1 + n % 255), act, u8(n % 2), u16(1 + n % sides / 2), kCommandMagic};
+    if (c.side) c.price += 1u << 28;  // Sellers ask for more than anyone pays.
     if (act == Act::Cancel) c.id += kMaxOrders, c.target = n + 1;
     out.clear();
     m.apply(c, out);
@@ -473,7 +482,7 @@ void full_house() {
   for (u32 n = 0; n < kMaxOrders; n++, step++) order(Act::Limit, n);
   const size_t pages = m.pages();
   const i64 full = memory_used() - before;
-  CHECK(m.resting() == kMaxOrders && m.levels() == kMaxOrders && pages < m.levels() && pages > kMaxOrders / 16 * 15);
+  CHECK(m.resting() == kMaxOrders && m.levels() == kMaxOrders && pages < m.levels() && pages > kMaxOrders / 64 * 63);
   out.clear();
   m.apply({0, 1u << 30, 0, 0, 5, 1, 1, Act::Limit, 0, 77, kCommandMagic}, out);
   CHECK(out.size() == 1 && out[0].why == Why::BookFull);
@@ -486,7 +495,70 @@ void full_house() {
          (long long)full >> 20, (long long)full / kMaxOrders, (long long)empty >> 20, (long long)after >> 20);
   // What is given back is noted in three lists of 4 bytes each. Nothing else may have grown.
   // An address sanitizer keeps notes of its own about all memory, so there it is not measured.
-  if (!kWatched) CHECK(after < full + i64(kMaxOrders) * 13 && after < i64(kMaxOrders) * 352 && empty < i64(32) << 20);
+  if (!kWatched) CHECK(after < full + i64(kMaxOrders) * 13 && after < i64(kMaxOrders) * 152 && empty < i64(32) << 20);
+}
+
+// The prices of all stocks in pieces, each from where the last one ended. A repair
+// service does it like that. And find() at each of them and right beside it.
+void in_pieces(u64 seed) {
+  Matcher m(3000);
+  Flow flow{{seed * 2654435769 + 1}, 20, 60, 100, true, 40, true};
+  std::vector<Event> out;
+  using One = std::tuple<u16, u8, u32, u64, u32>;
+  size_t most = 0;
+  for (int round = 0; round < 200; round++) {
+    for (int i = 0; i < 300; i++) out.clear(), m.apply(flow.next(), out);
+    std::vector<One> all, pieces;
+    for (u16 stock = 1; stock < kStocks; stock++) m.each_level(stock, [&](u8 side, u32 price, u64 qty, u32 n) { all.emplace_back(stock, side, price, qty, n); });
+    const size_t piece = 1 + flow.rnd.below(50);
+    for (u64 from = 0;;) {
+      size_t n = 0;
+      m.each_level_from(from, [&](u16 stock, u8 side, u32 price, u64 qty, u32 orders) {
+        if (n == piece) return false;
+        pieces.emplace_back(stock, side, price, qty, orders), n++;
+        from = Matcher::spot(stock, side, price) + 1;
+        return true;
+      });
+      if (n < piece) break;
+    }
+    CHECK(all == pieces && all.size() == m.levels());
+    // And from anywhere at all, also far from every price.
+    const u64 from = flow.rnd.below(2) ? flow.rnd.below(u64(kStocks) << 32) : Matcher::spot(flow.stock(), u8(flow.rnd.below(2)), u32(flow.rnd.below(kPrices)));
+    size_t left = 0, want = size_t(std::count_if(all.begin(), all.end(), [&](auto& x) { return Matcher::spot(std::get<0>(x), std::get<1>(x), std::get<2>(x)) >= from; }));
+    m.each_level_from(from, [&](auto...) { return ++left; });
+    CHECK(left == want);
+    most = std::max(most, all.size());
+  }
+  CHECK(most > 500);
+
+  Prices prices(1000);
+  u32 root = 0;
+  std::map<u32, u32> there;
+  for (int i = 0; i < 100'000; i++, step++) {
+    const u32 price = u32(1 + flow.rnd.below(u64(1) << (1 + flow.rnd.below(29))));
+    if (there.contains(price)) prices.erase(root, price), there.erase(price);
+    else if (!prices.full()) there[price] = prices.insert(root, 1, 0, price);
+    for (u32 near : {price - 1, price, price + 1, price ^ 1u << flow.rnd.below(30)}) CHECK(prices.find(root, near) == (there.contains(near) ? there[near] : 0));
+  }
+  CHECK(prices.levels() == there.size() && there.size() > 300);
+  printf("ok   prices in pieces, and found one by one\n");
+}
+
+// A copy goes on the same and has as much room. Then neither knows of the other.
+void copied(u64 seed) {
+  Matcher one(2000);
+  Flow flow{{seed * 2654435769 + 1}, 20, 60, 100, true, 40, true};
+  std::vector<Event> a, b;
+  while (one.resting() < 200) a.clear(), one.apply(flow.next(), a);
+  Matcher two = one;
+  for (int i = 0; i < 100'000; i++, step++) {
+    const Command c = flow.next();
+    a.clear(), b.clear();
+    one.apply(c, a), two.apply(c, b);
+    CHECK(a == b);
+  }
+  CHECK(one.resting() > 1000);
+  printf("ok   a copy goes on the same\n");
 }
 
 // A core that is written out and read back is the same to everybody.
@@ -644,7 +716,7 @@ int main(int argc, char** argv) {
   by_hand();
   huge_orders(seed);
   chosen_ids();
-  carried(seed);
+  carried(seed), copied(seed), in_pieces(seed);
   full_house();
   compare(millions * 500'000, seed, 1024, 8, 24);          // Busy and tight, few traders: many own-order meetings.
   compare(millions * 300'000, seed + 1, 24, 40, 60);       // A book that is often full.

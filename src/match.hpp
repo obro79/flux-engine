@@ -6,14 +6,14 @@
 // give the same events. That is what lets the exchange be rebuilt from its log.
 //
 // The orders of all stocks live in one array and point at each other by position.
-// Prices are whole numbers of ticks. Those with orders hang on pages of 64 places,
+// Prices are whole numbers of ticks. Those with orders hang on pages of 16 places,
 // and a page exists only where prices part. So an empty stock costs 8 bytes, and
-// finding a price takes at most five steps, however far apart the prices are.
+// finding a price takes at most eight steps, however far apart the prices are.
 //
 // Room for everything is set aside once, up front, but the system hands out memory
 // only when it is first used. So memory follows the fullest the books have been. It
-// is used again and never given back. Nobody can make it more than 352 bytes for each
-// order: 32 for itself, 32 for a price of its own, 272 for a page and 16 for lists.
+// is used again and never given back. Nobody can make it more than 152 bytes for each
+// order: 32 for itself, 32 for a price of its own, 72 for a page and 16 for lists.
 #pragma once
 #include <algorithm>
 #include <bit>
@@ -28,7 +28,7 @@ inline constexpr u16 kTraders = 256;  // Traders run from 1 to kTraders - 1.
 // Changing any of these changes what a logged command does, so they are part
 // of the log's meaning.
 inline constexpr u16 kStocks = 1u << 14;     // Stocks run from 1 to kStocks - 1.
-inline constexpr u32 kPrices = 1u << 30;     // Prices run from 1 to kPrices - 1. Five steps of 6 bits.
+inline constexpr u32 kPrices = 1u << 30;     // Prices run from 1 to kPrices - 1.
 inline constexpr u32 kMaxOrders = 1u << 22;  // Waiting at once, in all stocks together.
 // One command trades with at most this many waiting orders. What is left of it is
 // canceled, and the trader may send it again. Without this, one huge order could
@@ -38,7 +38,7 @@ inline constexpr u32 kMaxTrades = 1000;
 enum class Act : u8 { Limit, Market, Ioc, PostOnly, Cancel, Replace, Login, Begin };  // The core refuses the last two.
 enum class What : u8 { Accepted, Traded, Canceled, Replaced, Rejected, LevelSet, Welcome, Refused };  // Nor does it send the last two.
 enum class Why : u8 { None, Asked, NoMoreToTrade, OwnOrder, AlreadyFilled, BadPrice, BadQty, BadCommand, UnknownOrder, WouldTrade, BookFull,
-                      AlreadyDone, NumberGap, NotLoggedIn, UnknownReport, TooManyTrades, TakenOver, UnknownStock };
+                      AlreadyDone, NumberGap, NotLoggedIn, UnknownReport, TooManyTrades, TakenOver, UnknownStock, OtherStock };
 
 // What a trader sends, what the log keeps and what the core reads are one struct.
 struct Command {
@@ -70,7 +70,7 @@ struct Event {
   Why why;
   u8 side;
   bool maker;  // Traded: this is the order that was waiting in the book.
-  u16 stock;
+  u16 stock;   // Rejected with OtherStock: the one that the order is for.
   bool operator==(const Event&) const = default;
 };
 
@@ -80,14 +80,19 @@ struct Event {
 // that 0 can mean none.
 template <class T>
 class Pool {
+  size_t room_;
   std::vector<T> all_;
   std::vector<u32> free_;
 
  public:
-  explicit Pool(size_t room) {
+  explicit Pool(size_t room) : room_(room) {
     all_.reserve(room + 1), free_.reserve(room);
     all_.emplace_back();
   }
+  // A plain copy of a list has only the room that it needs now, and would move later.
+  Pool(const Pool& o) : Pool(o.room_) { all_ = o.all_, free_ = o.free_; }
+  Pool(Pool&&) = default;
+  Pool& operator=(Pool&&) = default;
   T& operator[](u32 i) { return all_[i]; }
   const T& operator[](u32 i) const { return all_[i]; }
   u32 take() {  // Holds whatever was there before.
@@ -98,14 +103,17 @@ class Pool {
   }
   void give(u32 i) { free_.push_back(i); }
   size_t used() const { return all_.size() - 1 - free_.size(); }
+  bool full() const { return used() == room_; }
+  void clear() { all_.resize(1), free_.clear(); }
 };
 
 // The prices that have orders, for every side of every stock. A root is all that a
 // side keeps: 0 if nobody waits there, the level if there is one price, and else a page.
 //
-// A page splits prices by 6 of their bits. All prices below it agree on the bits
+// A page splits prices by 4 of their bits. All prices below it agree on the bits
 // above those, and at least two of its places are in use. So steps in which there is
-// nothing to choose are left out, and there are always fewer pages than levels.
+// nothing to choose are left out, and there are always fewer pages than levels. Larger
+// pages would save steps, and a hostile trader could make us waste more memory on them.
 class Prices {
  public:
   struct Level {  // Everyone waiting at one price, oldest first.
@@ -118,11 +126,13 @@ class Prices {
 
  private:
   struct Page {
-    u64 used;    // One bit for each place.
-    u32 base;    // What the prices below have in common: price >> shift >> 6.
-    u32 shift;   // 0, 6, 12, 18 or 24.
-    std::array<u32, 64> at;  // A level, or a page if kIsPage is set.
+    u32 base;   // What the prices below have in common: price >> shift >> kBits.
+    u16 used;   // One bit for each place.
+    u16 shift;  // A multiple of kBits.
+    std::array<u32, 16> at;  // A level, or a page if kIsPage is set.
   };
+  static constexpr u32 kBits = 4, kLast = 15;
+  static u32 place(u32 price, u32 shift) { return price >> shift & kLast; }
   static constexpr u32 kIsPage = 1u << 31;
   static_assert(kMaxOrders < kIsPage && kPrices <= 1u << 30);
   Pool<Level> level_;
@@ -130,9 +140,20 @@ class Prices {
 
  public:
   explicit Prices(size_t room) : level_(room), page_(room) {}
+  bool full() const { return level_.full(); }
+  void clear() { level_.clear(), page_.clear(); }  // The roots are no good after this.
   Level& operator[](u32 level) { return level_[level]; }
   const Level& operator[](u32 level) const { return level_[level]; }
 
+  u32 find(u32 root, u32 price) const {  // The level at this price, or 0.
+    while (root & kIsPage) {
+      const Page& g = page_[root ^ kIsPage];
+      const u32 i = place(price, g.shift);
+      if (price >> g.shift >> kBits != g.base || !(g.used >> i & 1)) return 0;
+      root = g.at[i];
+    }
+    return root && level_[root].price == price ? root : 0;
+  }
   // The level at this price. If there was none it is new, and nobody waits there yet.
   u32 insert(u32& root, u16 stock, u8 side, u32 price) {
     u32* link = &root;
@@ -146,10 +167,10 @@ class Prices {
       u32 other;  // A price that is already here.
       if (here & kIsPage) {
         Page& g = page_[here ^ kIsPage];
-        other = g.base << 6 << g.shift;
-        if (price >> g.shift >> 6 == g.base) {
-          const u32 i = price >> g.shift & 63;
-          if (!(g.used >> i & 1)) g.used |= u64(1) << i, g.at[i] = 0;
+        other = g.base << kBits << g.shift;
+        if (price >> g.shift >> kBits == g.base) {
+          const u32 i = place(price, g.shift);
+          if (!(g.used >> i & 1)) g.used = u16(g.used | 1u << i), g.at[i] = 0;
           link = &g.at[i];
           continue;
         }
@@ -157,27 +178,27 @@ class Prices {
         return here;
       }
       // The two part at the highest bit in which they differ. A new page goes there.
-      const u32 shift = u32(31 - std::countl_zero(price ^ other)) / 6 * 6, n = page_.take();
+      const u32 shift = u32(31 - std::countl_zero(price ^ other)) / kBits * kBits, n = page_.take();
       Page& g = page_[n];
-      g.base = price >> shift >> 6, g.shift = shift;
-      g.used = u64(1) << (price >> shift & 63) | u64(1) << (other >> shift & 63);
-      g.at[other >> shift & 63] = here;
-      g.at[price >> shift & 63] = 0;
+      g.base = price >> shift >> kBits, g.shift = u16(shift);
+      g.used = u16(1u << place(price, shift) | 1u << place(other, shift));
+      g.at[place(other, shift)] = here;
+      g.at[place(price, shift)] = 0;
       *link = n | kIsPage;
-      link = &g.at[price >> shift & 63];
+      link = &g.at[place(price, shift)];
     }
   }
   void erase(u32& root, u32 price) {  // It must be there.
     u32 *link = &root, *above = nullptr;
     while (*link & kIsPage) {
       Page& g = page_[*link ^ kIsPage];
-      above = link, link = &g.at[price >> g.shift & 63];
+      above = link, link = &g.at[place(price, g.shift)];
     }
     level_.give(*link);
     if (!above) return void(root = 0);
     const u32 n = *above ^ kIsPage;
     Page& g = page_[n];
-    g.used &= ~(u64(1) << (price >> g.shift & 63));
+    g.used = u16(g.used & ~(1u << place(price, g.shift)));
     if (!std::has_single_bit(g.used)) return;
     *above = g.at[size_t(std::countr_zero(g.used))];  // Nothing left to choose here.
     page_.give(n);
@@ -185,16 +206,25 @@ class Prices {
   u32 best(u32 root, u8 side) const {  // The lowest for sellers, the highest for buyers. 0 if there is none.
     while (root & kIsPage) {
       const Page& g = page_[root ^ kIsPage];
-      root = g.at[size_t(side ? std::countr_zero(g.used) : 63 - std::countl_zero(g.used))];
+      root = g.at[size_t(side ? std::countr_zero(g.used) : 15 - std::countl_zero(g.used))];
     }
     return root;
   }
-  template <class F>  // f(level), from the lowest price to the highest.
-  void each(u32 root, F&& f) const {
-    if (!root) return;
-    if (!(root & kIsPage)) return f(level_[root]);
+  // f(level), from the lowest price that is not below `from` to the highest, for as
+  // long as f says true. Returns whether it always did.
+  template <class F>
+  bool each(u32 root, u32 from, F&& f) const {
+    if (!root) return true;
+    if (!(root & kIsPage)) return level_[root].price < from || f(level_[root]);
     const Page& g = page_[root ^ kIsPage];
-    for (u64 left = g.used; left; left &= left - 1) each(g.at[size_t(std::countr_zero(left))], f);
+    u32 left = g.used;
+    if (const u32 lowest = g.base << kBits << g.shift; from > lowest) {  // Some of its places are below.
+      const u32 below = (from - lowest) >> g.shift;
+      left = below > kLast ? 0 : left >> below << below;
+    }
+    for (; left; left &= left - 1)
+      if (!each(g.at[size_t(std::countr_zero(left))], from, f)) return false;
+    return true;
   }
   size_t levels() const { return level_.used(); }
   size_t pages() const { return page_.used(); }
@@ -214,7 +244,6 @@ class Orders {
   static_assert(sizeof(Waiting) == 32 && kMaxQty < 1u << 31);
 
  private:
-  size_t room_;
   Pool<Waiting> at_;
   std::vector<u32> head_;
   int shift_;
@@ -229,12 +258,12 @@ class Orders {
   }
 
  public:
-  explicit Orders(size_t room) : room_(room), at_(room), head_(std::bit_ceil(std::max<size_t>(room, 2))), shift_(64 - std::countr_zero(head_.size())) {}
+  explicit Orders(size_t room) : at_(room), head_(std::bit_ceil(std::max<size_t>(room, 2))), shift_(64 - std::countr_zero(head_.size())) {}
   static u64 key(u16 trader, u64 id) { return u64(trader) << 48 | id; }
   Waiting& operator[](u32 i) { return at_[i]; }
   const Waiting& operator[](u32 i) const { return at_[i]; }
   size_t used() const { return at_.used(); }
-  bool full() const { return used() == room_; }
+  bool full() const { return at_.full(); }
   u32 find(u64 key) {
     u32 i = head(key);
     while (i && at_[i].key != key) i = at_[i].next;
@@ -296,11 +325,16 @@ class Matcher {
   static Why check(u32 price, u32 qty) {
     return price == 0 || price >= kPrices ? Why::BadPrice : qty == 0 || qty > kMaxQty ? Why::BadQty : Why::None;
   }
-  // An order is only found under the stock it is for.
+  // The order that is meant, or 0, and then the trader is told why. A command never
+  // touches an order for another stock, but the answer says which one that is. So a
+  // trader who has lost the reports about his orders can still find and cancel them.
   u32 find(const Command& c) {
-    if (c.target >> 48) return 0;  // Would reach into another trader's keys.
-    const u32 i = orders_.find(Orders::key(c.trader, c.target));
-    return i && prices_[orders_[i].level].stock == c.stock ? i : 0;
+    const u32 i = c.target >> 48 ? 0 : orders_.find(Orders::key(c.trader, c.target));  // More would reach into another trader's keys.
+    if (!i) return reject(c, Why::UnknownOrder), 0;
+    Command there = c;
+    there.stock = prices_[orders_[i].level].stock;
+    if (there.stock != c.stock) return reject(there, Why::OtherStock), 0;
+    return i;
   }
   // The best level on the other side, if an order with this limit may trade there.
   u32 meets(u16 stock, u8 side, u32 limit) const {
@@ -395,8 +429,8 @@ class Matcher {
     trade_then_rest(in, rests, market ? (c.side ? 1 : kPrices - 1) : c.price);
   }
   void cancel(const Command& c) {
-    u32 i = find(c);
-    if (!i) return reject(c, Why::UnknownOrder);
+    const u32 i = find(c);
+    if (!i) return;
     end(i, c.id, Why::Asked);
   }
   void end(u32 i, u64 request, Why why) {
@@ -410,8 +444,8 @@ class Matcher {
   // 4 of them trade unseen ends with 10 in all, not 14. Asking for no more at the
   // same price keeps the order's place in the queue. Anything else loses it.
   void replace(const Command& c) {
-    u32 i = find(c);
-    if (!i) return reject(c, Why::UnknownOrder);
+    const u32 i = find(c);
+    if (!i) return;
     if (Why bad = check(c.price, c.qty); bad != Why::None) return reject(c, bad);
     Order in = order(i);
     if (c.qty <= in.filled) return end(i, c.id, Why::AlreadyFilled);
@@ -476,9 +510,23 @@ class Matcher {
     }
   }
 
+  // Every price has a spot. They go up from stock to stock, and in each stock first
+  // through the prices of the buyers and then through those of the sellers.
+  static u64 spot(u16 stock, u8 side, u32 price) { return u64(stock) << 32 | u64(side) << 30 | price; }
+  static_assert(kPrices <= 1u << 30);
+  // f(stock, side, price, quantity, orders) from this spot on, for as long as f says true.
+  template <class F>
+  void each_level_from(u64 from, F&& f) const {
+    for (u64 stock = from >> 32; stock < kStocks; stock++)
+      for (u8 side = 0; side < 2; side++) {
+        const u64 first = spot(u16(stock), side, 0);
+        if (from >= first + kPrices) continue;
+        if (!prices_.each(root_[stock][side], from > first ? u32(from - first) : 0, [&](const Level& q) { return f(q.stock, q.side, q.price, q.qty, q.count); })) return;
+      }
+  }
   template <class F>  // f(side, price, quantity, orders)
   void each_level(u16 stock, F&& f) const {
-    for (u32 root : root_[stock]) prices_.each(root, [&](const Level& q) { f(q.side, q.price, q.qty, q.count); });
+    for (u32 root : root_[stock]) prices_.each(root, 0, [&](const Level& q) { return f(q.side, q.price, q.qty, q.count), true; });
   }
   template <class F>  // f(side, price, trader, id, open, filled), oldest first at each price
   void each_order(u16 stock, F&& f) const {
@@ -492,8 +540,9 @@ class Matcher {
   template <class F>
   void each_waiting(u16 stock, F&& f) const {
     for (u32 root : root_[stock])
-      prices_.each(root, [&](const Level& q) {
+      prices_.each(root, 0, [&](const Level& q) {
         for (u32 i = q.first; i; i = orders_[i].after) f(i);
+        return true;
       });
   }
 };

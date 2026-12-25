@@ -18,9 +18,9 @@ EVENT = struct.Struct("<QQQIIHBBBBH")  # order request qty price open trader wha
 LIMIT, MARKET, IOC, POST_ONLY, CANCEL, REPLACE = range(6)
 ACCEPTED, TRADED, CANCELED, REPLACED, REJECTED, LEVEL = range(6)
 NONE, ASKED, NO_MORE, OWN, FILLED, BAD_PRICE, BAD_QTY, BAD_COMMAND, UNKNOWN_ORDER, WOULD_TRADE, FULL = range(11)
-TOO_MANY_TRADES, UNKNOWN_STOCK = 15, 17
+TOO_MANY_TRADES, UNKNOWN_STOCK, OTHER_STOCK = 15, 17, 18
 STOCKS, PRICES, MAX_QTY, MAX_TRADES = 2**14, 2**30, 10**9, 1000
-ROOM = 400  # As `match trace` has it.
+ROOM = 400  # Orders waiting at once, as `match trace` has it.
 
 
 class Order:
@@ -30,7 +30,8 @@ class Order:
 
 
 class Exchange:
-    def __init__(self):
+    def __init__(self, room=ROOM):
+        self.room = room
         self.orders = {}  # (trader, id) -> order
         self.waiting = defaultdict(list)  # (stock, side, price) -> orders, oldest first
         self.prices = defaultdict(set)  # (stock, side) -> prices with orders
@@ -121,7 +122,7 @@ class Exchange:
                 return reject(BAD_COMMAND)
             if bad:
                 return reject(bad)
-            if rests and len(self.orders) == ROOM:
+            if rests and len(self.orders) == self.room:
                 return reject(FULL)
             if act == POST_ONLY and self.facing(stock, side, price) is not None:
                 return reject(WOULD_TRADE)
@@ -129,8 +130,11 @@ class Exchange:
             self.say(ACCEPTED, NONE, o, id, qty)
             return self.run(o, None if act == MARKET else price, rests)
         o = self.orders.get((trader, target))
-        if o is None or o.stock != stock:
+        if o is None:
             return reject(UNKNOWN_ORDER)
+        if o.stock != stock:
+            stock = o.stock
+            return reject(OTHER_STOCK)
         if act == CANCEL:
             return self.end(o, id, ASKED)
         if bad:
@@ -178,7 +182,7 @@ def main():
         return 1
     # A check that never sees something says nothing about it. Too many trades cannot
     # happen with this little room: match.cpp tests that.
-    wanted = {(REJECTED, w) for w in (BAD_PRICE, BAD_QTY, BAD_COMMAND, UNKNOWN_ORDER, WOULD_TRADE, FULL, UNKNOWN_STOCK)}
+    wanted = {(REJECTED, w) for w in (BAD_PRICE, BAD_QTY, BAD_COMMAND, UNKNOWN_ORDER, WOULD_TRADE, FULL, UNKNOWN_STOCK, OTHER_STOCK)}
     wanted |= {(CANCELED, w) for w in (ASKED, NO_MORE, OWN, FILLED)} | {(ACCEPTED, NONE), (TRADED, NONE), (REPLACED, NONE)}
     if missing := wanted - set(kinds):
         print(f"FAIL never happened: {sorted(missing)}")
