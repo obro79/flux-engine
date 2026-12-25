@@ -76,7 +76,8 @@ void print_boxes(const Translator& day) {
   lines("The rest:", Halts, Notices);
   printf("%-54s %12" PRIu64 "\n", "All boxes together", all);
   const u64 different = day.count(Different), judged = day.count(Same) + day.count(SameParts) + day.count(SameOther) + different;
-  if (judged) printf("The same in %.4f%% of the %" PRIu64 " that were judged\n", 100 * double(judged - different) / double(judged), judged);
+  // Rounded down: 100.00% is only printed when it is so.
+  if (judged) printf("The same in %.2f%% of the %" PRIu64 " that were judged\n", double((judged - different) * 10'000 / judged) / 100, judged);
   printf("Our exchange got %u lines. Of these %" PRIu64 " were held back at first, and %" PRIu64 " put our book right after a difference\n", day.lines(), day.sent_later, day.repairs);
 }
 void print_difference(FILE* f, const Translator& day, const Difference& d) {
@@ -178,6 +179,7 @@ int run_cut(const Args& args) {
   const TapeHead head = tape.finish();
   print_boxes(*day);
   printf("%s: %u stocks, %u orders wait at the start, %" PRIu64 " lines after that, %" PRIu64 " expected trades\n", args.str("out").c_str(), stocks, standing, head.lines - standing, head.trades);
+  if (u64 n = day->count(Different)) printf("An exchange that does everything right trades otherwise than this tape expects %" PRIu64 " times\n", n);
   return 0;
 }
 }  // namespace

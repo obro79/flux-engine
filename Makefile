@@ -3,10 +3,13 @@ MARCH ?= -march=native
 CXXFLAGS ?= -O2 -g
 FLAGS := -std=c++20 -pthread -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror $(MARCH) $(CXXFLAGS)
 OUT ?= build
-PROGRAMS := recorder engine tool exchange venue venue_client pair safe itch_tool
+PROGRAMS := recorder engine tool exchange venue venue_client pair safe itch_tool day
 
 all: $(PROGRAMS:%=$(OUT)/%)
-$(OUT)/%: src/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
+$(OUT)/%: src/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp)
+	@mkdir -p $(OUT)
+	$(CXX) $(FLAGS) $< -o $@
+$(OUT)/%: src/day/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $< -o $@
 # Fuzzing: any bytes at all, wherever bytes from outside come in. Linux has a tool
@@ -20,7 +23,7 @@ FUZZ_FLAGS += -fsanitize-coverage=inline-8bit-counters tests/fuzz_main.cpp
 else
 FUZZ_FLAGS += -fsanitize=fuzzer
 endif
-$(OUT)/fuzz_%: tests/fuzz_%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp tests/fuzz_*) tests/match.cpp
+$(OUT)/fuzz_%: tests/fuzz_%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp tests/fuzz_*) tests/match.cpp
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $(FUZZ_FLAGS) -Isrc $< -o $@
 # libFuzzer keeps what it finds in the first folder, so that is not the one with our seeds.
@@ -29,13 +32,13 @@ run_fuzz_%: $(OUT)/fuzz_%
 	$< -max_total_time=$(FUZZ_SECONDS) -timeout=60 -artifact_prefix=$(OUT)/$*. $(OUT)/found/$* tests/fuzz_seeds/$*
 fuzz: $(FUZZERS:%=run_fuzz_%)
 .PRECIOUS: $(OUT)/fuzz_%
-$(OUT)/%: tests/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp tests/*.hpp)
+$(OUT)/%: tests/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp tests/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-$(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
+$(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-TESTS := unit threads crashes match feed snapshot snapshot_files pair_node nasdaq_prices
+TESTS := unit threads crashes match feed snapshot snapshot_files pair_node nasdaq_prices day_rules
 HELPERS := pair_load pair_reader look
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
