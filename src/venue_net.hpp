@@ -90,7 +90,9 @@ class Pipe {
       }
       sent_ += size_t(n);
     }
+    // clear() keeps the room. With hundreds of connections, each after one large answer, that is hundreds of MB.
     out_.clear(), sent_ = 0;
+    if (out_.capacity() > 1 << 16) out_.shrink_to_fit();
     return true;
   }
   // Hands out whole messages for as long as go_on() says so. What is left stays
