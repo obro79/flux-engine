@@ -340,6 +340,37 @@ int the_end_is_checked_across_files() {
   return 0;
 }
 
+// A recorder that starts takes the spare files away and makes them again. If that happens
+// while a reader asks whether the log is whole, it still is.
+int spare_files_come_and_go() {
+  Dir d;
+  {
+    LogWriter w(d.path, 'A', 4096);  // Gone before the rest, because it makes spare files too.
+    w.add(rec("one"), "one");
+  }
+  LogReader r(d.path, 'A');
+  Rec x;
+  const char* p;
+  CHECK(r.next(x, p) && !r.next(x, p));
+  const auto spare = log_path(d.path, 'A', 2);
+  write_file(spare, std::string(4096, 0));
+  int opened = 0;
+  before_open = [&](const std::string& path) {
+    if (path != spare) return;
+    if (++opened == 1) std::filesystem::remove(spare);
+    if (opened == 2) write_file(spare, std::string(4096, 0));
+  };
+  try {
+    r.check_end();
+  } catch (...) {
+    before_open = nullptr;
+    throw;
+  }
+  before_open = nullptr;
+  CHECK(opened == 2);
+  return 0;
+}
+
 // A reader is about to open the next file when a repair cuts the one it is in.
 int a_repair_while_a_reader_changes_file() {
   Dir d;
@@ -1083,7 +1114,7 @@ int main() {
            {"published checksum", published_checksum}, {"killed mid write", killed_mid_write}, {"damage is kept", damage_is_kept}, {"holes are noticed", holes_are_noticed},
            {"restart every record", restart_every_record}, {"reader survives a repair", reader_survives_a_repair},
            {"one writer only", one_writer_only}, {"files roll over", files_roll_over}, {"files are ready unasked", files_are_ready_unasked},
-           {"a file of somebody else", a_file_of_somebody_else}, {"a failed save is told", a_failed_save_is_told}, {"the end is checked across files", the_end_is_checked_across_files}, {"a repair while a reader changes file", a_repair_while_a_reader_changes_file}, {"one unsaved file at most", one_unsaved_file_at_most}, {"other names are not log files", other_names_are_not_log_files}, {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
+           {"a file of somebody else", a_file_of_somebody_else}, {"a failed save is told", a_failed_save_is_told}, {"the end is checked across files", the_end_is_checked_across_files}, {"spare files come and go", spare_files_come_and_go}, {"a repair while a reader changes file", a_repair_while_a_reader_changes_file}, {"one unsaved file at most", one_unsaved_file_at_most}, {"other names are not log files", other_names_are_not_log_files}, {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
            {"lost messages are noticed", lost_messages_are_noticed}, {"a new list mends a book", a_new_list_mends_a_book}, {"a new shape is noticed", a_new_shape_is_noticed}, {"the right copy is used", the_right_copy_is_used},
            {"no half written answers", no_half_written_answers},
