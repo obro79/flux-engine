@@ -389,7 +389,7 @@ class Show:
             return "mend", f"A recorder missed messages after the check at {at}. Nothing is known about those."
         if m.get("back"):
             return "good", f"Recorder A was back at {at}. None of {m['messages']:,} messages since the kill was missing."
-        alone = " A recording can not be joined, so A stays off." if recorded else ""
+        alone = " In a recording, A stays off." if recorded else ""
         return "good", f"Recorder B had all {m['messages']:,} messages since the kill, checked at {at}.{alone}"
 
     def leader_words(self, m):
