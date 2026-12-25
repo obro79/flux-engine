@@ -1,7 +1,7 @@
 // The matching core of the exchange, for one instrument.
 //
 // One command in, events out. The best price trades first, and among orders at
-// one price the oldest trades first. Nothing here reads a clock, a random number
+// one price the oldest trades first. No event depends on a clock, a random number
 // or an address, so the same commands always give the same events. That is what
 // lets the exchange be rebuilt from its log.
 //
@@ -11,6 +11,7 @@
 #pragma once
 #include <algorithm>
 #include <bit>
+#include <random>
 #include <vector>
 
 #include "common.hpp"
@@ -105,7 +106,10 @@ class OrderIndex {
   std::vector<Entry> at_;
   size_t mask_;
   int shift_;
-  size_t home(u64 key) const { return size_t(key * 0x9E3779B97F4A7C15u >> shift_); }
+  // Mixed into every key. Traders choose their ids, and one who could work out where
+  // each belongs could make a row so long that every search in it is slow.
+  u64 secret_ = u64(std::random_device()()) << 32 | std::random_device()();
+  size_t home(u64 key) const { return size_t((key ^ secret_) * 0x9E3779B97F4A7C15u >> shift_); }
 
  public:
   explicit OrderIndex(size_t orders) : at_(std::bit_ceil(orders * 2)), mask_(at_.size() - 1), shift_(64 - std::countr_zero(at_.size())) {}
