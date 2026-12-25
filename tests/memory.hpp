@@ -1,4 +1,6 @@
 // How much memory this program really has, not how much address space it asked for.
+// What was freed may still count, and is used again without a trace. So only trust the
+// growth in a program that has freed nothing large yet.
 #pragma once
 #include <unistd.h>
 
