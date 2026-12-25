@@ -9,7 +9,7 @@ all: $(PROGRAMS:%=$(OUT)/%)
 $(OUT)/%: src/%.cpp $(wildcard src/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $< -o $@
-$(OUT)/%: tests/%.cpp $(wildcard src/*.hpp)
+$(OUT)/%: tests/%.cpp $(wildcard src/*.hpp tests/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
 $(OUT)/%: live/%.cpp $(wildcard src/*.hpp)

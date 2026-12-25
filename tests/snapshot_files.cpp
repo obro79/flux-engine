@@ -347,15 +347,17 @@ void failed_snapshot() {
 }
 // Saving takes longer than the log needs to fill a file. Then not every file gets a
 // snapshot, or the log would grow ahead of us for ever. And never two within `every`.
-void pause_between(i64 every, size_t most) {
+// `saving` and `filling`: how many us each of them takes at least.
+void pause_between(i64 every, u32 saving, u32 filling, size_t most) {
   Machine m;
   LogWriter log(m.dir, 'V', 64 << 10);
   add(m, log, 30 * kFile + 1);
   size_t saves = 0;
   snapshot::Taker taker(m.dir, 'V', nullptr, {10, 10, every, false, kRoom}, [&](const char* step) {
-    if (step == std::string_view("named")) saves++, usleep(100'000);
+    if (step == std::string_view("named")) saves++, usleep(saving);
   });
-  while (taker.next(99)) {}
+  for (u32 n = 1; taker.next(99); n++)
+    if (n % kFile == 0) usleep(filling);
   CHECK(saves && saves <= most);
 }
 // Written by a version of this program that means something else by the same bytes.
@@ -384,7 +386,7 @@ int main(int argc, char** argv) {
     lost_page(5, 5, 5 * kFile + 500), lost_page(3, 2, 2 * kFile + 85);
     leftovers(false), leftovers(true);
     failed_snapshot();
-    pause_between(1, 6), pause_between(3'600'000'000'000, 1);
+    pause_between(1, 100'000, 0, 6), pause_between(3'600'000'000'000, 0, 10'000, 1);
     for (u64 i = 0; i < worlds; i++, seed++) files();
   } catch (const std::exception& e) {
     return printf("seed %llu: %s\n", (unsigned long long)seed, e.what()), 1;
