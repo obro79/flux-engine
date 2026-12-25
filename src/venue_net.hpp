@@ -90,6 +90,8 @@ class Pipe {
       }
       sent_ += size_t(n);
     }
+    // The room that a large answer took is given back. clear() alone would keep it.
+    if (out_.capacity() > in_.size()) std::string().swap(out_);
     out_.clear(), sent_ = 0;
     return true;
   }
