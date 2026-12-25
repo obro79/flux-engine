@@ -12,6 +12,7 @@ struct Entry {
   NodeId client;
   std::string data;
   size_t upto;  // Bytes of memory that this record and all before it take.
+  u32 sum;      // A checksum of this record and all before it.
 };
 
 class MemoryLog {
@@ -21,12 +22,13 @@ class MemoryLog {
   size_t bytes(u64 after, u64 end) const { return (end ? at(end).upto : 0) - (after ? at(after).upto : 0); }
   const Entry& at(u64 seq) const { return log_[seq - 1]; }
   u64 term_at(u64 seq) const { return seq ? at(seq).term : 0; }
+  u32 sum_at(u64 seq) const { return seq ? at(seq).sum : 0; }
   u64 newest_from(NodeId client) const {
     auto i = newest_.find(client);
     return i == newest_.end() ? 0 : i->second;
   }
   void add(const EntryHead& h, std::string_view data) {
-    log_.push_back({h.term, h.n, h.client, std::string(data), bytes() + sizeof(Entry) + data.size()});
+    log_.push_back({h.term, h.n, h.client, std::string(data), bytes() + sizeof(Entry) + data.size(), crc32(data.data(), data.size(), crc32(&h, sizeof h, sum_at(last())))});
     newest_[h.client] = h.n;
   }
   // Drops record `seq` and everything after it.

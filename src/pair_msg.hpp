@@ -36,7 +36,8 @@ enum class Say : u8 {
 struct Msg {
   Say kind;
   u8 yes;  // Would, Vote, Confirm: agreed. Follow: forget what you sent me, start again after `seq`.
-  u8 pad[6];
+  u8 pad[2];
+  u32 sum;       // Append: the running checksum of the leader's log up to `seq`.
   u64 term;      // The sender's term.
   Note note;     // Poll, Ask: the asker's own. Append: the leader's. Confirm: the one now stored.
   u64 blank;     // Confirm: the sender's disk was replaced and is not refilled. Append: the blank disk this note lets back in.
