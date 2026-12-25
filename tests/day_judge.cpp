@@ -857,9 +857,11 @@ int other_runs(u64 seed) {
   // Reports that the exchange had said it no longer has.
   {
     Run r = good;
-    const u64 from = r.heard_rows() / 2;
+    // One that is the last for its trader from that command, or the count in the refusal would be of half a command.
+    u64 from = r.heard_rows() / 2;
+    const auto next = [&] { return row<Heard>(r.heard, find_row<Heard>(r.heard, [&](auto& h) { return h.told.trader == row<Heard>(r.heard, from).told.trader; }, from + 1)).told; };
+    while (next().t == row<Heard>(r.heard, from).told.t) from++;
     const u16 who = row<Heard>(r.heard, from).told.trader;
-    const u64 next = find_row<Heard>(r.heard, [&](auto& h) { return h.told.trader == who; }, from + 1);
     Heard no = row<Heard>(r.heard, from);
     const Told gone = no.told;
     u64 open = 0, taken = 0;
@@ -871,7 +873,7 @@ int other_runs(u64 seed) {
     }
     no.told = {0, 5, taken, gone.number, 0, gone.number, 1000, 1000, 0, u32(open), who, Refused, UnknownReport, 0, 0, kToldMagic};
     set(r.heard, from, no);
-    CHECK(is("reports were forgotten, and it was said", judge(r), Word::NotKnown, 0, next ? "had forgotten reports" : ""));
+    CHECK(is("reports were forgotten, and it was said", judge(r), Word::NotKnown, 0, "had forgotten reports"));
   }
   // One bad order of things that only shows with many connections: line 1 was answered
   // before line 2 was sent, and stands behind it in the log.
