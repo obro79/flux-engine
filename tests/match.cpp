@@ -33,6 +33,17 @@ void operator delete(void* p, size_t) noexcept { free(p); }
     if (!(x)) fprintf(stderr, "%s:%d: %s (command %llu)\n", __FILE__, __LINE__, #x, (unsigned long long)step), exit(1); \
   } while (0)
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define WATCHED
+#endif
+#endif
+#if defined(WATCHED) || defined(__SANITIZE_ADDRESS__)
+constexpr bool kWatched = true;
+#else
+constexpr bool kWatched = false;
+#endif
+
 namespace {
 u64 step = 0;
 struct Random {
@@ -474,7 +485,8 @@ void full_house() {
   printf("ok   %u orders, each at a price of its own and as awkward as can be: %zu pages, %lld MB, or %lld bytes each. Empty: %lld MB. In the end: %lld MB\n", kMaxOrders, pages,
          (long long)full >> 20, (long long)full / kMaxOrders, (long long)empty >> 20, (long long)after >> 20);
   // What is given back is noted in three lists of 4 bytes each. Nothing else may have grown.
-  CHECK(after < full + i64(kMaxOrders) * 13 && after < i64(kMaxOrders) * 400 && empty < i64(32) << 20);
+  // An address sanitizer keeps notes of its own about all memory, so there it is not measured.
+  if (!kWatched) CHECK(after < full + i64(kMaxOrders) * 13 && after < i64(kMaxOrders) * 345 && empty < i64(32) << 20);
 }
 
 // A core that is written out and read back is the same to everybody.
