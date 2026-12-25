@@ -14,9 +14,6 @@ using namespace flux;
 
 namespace {
 constexpr u64 kWindow = 50'000;  // Records sent and not yet back.
-struct Frame32 {
-  u32 len, crc;
-};
 struct Copy {
   int port = 0, fd = -1;
   i64 retry = 0;
@@ -37,8 +34,7 @@ void push(Copy& c) {
 }
 void frame(Copy& c, std::string_view m) {
   if (c.fd < 0 || c.out.size() > (8 << 20)) return;
-  Frame32 f{u32(m.size()), crc32(m.data(), m.size())};
-  c.out.append(reinterpret_cast<const char*>(&f), sizeof f).append(m);
+  pair::add_frame(c.out, m);
   push(c);
 }
 std::string with(const pair::Msg& m) { return {reinterpret_cast<const char*>(&m), sizeof m}; }
@@ -193,15 +189,9 @@ int main(int argc, char** argv) try {
       bool gone = n == 0 || (errno != EAGAIN && errno != EINTR && errno != ENOTCONN);
       size_t at = 0;
       u64 had = seen;
-      while (c.in.size() - at >= sizeof(Frame32)) {
-        Frame32 f;
-        memcpy(&f, c.in.data() + at, sizeof f);
-        if (c.in.size() - at - sizeof f < f.len) break;
-        std::string_view m(c.in.data() + at + sizeof f, f.len);
-        if (crc32(m.data(), m.size()) != f.crc) wrong("damaged message");
-        released(m, i);
-        at += sizeof f + f.len;
-      }
+      std::string damage;
+      for (std::string_view m; pair::take_frame({c.in.data() + at, c.in.size() - at}, m, damage);) released(m, i), at += sizeof(pair::Frame32) + m.size();
+      if (!damage.empty()) wrong(damage);
       c.in.erase(c.in.begin(), c.in.begin() + i64(at));
       if (seen != had) follow(false);
       if (gone) close(c.fd), c.fd = -1;

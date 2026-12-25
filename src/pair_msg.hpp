@@ -72,6 +72,32 @@ void each_entry(std::string_view body, F&& f) {
   }
 }
 
+// ---- On the line, each message has a head. TCP has a checksum of its own, but one of 16
+// bits, and it does not cover what a machine on the way does to a message.
+struct Frame32 {
+  u32 len, crc;  // Of the message.
+  u32 head;      // CRC of those two. A wrong length has to be caught before it is waited for: the
+                 // other end would look alive for hours, and nothing it says would be heard.
+};
+inline void add_frame(std::string& out, std::string_view m) {
+  Frame32 f{u32(m.size()), crc32(m.data(), m.size()), 0};
+  f.head = crc32(&f, 8);
+  out.append(bytes_of(f)).append(m);
+}
+// The message at the front of what has arrived. If there is none, wait for more of it, or
+// say what is `wrong` and hang up: nobody can tell where the next one begins.
+inline bool take_frame(std::string_view in, std::string_view& m, std::string& wrong) {
+  Frame32 f;
+  if (in.size() < sizeof f) return false;
+  memcpy(&f, in.data(), sizeof f);
+  if (crc32(&f, 8) != f.head) return wrong = "wrong checksum", false;
+  if (f.len > kMaxMessage) return wrong = std::to_string(f.len) + " bytes is too big", false;
+  if (in.size() - sizeof f < f.len) return false;
+  m = in.substr(sizeof f, f.len);
+  if (crc32(m.data(), m.size()) != f.crc) return wrong = "wrong checksum", false;
+  return true;
+}
+
 // ---- Storage: only ever added to. Each piece has a head, and is one of three:
 //   record N     An EntryHead and the bytes. Replaces an earlier record N and all after it.
 //   State        Everything else a node must remember. The last one counts.

@@ -55,16 +55,23 @@ def free_ports(n):
     return ports
 
 
+def framed(message):
+    """As it goes over the line: its length, its checksum, and a checksum of those two."""
+    head = struct.pack("<II", len(message), zlib.crc32(message))
+    return head + struct.pack("<I", zlib.crc32(head)) + message
+
+
 class Proxy(threading.Thread):
     """Carries bytes from one node to one other. `hold` keeps connections open
     but moves nothing, like a cut cable, and delivers the old bytes later.
-    `close` breaks them, so whatever was on the way is lost."""
+    `close` breaks them, so whatever was on the way is lost. `spoil`, if it is set,
+    changes the next bytes that pass, once."""
 
     def __init__(self, target):
         super().__init__(daemon=True)
         self.server = socket.create_server(("127.0.0.1", 0))
         self.port, self.target = self.server.getsockname()[1], target
-        self.mode, self.over = "open", False
+        self.mode, self.over, self.spoil = "open", False, None
         self.start()
 
     def run(self):
@@ -108,6 +115,8 @@ class Proxy(threading.Thread):
                         data = a.recv(1 << 18)
                         if not data:
                             raise OSError
+                        if spoil := self.spoil:
+                            self.spoil, data = None, spoil(data)
                         links[a].sendall(data)
                 except OSError:
                     if a in links:
@@ -762,7 +771,7 @@ def refusals(rig, rnd):
     """What must not be let in, and what an operator must be told."""
     words = lambda i: rig.roles()[i][1]  # noqa: E731
     with socket.create_connection(("127.0.0.1", rig.ports[0])) as s:
-        s.sendall(struct.pack("<III", 4, zlib.crc32(struct.pack("<I", 7)), 7) + struct.pack("<II", 5, 1) + b"wrong")
+        s.sendall(framed(struct.pack("<I", 7)) + framed(b"right").replace(b"right", b"wrong"))
         rig.wait("a wrong checksum to be refused", lambda: "node 7: wrong checksum" in rig.log(9999), 5)
 
     def start_another(i, *more):
@@ -792,6 +801,32 @@ def refusals(rig, rnd):
     said = start_another(2, "--rejoin", "yes")
     assert "may not vote again" in said, f"a witness without its votes was let in: {said}"
     return {}
+
+
+def altered(rig, rnd, times=12):
+    """One bit is wrong on the line between the copies, in any place of a message. It is never used, and
+    the two are level again soon. The worst place is the length: whoever believes it waits for megabytes
+    that never come, and looks alive all the time."""
+
+    def flip(bit):
+        return lambda data: data[: bit // 8] + bytes([data[bit // 8] ^ 1 << bit % 8]) + data[bit // 8 + 1 :]
+
+    slowest = 0
+    # 20 and 24 make the length a megabyte or 16 more. The others are anywhere in the first message.
+    for bit in [20, 24, *(rnd.randrange(92 * 8) for _ in range(times - 2))]:
+        rig.wait("both copies to agree", lambda: not rig.alone())
+        a = rig.led()
+        refused = lambda b=1 - a: (rig.dir / f"stderr{b}").read_text().count(f"refused a message from node {1 - b}")  # noqa: E731
+        before, began = refused(), time.monotonic()
+        rig.proxy[a, 1 - a].spoil = flip(bit)
+        rig.wait(f"wrong bit {bit} to be noticed", lambda: refused() > before, 5)
+        rig.wait("both copies to agree again", lambda: not rig.alone(), 5)
+        slowest = max(slowest, time.monotonic() - began)
+        time.sleep(1.1)  # Longer than any silence that is allowed, and it says at most one such line a second.
+        assert not rig.alone(), f"still not well after wrong bit {bit}: {rig.log()}"
+    load(rig, "--client", 3, "--rate", 5000, "--count", 2000)
+    rig.wait("both logs to catch up", lambda: all(rig.released(i) == 2000 for i in range(2)))
+    return {"wrong_bits": times, "slowest_seconds": round(slowest, 2)}
 
 
 def over_slow_lines(rig, rate):
@@ -841,16 +876,15 @@ def slow_reader(rig, rnd, count=1500, size=400_000):
     led = [newest()]
     before = load(rig, "--client", 4, "--rate", 1000, "--count", 5000)
     led.append(newest())
-    frame = lambda m: struct.pack("<II", len(m), zlib.crc32(m)) + m  # noqa: E731
     over = threading.Event()
 
     def ask():
         copies = [socket.create_connection(("127.0.0.1", port)) for port in rig.ports[:2]]
         for s in copies:
-            s.sendall(frame(struct.pack("<I", 9)))
+            s.sendall(framed(struct.pack("<I", 9)))
         while not over.wait(0.05):
             for s in copies:
-                s.sendall(frame(struct.pack("<BB6x9Q", 8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0)))
+                s.sendall(framed(struct.pack("<BB6x9Q", 8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0)))
         for s in copies:
             s.close()
 
@@ -926,7 +960,7 @@ def bad_client(rig, rnd):
         with socket.create_connection(("127.0.0.1", rig.ports[i])) as s:
             m = struct.pack("<BB6x9Q", 7, *[0] * 10) + struct.pack("<QQII", 0, 1, 0, 4) + b"oops"
             for part in (struct.pack("<I", 7), m):
-                s.sendall(struct.pack("<II", len(part), zlib.crc32(part)) + part)
+                s.sendall(framed(part))
             time.sleep(0.5)
     load(rig, "--client", 3, "--rate", 5000, "--count", 2000)
     assert rig.log(9999).count("not made of whole log records") == 2, rig.log()
@@ -1030,7 +1064,7 @@ TESTS = {"kill": kill, "cut": cut, "split": split, "stale": stale, "chaos": chao
 TESTS |= {"blank": blank, "unsynced": unsynced, "torn": torn, "big": big, "witness": witness, "holes": holes}
 TESTS |= {"readers": readers, "old_files": old_files, "slow_line": slow_line, "refusals": refusals}
 TESTS |= {"returns": returns, "slow_reader": slow_reader, "two_clients": two_clients, "torn_twice": torn_twice}
-TESTS |= {"bad_client": bad_client, "long_old_log": long_old_log}
+TESTS |= {"bad_client": bad_client, "long_old_log": long_old_log, "altered": altered}
 WATCHED = ("unsynced", "torn")  # These hold back a disk sync. slow_sync.h can only do that on macOS.
 
 
