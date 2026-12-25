@@ -35,12 +35,12 @@ inline Command command_in(const Rec& r, const char* payload) {
   Command c;
   if (r.len != sizeof c) throw std::runtime_error("this log does not hold exchange commands");
   memcpy(&c, payload, sizeof c);
-  return c;
+  return known(c);
 }
 }  // namespace flux
 
 namespace flux::snapshot {
-inline constexpr u64 kMagic = 0x31305356584c4600;  // Change it when anything in a snapshot changes, or what the exchange does with a command.
+inline constexpr u64 kMagic = 0x32305356584c4600;  // Change it when anything in a snapshot changes, or what the exchange does with a command.
 
 // The two ways through carry(). Only types without hidden gaps go in, so the same
 // state always gives the same bytes. The tests compare states that way.

@@ -1,5 +1,5 @@
-// The two client halves, as Nodes. FeedNode follows prices. TraderNode sends
-// orders and learns what became of every one of them.
+// The two client halves, as Nodes. FeedNode follows prices, of all stocks. TraderNode
+// sends orders and learns what became of every one of them.
 #pragma once
 #include <deque>
 
@@ -13,6 +13,8 @@ namespace flux {
 //
 // A late joiner starts holding on to live changes, asks for a snapshot, and goes
 // on from the number after it. Nothing is skipped and nothing is used twice.
+// The snapshot comes in parts, each a little newer than the one before. So it goes on
+// from the number of the first part, and the books are not good before that of the last.
 class FeedNode : public Node {
  public:
   struct Counts {
@@ -20,14 +22,31 @@ class FeedNode : public Node {
     u64 won[2];                                           // Which line brought each change first.
   } counts{};
 
-  // True when the book holds every change known to exist, whole commands only, and
-  // the exchange said something less than 100 ms ago. "Ago" is by when it was SENT, so neither
+  // `orders`: the most the exchange can have waiting. There are never more prices. But the
+  // parts of a snapshot are from different moments, so an order that moves can be in two.
+  explicit FeedNode(u32 orders = kMaxOrders) : prices_(2 * size_t(orders)) {}
+
+  // True when the books hold every change known to exist, whole commands only, and the
+  // exchange said something less than 100 ms ago. For all stocks together: they share the numbers. "Ago" is by when it was SENT, so neither
   // silence nor a slow receiver working through old packets passes for fresh.
   // Otherwise the prices must not be used. As of the last time this Node was told
   // anything, so a program that was frozen must let it catch up first.
   bool good() const { return joined_ && newest_ < next_ && !stale_; }
-  u32 best(u8 side) const { return side ? prices_[1].lowest() : prices_[0].highest(); }
-  u64 qty(u8 side, u32 price) const { return qty_[side][price]; }
+  // The stock has to be a known one, from 1 to kStocks - 1.
+  u32 best(u16 stock, u8 side) const {
+    const u32 l = prices_.best(root_[stock][side], side);
+    return l ? prices_[l].price : 0;
+  }
+  u64 qty(u16 stock, u8 side, u32 price) const {
+    const u32 l = prices_.find(root_[stock][side], price);
+    return l ? prices_[l].qty : 0;
+  }
+  template <class F>  // f(stock, side, price, quantity), every price there is
+  void each_level(F&& f) const {
+    for (auto& stock : root_)
+      for (u32 root : stock) prices_.each(root, 0, [&](const Prices::Level& q) { return f(q.stock, q.side, q.price, q.qty), true; });
+  }
+  size_t levels() const { return prices_.levels(); }
   u64 next() const { return next_; }
   i64 session() const { return session_.name; }
 
@@ -47,8 +66,8 @@ class FeedNode : public Node {
       if (h.count) newest_ = std::max(newest_, h.first + h.count - 1);
     } else if (h.kind == Pack::Heartbeat) {
       newest_ = std::max(newest_, h.first - 1);
-    } else if (h.kind == Pack::Snapshot && (!joined_ || h.first >= next_)) {
-      load(w, h, body);  // Never one that is behind us. That would undo changes.
+    } else if (h.kind == Pack::Snapshot) {
+      load(w, h, body);
     }
     if (joined_)
       for (; number_[next_ % kWindow] == next_; next_++) use(w, held_[next_ % kWindow]);
@@ -62,7 +81,7 @@ class FeedNode : public Node {
 
  protected:
   virtual void on_change(World&, u64 /*number*/, const Md&) {}  // Every change, once, in order.
-  virtual void on_snapshot(World&, u64 /*includes*/) {}
+  virtual void on_snapshot(World&, u64 /*includes*/) {}  // The changes after this number come next.
   virtual void on_book(World&) {}  // The book moved and is good.
 
  private:
@@ -89,7 +108,7 @@ class FeedNode : public Node {
   }
   void see_age(i64 now) { stale_ = !timed_ || now - offset_ - fresh_ >= kStale; }
   void ask(World& w, Pack kind, u32 count) {
-    write_packet(ask_, kind, session_, w.now(), next_, nullptr, count);
+    write_packet(ask_, kind, session_, w.now(), next_, nullptr, count, 0, spot_);
     w.send(kRepair, ask_);
     counts.asked++;
   }
@@ -104,6 +123,7 @@ class FeedNode : public Node {
     session_ = {h.session, h.previous, h.since};
     std::fill(number_.begin(), number_.end(), 0);
     if (!kept) joined_ = false, next_ = told_ = 0;
+    spot_ = 0;
     newest_ = h.since - 1;
     ask_at_ = time_again_ = 0;
     fresh_ = kNever;
@@ -123,9 +143,11 @@ class FeedNode : public Node {
     return n >= next_ && n < next_ + kWindow && n != there;
   }
   void set(const Md& m) {
-    if (m.kind != MdKind::Level || m.side > 1 || m.price == 0 || m.price >= kPrices) return;
-    qty_[m.side][m.price] = m.qty;
-    m.qty ? prices_[m.side].insert(m.price) : prices_[m.side].erase(m.price);
+    if (m.kind != MdKind::Level || m.side > 1 || m.price == 0 || m.price >= kPrices || m.stock == 0 || m.stock >= kStocks) return;
+    u32& root = root_[m.stock][m.side];
+    if (!m.qty) return prices_.find(root, m.price) ? prices_.erase(root, m.price) : void();
+    if (prices_.full() && !prices_.find(root, m.price)) throw std::runtime_error("more prices than the exchange has room for");  // Not one line of ours. Better no book than a wrong one.
+    prices_[prices_.insert(root, m.stock, m.side, m.price)].qty = m.qty;
   }
   void use(World& w, const Md& m) {
     set(m);
@@ -135,16 +157,23 @@ class FeedNode : public Node {
     if (!m.last) newest_ = std::max(newest_, next_ + 1);
     on_change(w, next_, m);
   }
+  // One part of a snapshot, if it is the one we need. The first may not be behind us:
+  // that would undo changes. The others may not be behind the first, or they would lack
+  // changes that we no longer ask for. That can only be a very late one.
   void load(World& w, const Packet& h, std::string_view body) {
-    if (loaded_) counts.jumps++;
-    loaded_ = true;
-    joined_ = true;
-    for (u8 s = 0; s < 2; s++)
-      while (u32 p = best(s)) qty_[s][p] = 0, prices_[s].erase(p);
+    newest_ = std::max(newest_, h.first);  // The books need all changes up to the last part's number.
+    if (h.spot != spot_ || (spot_ ? h.first < first_part_ : joined_ && h.first < next_)) return;
+    if (!spot_) {
+      joined_ = false, first_part_ = h.first;
+      prices_.clear(), std::fill(root_.begin(), root_.end(), std::array<u32, 2>{});
+    }
     for (u32 i = 0; i < h.count; i++) set(md_at(body, i));
-    next_ = h.first + 1;
-    newest_ = std::max(newest_, h.first);
-    on_snapshot(w, h.first);
+    ask_at_ = 0;
+    if (const Md end = h.count ? md_at(body, h.count - 1) : Md{}; h.count && !end.last) return void(spot_ = Matcher::spot(end.stock, end.side, end.price) + 1);
+    if (std::exchange(loaded_, true)) counts.jumps++;
+    joined_ = true, catching_up_ = true, spot_ = 0;
+    next_ = first_part_ + 1;
+    on_snapshot(w, first_part_);
   }
   // Decides whether to ask for something, and when to look again.
   void check(World& w) {
@@ -158,7 +187,7 @@ class FeedNode : public Node {
   }
   // Both return when to look again.
   i64 nothing_missing(i64 now) {
-    ask_at_ = 0;
+    ask_at_ = 0, catching_up_ = false;
     const i64 goes_stale = fresh_ + offset_ + kStale;
     return std::min(time_again_, stale_ ? now + kStale : goes_stale);
   }
@@ -168,9 +197,11 @@ class FeedNode : public Node {
       ask_at_ = joined_ ? now + kPatience : now;
     }
     if (now < ask_at_) return ask_at_;
-    if (!joined_ || newest_ - next_ >= kWindow) {
+    // Very far behind, a snapshot is the shorter way. But not right after one: if much
+    // happened while it came, the next would end no better. The exchange still has those changes.
+    if (!joined_ || (newest_ - next_ >= kWindow && !catching_up_)) {
       ask(w, Pack::AskSnapshot, 0);
-      ask_at_ = now + 10 * kAgain;  // A snapshot is large. Asking twice gets two.
+      ask_at_ = now + 10 * kAgain;  // A part is large. Asking twice gets two.
     } else {
       u64 n = next_;  // How far does the hole go?
       while (n <= newest_ && n < next_ + kMaxAsk && number_[n % kWindow] != n) n++;
@@ -180,17 +211,20 @@ class FeedNode : public Node {
     return ask_at_;
   }
 
-  std::array<PriceSet, 2> prices_;
-  std::array<std::vector<u64>, 2> qty_{std::vector<u64>(kPrices), std::vector<u64>(kPrices)};
+  Prices prices_;
+  std::vector<std::array<u32, 2>> root_ = std::vector<std::array<u32, 2>>(kStocks);  // Of each stock: who buys, who sells.
   std::vector<Md> held_ = std::vector<Md>(kWindow);
   std::vector<u64> number_ = std::vector<u64>(kWindow);
   bool joined_ = false, loaded_ = false, timed_ = false, stale_ = true;
+  bool catching_up_ = false;  // Since the last snapshot, something was missing all the time.
+  u64 spot_ = 0;        // Where the next part of a snapshot has to begin.
+  u64 first_part_ = 0;  // What the first part included.
   Session session_;
   i64 ask_at_ = 0;    // When to ask for what is missing. 0 while nothing is.
   i64 moved_at_ = 0;  // When we came to this session.
-  i64 fresh_ = kNever;               // When the newest packet was sent, by the exchange's clock.
-  i64 offset_ = 0;                   // Our clock less the exchange's, at the least.
-  i64 time_again_ = 0;               // When to compare the clocks again.
+  i64 fresh_ = kNever;     // When the newest packet was sent, by the exchange's clock.
+  i64 offset_ = 0;         // Our clock less the exchange's, at the least.
+  i64 time_again_ = 0;     // When to compare the clocks again.
   u64 next_ = 0;     // The next change the book needs.
   u64 newest_ = 0;   // The newest change known to exist.
   u64 missing_ = 0;  // What next_ was when ask_at_ was set.
@@ -238,7 +272,7 @@ class TraderNode : public Node {
   }
   void login(World& w, bool lost = true) {
     lost_ = lost, asked_ = true;
-    Command c{0, seen_, u64(session_), program_, 0, 0, who_, Act::Login, 0, kCommandMagic};
+    Command c{0, seen_, u64(session_), program_, 0, 0, who_, Act::Login, 0, 0, kCommandMagic};
     w.send(at_, bytes(c));
     quiet_until(w);
   }

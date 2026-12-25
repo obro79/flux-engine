@@ -8,6 +8,8 @@
 //   --role load    send --count random orders as fast as the exchange answers, or
 //                  --most a second
 //
+// move and react work in one --stock. load spreads its orders over stocks 1 to --stocks.
+//
 // The exchange keeps only the newest reports of each trader. If some are gone before we
 // heard them we stop, or with --lost-reports go-on cancel all our orders and begin again.
 //
@@ -28,7 +30,7 @@ size_t packet_size(const char* p, size_t have) {
   Packet h;
   if (have < sizeof h) return 0;
   memcpy(&h, p, sizeof h);
-  if (h.magic != kPacketMagic || h.count > kMaxPacketMd) throw std::invalid_argument("not a packet");
+  if (h.magic != kPacketMagic || h.count > kMaxAsk) throw std::invalid_argument("not a packet");
   return sizeof h + h.count * sizeof(Md);
 }
 struct Random {
@@ -131,18 +133,21 @@ struct Trader : TraderNode {
   }
   // Without some reports we can not name all our orders. So before anything else we
   // cancel every one: try each number that one can have, newest first, until none is open.
+  // Nor do we know their stocks. Whatever we name, a wrong one is told the right one.
   void begin(World& w, u64 window) {
     if (begun || !ready()) return;
     if (!missed) return void(begun = true);
     if (maybe > last()) maybe = last(), fprintf(stderr, "venue_client: canceling %u orders from before\n", open());
-    for (; maybe && open() && waiting() < window; maybe--) {
-      Command c{};
-      c.act = Act::Cancel, c.target = maybe;
-      submit(w, c);
-    }
+    for (; maybe && open() && waiting() < window; maybe--) cancel(w, 1, maybe);
     begun = !(maybe && open()) && !waiting();
   }
-  void on_report(World&, const Report& r) override {
+  void cancel(World& w, u16 stock, u64 order) {
+    Command c{};
+    c.act = Act::Cancel, c.stock = stock, c.target = order;
+    submit(w, c);
+  }
+  void on_report(World& w, const Report& r) override {
+    if (missed && !begun && ready() && r.why == Why::OtherStock) cancel(w, r.stock, r.order);
     if (heard) heard(r);
   }
 };
@@ -150,6 +155,7 @@ struct Feed : FeedNode {
   FILE* record = nullptr;
   i64 risen = 0;  // When the exchange took the command that raised the best bid.
   i64 last_t = 0;
+  u16 stock = 1;
   u32 bid = 0;
   std::function<void(u32, i64)> rose;
   void on_change(World&, u64 n, const Md& m) override {
@@ -162,7 +168,7 @@ struct Feed : FeedNode {
     if (record) fwrite(&n, sizeof n, 1, record), fwrite(&mark, sizeof mark, 1, record);
   }
   void on_book(World&) override {
-    u32 now = best(0);
+    u32 now = best(stock, 0);
     if (now > bid && rose) rose(now, last_t);
     bid = now;
   }
@@ -171,7 +177,8 @@ struct Feed : FeedNode {
 
 int main(int argc, char** argv) try {
   Args args(argc, argv, {{"role", "watch"}, {"port", "7101"}, {"repair-port", "7102"}, {"feed-port-a", "7103"}, {"feed-port-b", "7104"}, {"trader", "1"}, {"rate", "1000"},
-                         {"count", "0"}, {"most", "0"}, {"window", "256"}, {"seed", "1"}, {"record", ""}, {"lose-a", "0"}, {"lose-b", "0"}, {"lose-both", "0"}, {"spin", "0"}, {"until", "0"}, {"lost-reports", "stop"}});
+                         {"count", "0"}, {"most", "0"}, {"window", "256"}, {"seed", "1"}, {"record", ""}, {"lose-a", "0"}, {"lose-b", "0"}, {"lose-both", "0"}, {"spin", "0"}, {"until", "0"}, {"lost-reports", "stop"},
+                         {"stock", "1"}, {"stocks", "1"}});
   stop_on_signals();
   const std::string role = args.str("role");
   const bool watch = role == "watch", move = role == "move", react = role == "react", load = role == "load";
@@ -180,6 +187,11 @@ int main(int argc, char** argv) try {
   const std::array<u64, 2> lose{u64(args.num("lose-a")), u64(args.num("lose-b"))};  // Packets thrown away, in 1000.
   const u64 lose_both = u64(args.num("lose-both"));
   const bool spin = args.num("spin");
+  const u16 stock = u16(args.num("stock"));
+  const u64 stocks = u64(args.num("stocks"));
+  if (!stock || stock >= kStocks || !stocks || stocks >= kStocks) throw std::runtime_error("stocks go from 1 to " + std::to_string(kStocks - 1));
+  // Follows from the number of a command, so that a later one can name the same.
+  auto stock_of = [&](u64 id) { return u16(1 + id * 0x9E3779B97F4A7C15u % stocks); };
   Random rnd{u64(args.num("seed")) * 2654435769 + 1};
   // Loses the same packet on both lines, by choosing from what is in it.
   auto lost_on_both = [&](const char* p, size_t size) {
@@ -195,6 +207,7 @@ int main(int argc, char** argv) try {
   if (lost != "stop" && lost != "go-on") throw std::runtime_error("--lost-reports is stop or go-on");
   trader.go_on = lost == "go-on";
   Feed feed;
+  feed.stock = stock;
   RepairWorld repair(numbers(args.str("repair-port")));
   std::array<int, 2> line{-1, -1};
   if (watch || react) line = {multicast_receiver(0, int(args.num("feed-port-a"))), multicast_receiver(1, int(args.num("feed-port-b")))};
@@ -210,7 +223,7 @@ int main(int argc, char** argv) try {
   feed.rose = [&](u32 price, i64 cause) {
     if (!react || !trader.begun || asked.id || now_ns() - cause > 50'000'000) return;  // One at a time.
     Command c{};
-    c.act = Act::Ioc, c.side = 1, c.price = price, c.qty = 1;
+    c.act = Act::Ioc, c.stock = stock, c.side = 1, c.price = price, c.qty = 1;
     i64 now = now_ns();
     asked = {trader.submit(orders, c), cause, now};
     orders.flush_now();
@@ -261,6 +274,7 @@ int main(int argc, char** argv) try {
     i64 now = now_ns();
     if (move && trader.begun && now >= due && trader.waiting() < window && (!count || sent < count)) {
       Command c{};
+      c.stock = stock;
       if (resting) c.act = Act::Cancel, c.target = resting;
       else c.act = Act::PostOnly, c.price = 1000, c.qty = 100;
       u64 id = trader.submit(orders, c);
@@ -280,6 +294,7 @@ int main(int argc, char** argv) try {
       c.price = 100'000 + u32(rnd.below(200)) - (c.side ? 50 : 150);
       c.qty = 1 + u32(rnd.below(100));
       c.target = sent > 1 ? sent - rnd.below(std::min<u64>(sent - 1, 50)) : 0;
+      c.stock = stock_of(c.act >= Act::Cancel ? c.target : trader.last() + 1);
       trader.submit(orders, c);
       sent++;
     }
@@ -299,9 +314,7 @@ int main(int argc, char** argv) try {
     printf(",\"next\":%llu,\"good\":%s,\"used\":%llu,\"repeated\":%llu,\"thrown\":%llu,\"asked\":%llu,\"jumps\":%llu,\"first_from_a\":%llu,\"first_from_b\":%llu,\"book\":[",
            n(feed.next()), feed.good() ? "true" : "false", n(c.used), n(c.repeated), n(thrown), n(c.asked), n(c.jumps), n(c.won[0]), n(c.won[1]));
     bool comma = false;
-    for (u8 s = 0; s < 2; s++)
-      for (u32 p = 1; p < kPrices; p++)
-        if (u64 q = feed.qty(s, p)) printf("%s[%u,%u,%llu]", std::exchange(comma, true) ? "," : "", s, p, n(q));
+    feed.each_level([&](u16 of, u8 s, u32 p, u64 q) { printf("%s[%u,%u,%u,%llu]", std::exchange(comma, true) ? "," : "", of, s, p, n(q)); });
     printf("]");
   }
   printf("}\n");

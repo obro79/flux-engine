@@ -16,6 +16,7 @@ using pair::Pair;
 namespace {
 constexpr NodeId kPacer = 0, kWatch = 7, kTrade = 8, kNodes = 12;
 constexpr u32 kRoom = 1024, kOrders = 40;
+constexpr std::array<u16, 3> kStock{1, 2, kStocks - 1};
 constexpr u16 kWho[]{1, 2, 3, 1};  // Whom each trader program works for.
 std::atomic<u64> takeovers{0}, replaced{0}, stopped{0}, jumps{0};  // Proof that the hard paths were walked.
 std::atomic<i64> oldest{0};
@@ -27,56 +28,57 @@ bool same(const T& a, const T& b) { return bytes(a) == bytes(b); }
 struct Book {
   struct Order {
     u64 id;
-    u16 trader;
+    u16 trader, stock;
     u8 side;
     u32 price, open;
   };
   std::list<Order> all;
   std::vector<Event> out;
-  std::map<std::pair<u8, u32>, std::pair<u64, u32>> levels() const {
-    std::map<std::pair<u8, u32>, std::pair<u64, u32>> m;
-    for (auto& o : all) m[{o.side, o.price}].first += o.open, m[{o.side, o.price}].second++;
+  std::map<u64, std::pair<u64, u32>> levels() const {  // Each at its spot.
+    std::map<u64, std::pair<u64, u32>> m;
+    for (auto& o : all) m[Matcher::spot(o.stock, o.side, o.price)].first += o.open, m[Matcher::spot(o.stock, o.side, o.price)].second++;
     return m;
   }
-  void level(u8 side, u32 price) {
-    auto [qty, n] = levels()[{side, price}];
-    out.push_back({0, 0, qty, price, n, 0, What::LevelSet, Why::None, side, false});
+  void level(u16 stock, u8 side, u32 price) {
+    auto [qty, n] = levels()[Matcher::spot(stock, side, price)];
+    out.push_back({0, 0, qty, price, n, 0, What::LevelSet, Why::None, side, false, stock});
   }
   void apply(const Command& c) {
     out.clear();
     if (c.act == Act::Cancel) {
       auto o = std::find_if(all.begin(), all.end(), [&](auto& x) { return x.trader == c.trader && x.id == c.target; });
-      if (o == all.end()) return void(out.push_back({c.target, c.id, c.qty, c.price, 0, c.trader, What::Rejected, Why::UnknownOrder, c.side, false}));
+      if (o == all.end()) return void(out.push_back({c.target, c.id, c.qty, c.price, 0, c.trader, What::Rejected, Why::UnknownOrder, c.side, false, c.stock}));
+      if (o->stock != c.stock) return void(out.push_back({c.target, c.id, c.qty, c.price, 0, c.trader, What::Rejected, Why::OtherStock, c.side, false, o->stock}));
       Order was = *o;
       all.erase(o);
-      out.push_back({was.id, c.id, was.open, was.price, 0, was.trader, What::Canceled, Why::Asked, was.side, false});
-      return level(was.side, was.price);
+      out.push_back({was.id, c.id, was.open, was.price, 0, was.trader, What::Canceled, Why::Asked, was.side, false, was.stock});
+      return level(was.stock, was.side, was.price);
     }
-    Order in{c.id, c.trader, c.side, c.price, c.qty};
-    out.push_back({in.id, c.id, c.qty, in.price, in.open, in.trader, What::Accepted, Why::None, in.side, false});
+    Order in{c.id, c.trader, c.stock, c.side, c.price, c.qty};
+    out.push_back({in.id, c.id, c.qty, in.price, in.open, in.trader, What::Accepted, Why::None, in.side, false, in.stock});
     Why stop = c.act == Act::Limit ? Why::None : Why::NoMoreToTrade;
     for (u32 at = 0;;) {  // `at`: the price being traded at, until it was reported.
       auto best = all.end();
       for (auto o = all.begin(); in.open && o != all.end(); ++o)
-        if (o->side != in.side && (in.side ? o->price >= in.price : o->price <= in.price) && (best == all.end() || (in.side ? o->price > best->price : o->price < best->price))) best = o;
-      if (at && (best == all.end() || best->price != at)) level(in.side ^ 1, at);
+        if (o->stock == in.stock && o->side != in.side && (in.side ? o->price >= in.price : o->price <= in.price) && (best == all.end() || (in.side ? o->price > best->price : o->price < best->price))) best = o;
+      if (at && (best == all.end() || best->price != at)) level(in.stock, in.side ^ 1, at);
       if (best == all.end()) break;
       if (best->trader == in.trader) {
-        if (at == best->price) level(in.side ^ 1, at);
+        if (at == best->price) level(in.stock, in.side ^ 1, at);
         stop = Why::OwnOrder;
         break;
       }
       at = best->price;
       u32 n = std::min(in.open, best->open);
       in.open -= n, best->open -= n;
-      out.push_back({best->id, 0, n, at, best->open, best->trader, What::Traded, Why::None, best->side, true});
-      out.push_back({in.id, 0, n, at, in.open, in.trader, What::Traded, Why::None, in.side, false});
+      out.push_back({best->id, 0, n, at, best->open, best->trader, What::Traded, Why::None, best->side, true, in.stock});
+      out.push_back({in.id, 0, n, at, in.open, in.trader, What::Traded, Why::None, in.side, false, in.stock});
       if (!best->open) all.erase(best);
     }
     if (!in.open) return;
-    if (stop != Why::None) return void(out.push_back({in.id, 0, in.open, in.price, 0, in.trader, What::Canceled, stop, in.side, false}));
+    if (stop != Why::None) return void(out.push_back({in.id, 0, in.open, in.price, 0, in.trader, What::Canceled, stop, in.side, false, in.stock}));
     all.push_back(in);
-    level(in.side, in.price);
+    level(in.stock, in.side, in.price);
   }
 };
 
@@ -108,7 +110,7 @@ std::string in_life(u32 life, std::string_view m) { return std::string(bytes(lif
 // changes. That one reads the released log a little later.
 struct Machine : Node {
   SafeVenue venue;  // It applies 3 commands at a time, so that it is often caught up only in part.
-  RepairNode repair{8, kRoom};  // It keeps so few changes that a follower sometimes needs a snapshot.
+  RepairNode repair{8, kRoom, 9};  // It keeps so few changes that a follower sometimes needs a snapshot, and sends that in small parts.
   u64 read = 0;
   Via out{[](World& w, NodeId to, std::string_view m) { to < 16 ? w.send(to, m) : w.send(kTrade + to % 4, in_life((to - 16) / 4, m)); }};
   Machine(NodeId id, pair::Config c, bool syncs) : venue(id, c, kRoom, 3) { out.syncs = syncs; }
@@ -174,12 +176,12 @@ struct Truth {
     auto& sent = asked[c.trader][c.program];
     auto s = std::find_if(sent.begin(), sent.end(), [&](auto& x) { return x.id == c.id; });
     sim.check(c.id == ++done[c.trader], "a command was lost or repeated");
-    sim.check(s != sent.end() && s->price == c.price && s->qty == c.qty && s->act == c.act && s->target == c.target, "a command was changed");
+    sim.check(s != sent.end() && s->price == c.price && s->qty == c.qty && s->stock == c.stock && s->act == c.act && s->target == c.target, "a command was changed");
     book.apply(c);
     for (auto& e : book.out) {
       if (e.what == What::LevelSet) continue;
       auto& all = reports[e.trader];
-      all.push_back({all.size() + 1, c.t, e.order, e.request, e.request ? c.program : 0, e.qty, session, all.empty() ? 0 : all.back().session, e.price, e.open, e.trader, e.what, e.why, e.side, e.maker, kReportMagic});
+      all.push_back({all.size() + 1, c.t, e.order, e.request, e.request ? c.program : 0, e.qty, session, all.empty() ? 0 : all.back().session, e.price, e.open, e.trader, e.stock, e.what, e.why, e.side, e.maker, kReportMagic, {}});
     }
     add_market_data(book.out, c.t, md);
     when.resize(md.size(), sim.time());
@@ -217,10 +219,11 @@ struct Truth {
   }
   void compare(const SafeVenue& v) {  // Slow, so only now and then.
     auto want = book.levels();
-    v.book().each_level([&](u8 s, u32 p, u64 qty, u32 n) {
-      auto at = want.find({s, p});
+    v.book().each_level_from(0, [&](u16 stock, u8 s, u32 p, u64 qty, u32 n) {
+      auto at = want.find(Matcher::spot(stock, s, p));
       sim.check(at != want.end() && at->second == std::pair(qty, n), "a machine's book is wrong");
       if (at != want.end()) want.erase(at);
+      return true;
     });
     sim.check(want.empty(), "a machine's book lacks an order");
   }
@@ -228,9 +231,10 @@ struct Truth {
 };
 
 struct Watcher : FeedNode {
-  explicit Watcher(Truth& t) : truth(t) {}
+  explicit Watcher(Truth& t) : FeedNode(kRoom), truth(t) {}
   Truth& truth;
   u64 expect = 0;
+  bool unproven = false;
   void on_change(World&, u64 n, const Md& m) override {
     truth.sim.check(expect && n == expect, "the follower skipped or repeated a change");
     truth.sim.check(n <= truth.md.size() && same(m, truth.md[n - 1]), "the follower used a change that was not released");
@@ -238,23 +242,29 @@ struct Watcher : FeedNode {
   }
   void on_snapshot(World&, u64 n) override {
     truth.sim.check(n + 1 >= expect && n <= truth.md.size(), "a snapshot went backwards or past the log");
-    if (n <= truth.md.size()) compare(n);
     if (expect) jumps++;
-    expect = n + 1;
+    expect = n + 1, unproven = true;  // Its parts are from different moments. The books are true once they are good.
   }
   void receive(World& w, NodeId from, std::string_view m) override { FeedNode::receive(w, from, m), check_age(); }
   void wake(World& w) override { FeedNode::wake(w), check_age(); }
   void check_age() {
+    if (good() && std::exchange(unproven, false)) compare(next() - 1);
     if (!good() || next() > truth.md.size()) return;
     i64 age = truth.sim.time() - truth.when[next() - 1];  // Of the first change it does not know.
     for (i64 old = oldest; age > old && !oldest.compare_exchange_weak(old, age);) {}
     truth.sim.check(age < 110 * kMs, "the follower called old prices good");
   }
   void compare(u64 n) {
-    std::map<std::pair<u8, u32>, u64> at;
+    std::map<u64, u64> at;
     for (u64 i = 0; i < n; i++)
-      if (auto& m = truth.md[i]; m.kind == MdKind::Level) at[{m.side, m.price}] = m.qty;
-    for (auto& [where, total] : at) truth.sim.check(qty(where.first, where.second) == total, "the follower's book is wrong");
+      if (auto& m = truth.md[i]; m.kind == MdKind::Level) at[Matcher::spot(m.stock, m.side, m.price)] = m.qty;
+    std::erase_if(at, [](auto& x) { return !x.second; });
+    each_level([&](u16 stock, u8 side, u32 price, u64 qty) {
+      auto x = at.find(Matcher::spot(stock, side, price));
+      truth.sim.check(x != at.end() && x->second == qty, "the follower's book is wrong");
+      if (x != at.end()) at.erase(x);
+    });
+    truth.sim.check(at.empty(), "the follower's book lacks a price");
   }
 };
 struct Clicker : TraderNode {
@@ -300,6 +310,8 @@ struct Clicker : TraderNode {
     c.price = 1000 + u32(below(20)) - (c.side ? 5 : 15);
     c.qty = 1 + u32(below(50));
     if (c.act == Act::Cancel) c.target = last - below(std::min<u64>(last + 1, 9));
+    // Follows from the number of the command, so that a cancel can name the same, mostly.
+    c.stock = kStock[mix(who, below(20) && c.act == Act::Cancel ? c.target : last + 1) % 3];
     truth.asked[who][program].push_back(c);  // First, so that a kill in the middle can not hide it.
     truth.asked[who][program].back().id = last + 1;
     c.id = submit(w, c);
