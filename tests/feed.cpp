@@ -806,12 +806,13 @@ void hoarder(bool waits) {
   door.serve(1000, [](NodeId, std::string_view) {});
   rude.say(10);
   const std::string large(80 << 20, 'x');
+  const i64 t = now_ns();
   door.serve(1000, [&](NodeId id, std::string_view) { door.send(id, large); });
   polite.say(1);
   int heard = 0;
   for (int i = 0; i < 100 && !heard; i++) door.serve(10, [&](NodeId id, std::string_view) { heard += id == 17 ? 1 : 100; });
-  CHECK(heard == !waits);
-  const i64 t = now_ns();
+  // The rude one is cut off after 50 ms. On a slow computer that can be over already, and then the polite one was heard.
+  if (now_ns() - t < 40'000'000 || !waits) CHECK(heard == !waits);
   while ((!heard || !door.kicked) && now_ns() - t < 3'000'000'000) door.flush(), door.serve(1, [&](NodeId, std::string_view) { heard++; });
   CHECK(heard == 1 && door.kicked == 1);
 }
