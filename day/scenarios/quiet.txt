@@ -1,0 +1,5 @@
+# Nothing breaks. This is what the other runs are compared with.
+tape     made-up, seed 7
+setup    two copies, memory
+speed    1
+allow    trading stops for 50 ms

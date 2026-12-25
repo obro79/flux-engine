@@ -1,0 +1,8 @@
+# The leader and the witness die together. The last copy cannot know whether it may go on
+# alone, so it must stop trading rather than guess. This one is meant to end in STOPPED.
+tape     made-up, seed 7
+setup    two copies, memory
+speed    1
+allow    trading stops for 1 s
+
+09:30:15      kill the leader and the witness, back after 3 s
