@@ -43,6 +43,9 @@ jobs:
       - name: The same for the exchange
         if: (success() || failure()) && matrix.part == 'programs'
         run: python3 tests/venue.py
+      - name: The live page says only what is true
+        if: (success() || failure()) && matrix.part == 'programs'
+        run: python3 tests/live.py
       - name: The same for the pair
         if: (success() || failure()) && matrix.part == 'pair'
         run: python3 tests/pair.py

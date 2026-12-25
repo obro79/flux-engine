@@ -36,9 +36,10 @@ function showMarket(s) {
   });
   put($("delay-half"), span(m?.delay_us.half));
   put($("delay-most"), span(m?.delay_us.most));
-  put($("messages"), whole(Math.max(...s.parts.recorder.map((r) => r.per_second ?? 0))));
+  put($("messages"), whole(Math.max(...s.parts.recorder.map((r) => r.per_second ?? 0)) || null));
   put($("checked"), whole(m?.checked));
   put($("wrong"), whole(m?.wrong));
+  $("wrong").parentNode.dataset.tone = m?.wrong ? "bad" : "";
   const coins = $("coins");
   if (!coins.children.length)
     for (const coin of s.coins) {
@@ -72,7 +73,7 @@ function showVenue(s) {
 const TONE = { Working: "", Leading: "", Following: "", Stopped: "bad", "Saving nothing": "bad", "Not answering": "bad" };
 function showParts(side, parts, fact, count) {
   const box = $(`${side}-parts`);
-  while (box.children.length < 2) {
+  while (box.children.length < parts.length) {
     const part = box.appendChild(document.createElement("div"));
     part.className = "part";
     part.innerHTML = '<b></b><span class="state"></span><span class="fact"></span><span class="count"></span>';
@@ -80,7 +81,7 @@ function showParts(side, parts, fact, count) {
   parts.forEach((p, i) => {
     const box_ = box.children[i];
     box_.dataset.tone = TONE[p.state] ?? "mend";
-    [p.name, p.state, fact, count(p)].forEach((text, k) => put(box_.children[k], text));
+    [p.name, p.state, ...(i < 2 ? [fact, count(p)] : [])].forEach((text, k) => put(box_.children[k], text));
   });
 }
 function showMoment(side, m) {
@@ -93,22 +94,41 @@ function showMoment(side, m) {
 
 const PHASE = { starting: "Starting the programs.", running: "Live on this laptop" };
 let why = "Not connected. Start it with: make live"; // Or what the last state said.
+// Nothing here gets older than a second, also when no word comes from the server.
+const OLD_MS = 1000;
+const timer = {};
+const later = (name, ms, act) => (timer[name] = setTimeout(act, ms));
+function hear(s) {
+  let last = s;
+  show(s);
+  Object.values(timer).forEach(clearTimeout);
+  if (s.phase === "ended") return;
+  for (const side of ["market", "venue"]) later(side, OLD_MS - (s[side]?.age_ms ?? 0), () => show((last = { ...last, [side]: null })));
+  later("all", OLD_MS, () => show(silent(s)));
+}
+function silent(s) {
+  const words = { tone: "mend", text: "–", first_ms: null, busy: true };
+  const unknown = (parts) => parts.map((p) => ({ name: p.name, state: "Not known" }));
+  const parts = s.parts && { recorder: unknown(s.parts.recorder), leader: unknown(s.parts.leader) };
+  return { ...s, why: "This page has heard nothing for a second.", parts, market: null, venue: null, moments: { recorder: words, leader: words } };
+}
 function show(s) {
   document.body.dataset.phase = s.phase;
   put($("status"), s.why ?? PHASE[s.phase]);
-  if (s.why) why = s.why;
+  if (s.phase === "ended") why = s.why;
   if (!s.parts) return;
   put($("prices"), s.recorded ? "Left: recorded prices, played again. Right: made up" : "All prices here are made up");
   showMarket(s);
   showVenue(s);
-  showParts("recorder", s.parts.recorder, "First with the message", (p) => (p.share === null ? "–" : `${p.share}%`));
+  showParts("recorder", s.parts.recorder, "Its copy was first", (p) => ((p.share ?? null) === null ? "–" : `${p.share}%`));
   showParts("leader", s.parts.leader, "Entries in its log", (p) => whole(p.entries));
   for (const side of ["recorder", "leader"]) showMoment(side, s.moments[side]);
 }
 
 const line = new EventSource("/live");
-line.onmessage = (e) => show(JSON.parse(e.data));
+line.onmessage = (e) => hear(JSON.parse(e.data));
 line.onerror = () => {
+  Object.values(timer).forEach(clearTimeout);
   document.body.dataset.phase = "gone";
   put($("status"), why);
 };

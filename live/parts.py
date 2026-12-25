@@ -61,11 +61,14 @@ class Prices:
         self.at = 1  # The next change to use.
         self.book = ({}, {})
         self.trades = deque(maxlen=12)
+        self.level = 0  # When no change was missing.
 
     def read(self):
         f = self.follower
         if f.error:
             raise f.error
+        if f.next > f.newest:
+            self.level = programs.now_ns()
         changes = [venue.CHANGE.unpack(f.changes[n]) for n in range(self.at, f.next)]
         # Several changes can come from one order. Up to the last of them the book is half way.
         while changes and not changes[-1][2]:
@@ -80,6 +83,10 @@ class Prices:
             self.at += 1
         for n in range(self.at - 60_000, self.at - 50_000):  # Long done with. A copy can not come this late.
             f.changes.pop(n, None)
+
+    def behind_ms(self):
+        """Since every change that the exchange had sent was here."""
+        return (programs.now_ns() - self.level) / 1e6
 
     def age_ms(self):
         """Since the machine that leads last said that it does."""
@@ -135,7 +142,7 @@ class Parts(programs.Run):
     def watch_coin(self, coin):
         """Another coin means another look.cpp, which begins at the last checkpoint."""
         old = self.up.get("look")
-        self.coin, self.seen = coin, None  # Its newest line.
+        self.coin, self.looked = coin, None  # Its newest line. Not `seen`, which is what Run keeps for view().
         self.answers, self.delays = [], []  # Its last answers, and the delays of those that were measured, in us.
         self.commands["look"] = ["look", "--dir", self.dir, "--coin", str(coin)]
         self.start("look", stdout=subprocess.PIPE)
@@ -148,7 +155,9 @@ class Parts(programs.Run):
         new = line.pop("answers")
         self.answers = (self.answers + new)[-3000:]
         self.delays = (self.delays + [(seen - sent) / 1000 for sent, seen, _, measured in new if measured])[-5000:]
-        self.seen = line
+        # An engine with one message left to do says that it is not ready. So keep when it last was.
+        old = self.looked or {"ready": 0}
+        self.looked = line | {"ready": line["beat"] if line["ready"] else old["ready"]}
 
     def heard_from_traders(self, line):
         self.took = (self.took + line["took_us"])[-2000:]
@@ -157,6 +166,11 @@ class Parts(programs.Run):
     def follow_again(self, name):
         """Reads that machine's log from its beginning. One that starts again may have to write it anew."""
         self.released[name] = Released(self.dir / str(MACHINES.index(name)), "R")
+
+    def bring_back(self, name):
+        if name in MACHINES:
+            self.follow_again(name)
+        self.start(name)
 
     def read_machines(self):
         with self.reading:
@@ -181,6 +195,19 @@ class Parts(programs.Run):
         leader = self.leader()
         return leader is not None and "both copies agree" in self.roles()[leader][1]
 
+    def witness(self):
+        """Without its vote the other machine can not take over. The leader hears it 50 times a second."""
+        if not self.alive("witness"):
+            return "Stopped"
+        if not (leader := self.leader()):
+            return "Waiting"
+        return "Not answering" if "no witness" in self.roles()[leader][1].lower() else "Working"
+
+    def sent(self):
+        """How many messages the exchange sent, as far as either log shows. A market's messages have numbers."""
+        a, b = self.read().values()
+        return sum(map(max, a.number, b.number))
+
     def check_told(self, machines):
         """Was everything that a trader was told really kept?
 
@@ -189,6 +216,7 @@ class Parts(programs.Run):
         follows from it. The first must be a beginning of the second, byte for byte.
         """
         size, missing, logs = venue.REPORT.size, set(), []
+        at = time.time()
         told = {int(f.name.split("-")[1]): f.read_bytes() for f in self.dir.glob("told-*")}
         time.sleep(0.2)  # A machine may answer a moment before it writes the order into this log.
         end = max(self.read_machines()[name].seq for name in machines)
@@ -201,11 +229,11 @@ class Parts(programs.Run):
                 logs.append((rig.dir / "truth.commands").read_bytes())
             for who, reports in told.items():
                 kept = b"".join(venue.REPORT.pack(*r) for r in rig.reports[who][: len(reports) // size])
-                at = range(0, len(reports), size)
-                missing |= {(who, n) for n in at if reports[n : n + size] != kept[n : n + size]}
+                places = range(0, len(reports), size)
+                missing |= {(who, n) for n in places if reports[n : n + size] != kept[n : n + size]}
         shortest = min(map(len, logs))
         same = all(log[:shortest] == logs[0][:shortest] for log in logs)
-        return {"told": sum(map(len, told.values())) // size, "missing": len(missing), "same": same}
+        return {"told": sum(map(len, told.values())) // size, "missing": len(missing), "same": same, "at": at}
 
     def size(self):
         with contextlib.suppress(FileNotFoundError):  # One can be deleted as we look.
