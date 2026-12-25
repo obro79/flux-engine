@@ -24,9 +24,9 @@ UNSEEN = {}
 def run(box):
     """[(case, what was wrong or None, states)], or one line if the program did not get to its end."""
     try:
-        ran = subprocess.run([box / "build/every_order"], capture_output=True, text=True, timeout=1200)
+        ran = subprocess.run([box / "build/every_order"], capture_output=True, text=True, timeout=900)
     except subprocess.TimeoutExpired:
-        return [("all", "not done after 20 minutes", 0)]
+        return [("all", "not done after 15 minutes", 0)]
     if ran.returncode not in (0, 1):
         return [("all", "the program crashed", 0)]
     cases = re.findall(r"^(\d)\. [^:]*: (.*)\n  limits.*\n  (\d+) states", ran.stdout, re.M)
