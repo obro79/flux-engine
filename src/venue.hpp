@@ -326,6 +326,7 @@ class RepairNode : public Node {
     for (auto& m : md_) keep(m);
   }
   u64 changes() const { return last_; }
+  const std::vector<Md>& last_changes() const { return md_; }  // Those of the last order. A mark makes none.
   // As in VenueNode.
   template <class Io>
   void carry(Io& io) {

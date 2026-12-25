@@ -19,22 +19,38 @@
 // --store memory   It waits until both have it in memory that outlives the program.
 //                  Much faster. Survives the loss of either machine, but not of both
 //                  at once: then the exchange stays down, rather than forget quietly.
+//
+// So that it can run all day, a thread takes snapshots as in venue.cpp, and what they cover
+// is forgotten. What stays, give or take a file or two:
+//   in memory  the orders since the last snapshot, or --behind-mb of them while the other
+//              machine lacks some. If it lacks more it gets a snapshot. --keep-reports for
+//              each trader and --keep-changes.
+//   on disk    two snapshots, and the journal and R since the older one. And --keep-mb of R
+//              before that, for programs that read it from outside.
+// Both machines should have the same options.
+#include <mutex>
 #include <random>
 
 #include "pair_net.hpp"
 #include "safe.hpp"
+#include "safe_files.hpp"
 #include "venue_io.hpp"
 using namespace flux;
 
 namespace {
 struct Real : pair::Outside {
   Door door;
+  Shelf shelf;
   int port_a, port_b, udp = multicast_sender();
   i64 due = 0;
   u64 unsent = 0;
 
   Real(NodeId me, pair::Journal& journal, const Args& a)
-      : Outside(me, journal, a.str("listen"), a.str("peers")), door(int(a.num("port")), command_size, false), port_a(int(a.num("feed-port-a"))), port_b(int(a.num("feed-port-b"))) {}
+      : Outside(me, journal, a.str("listen"), a.str("peers")), door(int(a.num("port")), command_size, false), shelf(a.str("dir"), u64(a.num("keep-mb")) << 20), port_a(int(a.num("feed-port-a"))), port_b(int(a.num("feed-port-b"))) {}
+  ~Real() { close(udp); }
+  void keep(u64 seq, std::string_view whole) override { shelf.keep(seq, whole); }
+  std::string kept(u64 seq, size_t from, size_t most) override { return shelf.kept(seq, from, most); }
+  void keep_only(const std::vector<u64>& needed) override { shelf.keep_only(needed); }
   void wake_at(i64 t) override { Outside::wake_at(due = t); }
   void flush() override {
     door.flush();  // Answers do not wait for the disk.
@@ -59,6 +75,19 @@ struct Peers : Node {
   }
   void wake(World& w) override { venue.wake(w); }
 };
+// Snapshots on their way from the thread that takes them to the one that runs the pair.
+struct Finished {
+  std::mutex m;
+  std::vector<snapshot::Written> all;
+  void add(const snapshot::Written& w) {
+    const std::lock_guard g(m);
+    all.push_back(w);
+  }
+  std::vector<snapshot::Written> take() {
+    const std::lock_guard g(m);
+    return std::exchange(all, {});
+  }
+};
 // Without syncs, a machine that has restarted may lack the end of its journal, and
 // nothing shows how much. So it must not use it, and starts as if its disk were new:
 // it may not vote or lead until the other machine has filled it. (Rule 7 of the
@@ -70,9 +99,15 @@ bool lost_its_end(const std::string& dir, bool memory) {
   if (std::filesystem::exists(note)) {
     char text[32]{};
     if (read(File(note, O_RDONLY).fd, text, sizeof text - 1) < 0) fail("read " + note);
-    lost = text != now && std::filesystem::exists(journal);
+    lost = text != now && !pair::journal_parts(journal).empty();
   }
-  if (lost) std::filesystem::rename(journal, journal + "-before-" + now);  // Before the new note, or a kill between the two would hide it.
+  if (lost) {  // Before the new note, or a kill between the two would hide it.
+    std::vector<std::filesystem::path> older;
+    for (auto& e : std::filesystem::directory_iterator(dir))
+      if (const std::string f = e.path().filename().string(); f.starts_with("journal") && f.find("-before-") != f.npos && !f.ends_with("-before-" + now)) older.push_back(e.path());
+    for (auto& f : older) std::filesystem::remove(f);  // One is enough to look at.
+    for (u64 part : pair::journal_parts(journal)) std::filesystem::rename(pair::journal_path(journal, part), pair::journal_path(journal, part) + "-before-" + now);
+  }
   if (memory) {
     const std::string made = note + ".new";
     {
@@ -84,50 +119,40 @@ bool lost_its_end(const std::string& dir, bool memory) {
   }
   return lost;
 }
-}  // namespace
 
-int main(int argc, char** argv) try {
-  Args args(argc, argv,
-            {{"id", ""}, {"dir", ""}, {"listen", ""}, {"peers", ""}, {"new", "no"}, {"rejoin", "no"}, {"beat-ms", "20"}, {"quiet-ms", "200"}, {"store", "disk"}, {"file-mb", "64"}, {"max-mb", "4096"},
-             {"port", "7101"}, {"repair-port", "7102"}, {"feed-port-a", "7103"}, {"feed-port-b", "7104"}});
-  stop_on_signals();
+// One life of the machine. It ends when somebody stops it, or with StartAgain when a snapshot
+// came from the other machine. Then the next one begins with what is on the disk, as always.
+void live(const Args& args, bool blank_ok, pair::Config config) {
   const NodeId me = NodeId(args.num("id"));
-  if (me > 1) throw std::runtime_error("--id is 0 or 1. The witness is another program: pair --id 2");
-  pair::Config config;
-  config.beat = args.num("beat-ms") * 1'000'000;
-  config.quiet = args.num("quiet-ms") * 1'000'000;
-  config.max_bytes = size_t(args.num("max-mb")) << 20;
   const bool memory = args.str("store") == "memory";
-  if (!memory && args.str("store") != "disk") throw std::runtime_error("--store is disk or memory");
-
-  need_files(2 * Door::kMost + 64);
   const std::string dir = args.str("dir");
-  std::filesystem::create_directories(dir);
-  const Lock only(dir, "safe", "another program runs in " + dir);  // Before anything in there is changed.
-  const bool lost = lost_its_end(dir, memory), rejoin = args.yes("rejoin") || lost;
-  if (lost) fprintf(stderr, "safe %u: this machine was restarted, and its journal was not synced. It starts with a blank one. The old one is kept\n", me);
-  std::random_device random;
-  while (rejoin && !config.blank) config.blank = u64(random()) << 32 | random();
-  pair::Journal journal(dir + "/journal", args.yes("new") || rejoin, !memory);
+  pair::Journal journal(dir + "/journal", blank_ok, !memory);
   Real world(me, journal, args);
-  SafeVenue venue(me, config);
+  SafeVenue venue(me, config, kMaxOrders, 10'000, u64(args.num("keep-reports")));
   venue.start(world, journal.stored);
   journal.stored = {};
   if (!memory) std::filesystem::remove(dir + "/not-synced");  // It is now.
   const u64 file_bytes = u64(args.num("file-mb")) << 20;
-  pair::mend_released_log(dir, venue.pair(), file_bytes);
-  LogWriter log(dir, 'R', file_bytes);
+  auto saved = venue.take_saved();
+  const Place from = saved ? saved->at : Place{};
+  pair::mend_released_log(dir, venue.pair(), file_bytes, from, saved ? saved->last : "");
+  LogWriter log(dir, 'R', file_bytes, from);
   // The session this program began, for the repair service: it answers for no other.
   std::atomic<i64> mine{0};
-  Repair helper(int(args.num("repair-port")), dir, 'R', [&](const Rec&, const Command& c) { return c.t == mine; });
-  fprintf(stderr, "safe %u: started with %llu records\n", me, (unsigned long long)venue.pair().last());
+  const size_t changes = size_t(args.num("keep-changes"));
+  Repair helper(int(args.num("repair-port")), dir, 'R', [&](const Rec&, const Command& c) { return c.t == mine; }, saved, changes);
+  Finished finished;
+  snapshot::Choice choice{u64(args.num("keep-reports")), changes, args.num("snapshot-ms") * 1'000'000, false};
+  choice.hand_over = [&](const snapshot::Written& w) { finished.add(w); };
+  fprintf(stderr, "safe %u: started with %llu records, %llu of them from a snapshot\n", me, (unsigned long long)venue.pair().last(), (unsigned long long)venue.pair().begin());
+  Snapshots snapshots(dir, 'R', std::move(saved), choice, helper, [](const char*) {});
 
   // A connection is logged in, or about to be, or it is told why not and closed.
-  auto take = [&](NodeId from, std::string_view m) {
+  auto take = [&](NodeId from_whom, std::string_view m) {
     Command c;
     memcpy(&c, m.data(), sizeof c);
-    venue.receive(world, from, m);
-    if (!venue.keeps(from, c)) throw std::invalid_argument("not logged in");
+    venue.receive(world, from_whom, m);
+    if (!venue.keeps(from_whom, c)) throw std::invalid_argument("not logged in");
   };
   Peers peers(venue);
   pair::Status status;
@@ -140,9 +165,47 @@ int main(int argc, char** argv) try {
     while (log.seq() < venue.applied()) pair::add_released(log, venue.pair());
     log.tidy();
     world.door.flush();
+    world.shelf.reads = helper.file();
+    for (auto& w : finished.take()) venue.have_snapshot(world, w.at.seq, w.size, w.sum);
     status.look(venue.pair(), config.quiet);
     if (std::string what = venue.take_refusal(); !what.empty()) world.complain(what);
   }
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Args args(argc, argv,
+            {{"id", ""}, {"dir", ""}, {"listen", ""}, {"peers", ""}, {"new", "no"}, {"rejoin", "no"}, {"beat-ms", "20"}, {"quiet-ms", "200"}, {"store", "disk"}, {"file-mb", "64"}, {"max-mb", "4096"},
+             {"port", "7101"}, {"repair-port", "7102"}, {"feed-port-a", "7103"}, {"feed-port-b", "7104"},
+             {"keep-reports", "100000"}, {"keep-changes", "1048576"}, {"snapshot-ms", "1000"}, {"keep-mb", "1024"}, {"behind-mb", "1024"}});
+  stop_on_signals();
+  const NodeId me = NodeId(args.num("id"));
+  if (me > 1) throw std::runtime_error("--id is 0 or 1. The witness is another program: pair --id 2");
+  pair::Config config;
+  config.beat = args.num("beat-ms") * 1'000'000;
+  config.quiet = args.num("quiet-ms") * 1'000'000;
+  config.max_bytes = size_t(args.num("max-mb")) << 20;
+  config.keep_bytes = size_t(args.num("behind-mb")) << 20;
+  config.part_bytes = size_t(args.num("file-mb")) << 20;  // As R: a snapshot is taken for each file of that.
+  if (args.num("keep-reports") < 1 || args.num("keep-changes") < 1) throw std::runtime_error("at least 1 has to be kept");
+  if (args.num("max-mb") < 4 * args.num("file-mb")) fprintf(stderr, "safe %u: --max-mb is small. The log can be full before a snapshot lets anything go\n", me);
+  const bool memory = args.str("store") == "memory";
+  if (!memory && args.str("store") != "disk") throw std::runtime_error("--store is disk or memory");
+
+  need_files(2 * Door::kMost + 64);
+  const std::string dir = args.str("dir");
+  std::filesystem::create_directories(dir);
+  const Lock only(dir, "safe", "another program runs in " + dir);  // Before anything in there is changed.
+  const bool lost = lost_its_end(dir, memory), rejoin = args.yes("rejoin") || lost;
+  if (lost) fprintf(stderr, "safe %u: this machine was restarted, and its journal was not synced. It starts with a blank one. The old one is kept\n", me);
+  std::random_device random;
+  while (rejoin && !config.blank) config.blank = u64(random()) << 32 | random();
+  for (bool blank_ok = args.yes("new") || rejoin;; blank_ok = false, config.blank = 0) try {
+      live(args, blank_ok, config);
+      break;
+    } catch (const StartAgain&) {
+      fprintf(stderr, "safe %u: took a snapshot from the other machine, and starts again with it\n", me);
+    }
   return 0;
 } catch (const std::exception& e) {
   fprintf(stderr, "safe: %s\n", e.what());

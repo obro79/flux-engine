@@ -62,11 +62,19 @@ class Outside : public World {
   i64 now() override { return now_ns(); }
   void wake_at(i64 t) override { due_ = t; }
   void append(std::string_view r) override { journal_.add(r); }
+  void append_part(std::string_view first) override { journal_.add_part(first); }
+  void keep_parts(size_t n) override { journal_.keep_parts(n); }
   void flush() override {
     i64 from = now();
     journal_.flush();
     // Nothing can be promised meanwhile, so a slow disk looks like a slow pair. Say which it is.
     if (i64 took = now() - from; took > 100'000'000) fprintf(stderr, "pair %u: the disk took %lld ms\n", me_, (long long)(took / 1'000'000));
+  }
+  Outside(const Outside&) = delete;
+  ~Outside() {
+    close(listener_);
+    for (auto& p : peer_) p.link.hang_up();
+    for (auto& a : accepted_) a->hang_up();
   }
   // Each node sends on connections it dialed and listens on ones it accepted.
   // Clients only dial, so their answers go back the way they came.

@@ -40,7 +40,7 @@ inline Command command_in(const Rec& r, const char* payload) {
 }  // namespace flux
 
 namespace flux::snapshot {
-inline constexpr u64 kMagic = 0x31305356584c4600;  // Change it when anything in a snapshot changes, or what the exchange does with a command.
+inline constexpr u64 kMagic = 0x32305356584c4600;  // Change it when anything in a snapshot changes, or what the exchange does with a command.
 
 // The two ways through carry(). Only types without hidden gaps go in, so the same
 // state always gives the same bytes. The tests compare states that way.
@@ -93,6 +93,13 @@ void put_into(N& node, std::string_view state) {
 struct Saved {
   Place at;  // The last record it includes.
   std::string venue, repair;
+  std::string last;  // That record as it stands in the log. A machine that gets this from another one goes on after it.
+};
+// Which file it is: any other one, or a damaged one, has another sum.
+struct Written {
+  Place at;
+  u64 size;
+  u32 sum;
 };
 // A test may stop everything after any step.
 using Step = std::function<void(const char*)>;
@@ -113,33 +120,51 @@ inline std::vector<u64> all(const std::string& dir, char name) {
   return found;
 }
 
-inline void save(const std::string& dir, char name, const Saved& s, const Step& step) {
+// Its own checksum comes first. At the end it would make the checksum of the whole file the same for all files.
+inline Written save(const std::string& dir, char name, const Saved& s, const Step& step) {
   const Map full = map_log(log_path(dir, name, s.at.file));
   if (!full) fail("open a log file to save it");
   full.save(0, full.size(), full.fd());
   step("log-saved");
+  Rec r;
+  if (!good_head(full, s.at.offset, r)) throw std::runtime_error("its last record is not in the log");
+  const std::string_view last(full.data() + s.at.offset, record_size(r.len));
   Writer head;
-  head(kMagic), head(s.at), head(u64(s.venue.size())), head(u64(s.repair.size()));
+  head(kMagic), head(s.at), head(u64(s.venue.size())), head(u64(s.repair.size())), head(u64(last.size()));
+  const std::string_view parts[]{head.out, s.venue, s.repair, last};
   u32 sum = 0;
-  for (std::string_view part : {std::string_view(head.out), std::string_view(s.venue), std::string_view(s.repair)}) sum = crc32(part.data(), part.size(), sum);
+  for (auto part : parts) sum = crc32(part.data(), part.size(), sum);
+  Written w{s.at, sizeof sum, crc32(&sum, sizeof sum)};
   const std::string path = path_of(dir, name, s.at.seq), unnamed = path_of(dir, name, 0) + ".new";
   {
     const File file(unnamed, O_RDWR | O_CREAT | O_TRUNC);
-    for (std::string_view part : {std::string_view(head.out), std::string_view(s.venue), std::string_view(s.repair), bytes(sum)})
-      while (!part.empty()) {
-        const ssize_t n = write(file.fd, part.data(), std::min<size_t>(part.size(), 1 << 30));  // macOS takes less than 2 GB at once.
-        if (n < 0 && errno != EINTR) fail("write " + unnamed);
-        part.remove_prefix(size_t(std::max<ssize_t>(n, 0)));
-      }
+    write_all(file.fd, bytes(sum), unnamed);
+    for (auto part : parts) write_all(file.fd, part, unnamed), w.size += part.size(), w.sum = crc32(part.data(), part.size(), w.sum);
     step("written");
     sync_disk(file.fd);
   }
   step("saved");
   put_in_place(unnamed, path);
   step("named");
+  return w;
 }
 
-// Reads one. Throws if it is not whole or does not belong to this log. A log is only
+// Reads one from the bytes of its file. Throws if it is not whole.
+inline Saved unpack(std::string_view all) {
+  Reader r{all};
+  Saved s;
+  u32 sum;
+  if (all.size() < sizeof sum) throw std::runtime_error("it is damaged");
+  r(sum);
+  if (crc32(r.in.data(), r.in.size()) != sum) throw std::runtime_error("it is damaged");
+  u64 magic, venue, repair, last;
+  r(magic);
+  if (magic != kMagic) throw std::runtime_error("another version of this program wrote it");
+  r(s.at), r(venue), r(repair), r(last);
+  s.venue = r.in.substr(0, venue), s.repair = r.in.substr(venue, repair), s.last = r.in.substr(venue + repair, last);
+  return s;
+}
+// Reads one from its file, and checks that it belongs to this log. A log is only
 // ever added to or cut, so if the last record that the snapshot includes is still
 // there, then so is everything before it.
 inline Saved load(const std::string& dir, char name, u64 seq) {
@@ -153,18 +178,7 @@ inline Saved load(const std::string& dir, char name, u64 seq) {
     if (n <= 0) fail("read it");
     at += size_t(n);
   }
-  Reader r{all};
-  Saved s;
-  u32 sum;
-  if (all.size() < sizeof sum) throw std::runtime_error("it is damaged");
-  memcpy(&sum, all.data() + all.size() - sizeof sum, sizeof sum);
-  r.in.remove_suffix(sizeof sum);
-  if (crc32(r.in.data(), r.in.size()) != sum) throw std::runtime_error("it is damaged");
-  u64 magic, venue, repair;
-  r(magic);
-  if (magic != kMagic) throw std::runtime_error("another version of this program wrote it");
-  r(s.at), r(venue), r(repair);
-  s.venue = r.in.substr(0, venue), s.repair = r.in.substr(venue, repair);
+  const Saved s = unpack(all);
   LogReader(dir, name, s.at).resume();  // Throws if its record is not there.
   return s;
 }
@@ -208,6 +222,9 @@ struct Choice {
   i64 every;       // No two snapshots begin within this many ns. 0: one for each log file, for tests.
   bool delete_logs;
   u32 orders = kMaxOrders;  // Room in the book. The tests need less.
+  // On two machines the pair decides when an old one may go, and so it has to know of each new
+  // one. Then nothing is deleted here.
+  std::function<void(const Written&)> hand_over = {};
 };
 // Follows the log with nodes of its own and takes the snapshots.
 class Taker {
@@ -227,6 +244,7 @@ class Taker {
       : dir_(dir), name_(name), choice_(choice), step_(step), saved_(from ? from->at : Place{}), log_(dir, name, saved_) {
     if (!from) return;
     put_into(venue_, from->venue), put_into(repair_, from->repair);
+    if (choice.hand_over) return;
     if (const auto s = newest(dir, name, saved_.seq)) older_ = s->at;
   }
   // Takes in the next record, or returns false if there is none yet.
@@ -242,9 +260,10 @@ class Taker {
         if (older_.seq) delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, step_);
         const i64 began = now_ns();
         due_ = began + choice_.every;
-        save(dir_, name_, {before, state_of(venue_), state_of(repair_)}, step_);
+        const Written w = save(dir_, name_, {before, state_of(venue_), state_of(repair_), {}}, step_);
         older_ = std::exchange(saved_, before);
-        delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, step_);
+        if (choice_.hand_over) choice_.hand_over(w), older_ = {};
+        else delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, step_);
         // Then reads on for as long as that took. If saving takes longer than filling a file,
         // and we did it after each one, we would fall behind for ever.
         const i64 now = now_ns();

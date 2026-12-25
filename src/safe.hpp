@@ -36,10 +36,14 @@
 // If the lead is lost, what was put forward may be dropped or may still happen.
 // Nobody was told either. Traders send it again under the same number, and the
 // pair's log takes each number once.
+//
+// A snapshot is what this has worked out from the records up to one of them (see
+// venue_snapshot.hpp). The pair says when a start begins with one, and which.
 #pragma once
 #include "log.hpp"
 #include "pair.hpp"
 #include "venue.hpp"
+#include "venue_snapshot.hpp"
 
 namespace flux {
 class SafeVenue : public VenueNode {
@@ -54,12 +58,18 @@ class SafeVenue : public VenueNode {
     void wake_at(i64 t) override { due = t; }
     void append(std::string_view record) override { w->append(record); }
     void flush() override { w->flush(); }
+    void append_part(std::string_view piece) override { w->append_part(piece); }
+    void keep_parts(size_t n) override { w->keep_parts(n); }
+    void keep(u64 seq, std::string_view whole) override { w->keep(seq, whole); }
+    std::string kept(u64 seq, size_t from, size_t most) override { return w->kept(seq, from, most); }
+    void keep_only(const std::vector<u64>& all) override { w->keep_only(all); }
   } peers_{kExchange}, clients_{0};
   pair::Pair pair_;
   const u64 at_once_;  // Commands applied before it listens again.
   u64 applied_ = 0;  // Records of the pair's log that have happened here.
   u64 term_ = 0;     // The one we lead in, or 0.
   i64 mine_ = 0;     // The session we began in that term, or 0.
+  std::shared_ptr<const snapshot::Saved> saved_;  // What this start began with, if anything.
 
   // The pair keeps each client's records in order, without holes, once. So every
   // trader is two clients of it: one for orders, whose numbers are the trader's own,
@@ -80,7 +90,7 @@ class SafeVenue : public VenueNode {
       mine_ = 0;
       if (led) {
         // Later than all that is in the log, released or not.
-        Command mark = session_mark(next_time(peers_, pair_.last() ? command(pair_.last()).t : 0));
+        Command mark = session_mark(next_time(peers_, pair_.last() > pair_.begin() ? command(pair_.last()).t : 0));
         mine_ = mark.t;
         put_forward(peers_, mark);
       }
@@ -101,7 +111,7 @@ class SafeVenue : public VenueNode {
 
  public:
   // 10,000 commands take about a millisecond.
-  SafeVenue(NodeId me, pair::Config config, u32 orders = kMaxOrders, u64 at_once = 10'000) : VenueNode(orders), pair_(me, config), at_once_(at_once) {}
+  SafeVenue(NodeId me, pair::Config config, u32 orders = kMaxOrders, u64 at_once = 10'000, u64 reports = ~u64(0)) : VenueNode(orders, reports), pair_(me, config), at_once_(at_once) {}
 
   // Records are stored as a recorder stores them, so whatever reads a log can read ours.
   static std::string stored(const Command& c) {
@@ -124,6 +134,19 @@ class SafeVenue : public VenueNode {
   void start(World& w, std::string_view disk) override {
     begin(w);
     pair_.start(peers_, disk);
+    if (const u64 seq = pair_.begin()) {
+      saved_ = std::make_shared<const snapshot::Saved>(snapshot::unpack(w.kept(seq, 0, ~size_t(0))));
+      snapshot::put_into(static_cast<VenueNode&>(*this), saved_->venue);
+      applied_ = seq;
+    }
+    end(w);
+  }
+  // Taken once: it can be large.
+  std::shared_ptr<const snapshot::Saved> take_saved() { return std::move(saved_); }
+  // The World keeps a new snapshot of all up to that record, which has happened here.
+  void have_snapshot(World& w, u64 seq, u64 size, u32 sum) {
+    begin(w);
+    if (seq > pair_.begin()) pair_.have_snapshot(peers_, seq, size, sum);
     end(w);
   }
   void receive(World& w, NodeId from, std::string_view message) override {
