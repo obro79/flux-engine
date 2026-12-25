@@ -1,6 +1,6 @@
 """Plants the bugs of pair_bugs.py that are in the rules, and says which of them every_order finds.
 
-    python3 tests/every_order_bugs.py             every bug: about an hour on 4 cores
+    python3 tests/every_order_bugs.py             every bug: 43 minutes on 4 cores
     python3 tests/every_order_bugs.py vote note   only bugs whose name has one of these words
 
 UNSEEN says which it cannot find, and why. This fails if that list is wrong, either way.
@@ -17,10 +17,10 @@ from pair_bugs import BUGS, plant  # noqa: E402
 SLOWER = "It can only make things slower or stop them, and every_order does not look at that. "
 UNSEEN = {
     "does not look at a newer note that is shown": SLOWER + "A voter says no more often, as if its vote was lost.",
-    "a dropped record cannot come again": "To do harm it needs two records of one client, one of the other, and three terms.",
+    "a dropped record cannot come again": "From reading only: to do harm it needs two records of one client, one of the other, and three terms.",
     "synced mark written before the sync": "The mark is only for finding damage on a disk, and here no disk is damaged.",
-    "all new disks get the same name": "It needs two blank disks.",
-    "does not notice that a new disk was replaced again": "It needs two blank disks.",
+    "all new disks get the same name": "It needs two blank disks and four notes. `every_order 2 4 1 0 2 0` finds it, in 16 minutes.",
+    "does not notice that a new disk was replaced again": "It needs two blank disks. `every_order 2 3 1 0 2 0` does not find it, and more notes did not fit in 14 GB.",
     "does not store that the disk was refilled": SLOWER + "The copy does not vote or lead for longer than it has to.",
     "helps to replace a leader it can hear": SLOWER + "And no poll is sent here: a copy may stand for election at any moment.",
     "what a silent copy confirmed before still counts": "It needs a disk that loses what it said it had synced. Here only a blank disk does.",
