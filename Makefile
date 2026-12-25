@@ -47,6 +47,9 @@ tsan:
 # The failure simulator: checks itself, then the pair, then the exchange, then one on the other.
 sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed $(OUT)/sim_safe
 	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000 && $(OUT)/sim_safe --runs 3000
+# Every order of events, for small cases of the pair's rules. Needs 4 cores and 8 GB to be done in 2 minutes.
+every-order: $(OUT)/every_order
+	$(OUT)/every_order
 # Breaks the simulator one line at a time. Its own test has to notice each time.
 sim-planted:
 	python3 tests/sim_planted.py
@@ -57,4 +60,4 @@ live: all $(OUT)/look
 	python3 live/show.py $(if $(RECORDING),--recording "$(RECORDING)")
 clean:
 	rm -rf build build-asan build-tsan
-.PHONY: all tests check tsan clean sim sim-planted demo live fuzz
+.PHONY: all tests check tsan clean sim every-order sim-planted demo live fuzz

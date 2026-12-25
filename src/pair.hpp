@@ -332,8 +332,11 @@ class Pair : public Node {
     if (m.blank != blank_) {
       // What the old disk confirmed is gone. And only a confirmation that the
       // witness gives from now on counts, so write the note again.
+      // This may also be a late word from before the disk was replaced. We cannot tell,
+      // so start again with that too: what the blank one had confirmed is not its own.
       blank_ = m.blank;
-      if (blank_) lose_place(), write_note(w, me_);
+      lose_place();
+      if (blank_) write_note(w, me_);
     }
     answered_ = std::max(answered_, m.asked);
     if (m.yes) {

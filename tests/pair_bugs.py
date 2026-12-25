@@ -67,7 +67,7 @@ BUGS = [
     ("a blank disk is let in half filled", RULES, "m.blank == state_.blank && m.note.only == kNobody", "m.blank == state_.blank"),
     ("a blank disk is let in without the witness", RULES, "!either && partner_counts() && match_", "!either && match_"),
     ("what a blank disk stores counts at once", RULES, "if (partner_counts()) released_", "released_"),
-    ("the lost disk's confirmations still count", RULES, "if (blank_) lose_place(), write_note(w, me_);", "if (blank_) write_note(w, me_);"),
+    ("the lost disk's confirmations still count", RULES, "      lose_place();\n      if (blank_) write_note(w, me_);", "      if (blank_) write_note(w, me_);"),
     ("all new disks get the same name", RULES, "state_.blank = config_.blank, save(w)", "state_.blank = config_.blank != 0, save(w)"),
     ("does not notice that a new disk was replaced again", RULES, "if (m.blank != blank_) {", "if (!m.blank != !blank_) {"),
     ("does not store that the disk was refilled", RULES, "state_.blank = 0, save(w);", "state_.blank = 0;"),

@@ -78,3 +78,12 @@ jobs:
         run: make -k -j4 all tests CXX=g++
       - name: Unit tests
         run: make check CXX=g++
+
+  every-order:
+    name: every order of events (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Try every order of events for small cases of the failover rules
+        run: make every-order CXX=clang++
