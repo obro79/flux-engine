@@ -622,7 +622,7 @@ void too_old() {
   // The trader of feed.hpp starts with nothing and needs all of it. It must stop and say
   // the true reason, unless its program chose to go on. Nobody told that program of its
   // first two orders, but it learns that they are open and which numbers they may have.
-  auto start = [&](Clicker& t) {
+  auto start = [&](TraderNode& t) {
     t.start(c, "");
     for (int i = 0; i < 3; i++) {
       w.out.clear(), venue.receive(w, 18, std::exchange(c.out, {}).back().second);
@@ -632,7 +632,8 @@ void too_old() {
       if (t.ready()) return;
     }
   };
-  Clicker stops(1, 1, 0, 20), goes_on(1, 1, 0, 20);
+  TraderNode stops(1);  // It was not asked, so it never goes on.
+  Clicker goes_on(1, 1, 0, 20);
   std::string why;
   try {
     start(stops);
