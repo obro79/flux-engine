@@ -36,7 +36,7 @@ struct Book {
   i64 stamp = 0;      // The exchange's own time for this state, in ns. Zero if it sends none.
   i64 heard = 0;      // When the recorder last got anything for this market, heartbeats included.
   i64 channel = -1;   // Bitfinex names a channel by number.
-  u64 src = 0;        // Fake exchange only: the last message heard.
+  u64 src = 0;        // The sender's own number for the last message. While it is 0, the engine asks for no new snapshot.
   int pdec = 0, qdec = 0;
 
   // Work saved from earlier messages. None of it is state: each entry holds the
@@ -53,8 +53,8 @@ struct Book {
     auto& v = side[s];
     // Finds the first level not worse than this price. Most changes are near the
     // best price, so if the last 64 levels hold it, look only there. Each step
-    // halves the range with arithmetic, not a jump the processor would have to
-    // guess, and half such guesses are wrong.
+    // halves the range. On ARM clang makes that arithmetic. On Intel it makes a
+    // jump that the processor has to guess, and half such guesses are wrong.
     const i64 sign = s ? -1 : 1, key = price * sign;
     size_t i = 0, n = v.size();
     if (n > 64 && v[n - 64].price * sign < key) i = n - 64, n = 64;
@@ -362,7 +362,7 @@ inline void advance(Book& b, u64 n) {
 
 inline Result kraken(Book& b, Cursor c, std::string_view asset) {
   if (!c.eat("{\"channel\":\"book\",\"type\":\"")) {
-    if (c.seek("\"success\":false")) throw Malformed{};
+    if (c.at("{\"channel\":\"book\"") || c.seek("\"success\":false")) throw Malformed{};
     return Result::Ignored;
   }
   auto type = c.until('"');
@@ -423,8 +423,9 @@ inline Result coinbase(Book& b, Cursor c, std::string_view asset) {
       c.need("{\"side\":\"");
       auto word = c.until('"');
       int s = word == "bid" ? 0 : word == "offer" ? 1 : throw Malformed{};
-      if (c.eat(",\"event_time\":\"")) c.until('"'), c.need(",");  // Not used. Stepping over it is quicker than searching past it.
-      c.need("\"price_level\":\"");
+      c.need(",\"event_time\":\"");
+      c.until('"');  // Not used. Stepping over it is quicker than searching past it.
+      c.need(",\"price_level\":\"");
       i64 p = c.decimal();
       c.need("\",\"new_quantity\":\"");
       put(b, snapshot, s, p, c.decimal());
@@ -433,6 +434,7 @@ inline Result coinbase(Book& b, Cursor c, std::string_view asset) {
     c.need("}");
     finish(b, snapshot);
   } while (c.eat(","));
+  c.need("]");  // Or an event was cut off, and no number would show it.
   b.stamp = stamp;
   return Result::Updated;
 }
@@ -484,7 +486,8 @@ inline void bitstamp_side(Book& b, Cursor& c, int s) {
 
 inline Result bitstamp(Book& b, Cursor c) {
   if (!c.eat("{\"data\":{\"timestamp\":\"")) {
-    if (c.seek("bts:error") || c.seek("bts:request_reconnect") || c.seek("bts:unsubscription")) throw Malformed{};
+    // Only news about the link has such a name. Anything else should have been a book.
+    if (!c.seek("\"event\":\"bts:") || c.at("error") || c.at("request_reconnect") || c.at("unsubscription")) throw Malformed{};
     return Result::Ignored;
   }
   c.find("\"microtimestamp\":\"");
@@ -575,6 +578,7 @@ inline Result apply(Book& b, const Rec& r, const char* payload) {
     return out;
   } catch (const Malformed&) {
     b.valid = false;
+    b.next = 0;  // Count again from the next message, or the snapshot that mends this is refused too.
     return Result::Bad;
   }
 }

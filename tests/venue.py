@@ -66,6 +66,23 @@ def call(port, who=0, buffer=None):
     return s
 
 
+def come_back(port, who):
+    """Logs in as a program that knows nothing. If the oldest reports are gone it is told so, and goes on without them.
+    Returns the connection, the welcome and all reports that are left."""
+    s = call(port)
+    s.sendall(command(LOGIN, 0, who))
+    hello = hear(s)
+    if hello.what == REFUSED:
+        assert hello.why == UNKNOWN_REPORT and hello.qty and gone(s), hello
+        s = call(port)
+        s.sendall(command(LOGIN, hello.qty, who, target=hello.previous))
+        hello = hear(s)
+    assert hello.what == WELCOME, hello
+    reports = [Report._make(r) for r in REPORT.iter_unpack(read(s, (hello.request - hello.qty) * REPORT.size))]
+    assert [r.number for r in reports] == list(range(hello.qty + 1, hello.request + 1))
+    return s, hello, reports
+
+
 def read(s, n):
     """Exactly n bytes."""
     parts = []
@@ -126,6 +143,8 @@ class Rig:
             self.ports += [name, port]
         self.errors = open(self.dir / "stderr", "w")
         self.watchers = {}
+        self.options = ()  # For the exchange, at every start, and for the replay.
+        self.graves, self.closed = None, False
         self.start()
 
     def run(self, program, *options, files="-Sn 256", **kw):
@@ -134,7 +153,31 @@ class Rig:
         return subprocess.Popen([str(x) for x in command], stderr=self.errors, **kw)
 
     def start(self, *options):
-        self.venue = self.run("venue", "--dir", self.dir / "log", "--file-mb", 1, *options)
+        self.venue = self.run("venue", "--dir", self.dir / "log", "--file-mb", 1, *self.options, *options)
+
+    def keep_deleted(self):
+        """From here on, log files and snapshots that the exchange deletes stay in another folder."""
+        self.graves = self.dir / "graves"
+        self.graves.mkdir()
+
+        def watch():
+            while not self.closed:
+                for f in (self.dir / "log").glob("V-*[gt]"):  # .log and .snapshot
+                    grave = self.graves / f.name
+                    try:
+                        if not grave.exists() or not grave.samefile(f):
+                            grave.unlink(missing_ok=True)
+                            os.link(f, grave)
+                    except FileNotFoundError:  # Deleted just now, and so not a new one.
+                        pass
+                time.sleep(0.01)
+
+        threading.Thread(target=watch, daemon=True).start()
+
+    def bring_back(self, chosen=lambda name: name.endswith(".log")):
+        for grave in self.graves.iterdir() if self.graves else ():
+            if chosen(grave.name) and not (self.dir / "log" / grave.name).exists():
+                os.link(grave, self.dir / "log" / grave.name)
 
     def ready(self):
         while True:
@@ -159,9 +202,10 @@ class Rig:
         return (self.dir / "stderr").read_text()[-2000:]
 
     def audit(self):
-        """Replays the log from nothing, with the exchange gone."""
-        command = [self.build / "venue", "--dir", self.dir / "log", "--audit", self.dir / "truth"]
-        out = subprocess.run(command, capture_output=True, text=True)
+        """Replays the log from nothing, with the exchange gone. The replay also checks every snapshot there is."""
+        self.bring_back()
+        command = [self.build / "venue", "--dir", self.dir / "log", "--audit", self.dir / "truth", *self.options]
+        out = subprocess.run([str(x) for x in command], capture_output=True, text=True)
         assert out.returncode == 0, out.stderr
         read = lambda name: (self.dir / f"truth.{name}").read_bytes()  # noqa: E731
         self.commands = collections.defaultdict(list)
@@ -181,6 +225,7 @@ class Rig:
         return json.loads(out.stdout)
 
     def close(self, keep):
+        self.closed = True
         for p in [self.venue, *self.watchers.values()]:
             if p.poll() is None:
                 p.kill()
@@ -378,6 +423,59 @@ def kill(rig, rnd):
     assert len(how) == 4, how
     counts = {"kills": how, "logins": sum(t.logins for t in crowd), "refused": sum(t.refused for t in crowd)}
     return {**counts, **settle(rig, crowd)}
+
+
+def snapshot(rig, rnd):
+    """Kill the exchange at every step of taking a snapshot and deleting old files, and ask for what is gone."""
+    rig.kill()
+    shutil.rmtree(rig.dir / "log", ignore_errors=True)
+    keep = 20_000
+    rig.options = ("--snapshot-ms", 0, "--delete-logs", "yes", "--keep-reports", keep, "--keep-changes", 50_000)
+    rig.start()
+    rig.keep_deleted()
+    rig.ready()
+    s = call(rig.port, 9)
+    for at in range(0, keep + 5000, 1000):
+        s.sendall(b"".join(command(CANCEL, at + i + 1, 9) for i in range(1000)))
+        answers(s, 1000)
+
+    def ask_for_all():
+        _, hello, reports = come_back(rig.port, 9)
+        assert (hello.qty, hello.request) == (5000, keep + 5000), hello
+        return reports
+
+    before = ask_for_all()
+    rig.watch("follower")
+    how = collections.Counter()
+    points = ["log-saved", "written", "saved", "named", "snapshot-deleted", "log-deleted", "after-log", "random"]
+
+    def during():
+        if point[0] == "random":
+            time.sleep(rnd.uniform(0.02, 0.5))
+            rig.kill()
+        else:
+            try:
+                rig.venue.wait(0.7)
+            except subprocess.TimeoutExpired:
+                return
+        how[point[0]] += 1
+        point[0] = min(points, key=lambda p: (how[p], rnd.random()))
+        die = () if point[0] == "random" else ("--die-at", point[0], "--die-on", rnd.randint(1, 3))
+        rig.start(*die)
+
+    point = ["random"]
+    crowd = play(rig, rnd, 150_000, during)
+    assert len(how) == len(points), how
+    if rig.venue.poll() is not None:
+        rig.start()
+    rig.ready()
+    assert ask_for_all() == before, "a trader heard something else after the restarts"
+    left = len(list((rig.dir / "log").glob("V-*.log")))
+    truth = settle(rig, crowd)
+    made = len(list((rig.dir / "log").glob("V-*.log")))
+    assert left < made / 2, f"{left} of {made} log files were still there"
+    assert truth["snapshots"] > 0 and "from a snapshot" in rig.log()
+    return {"kills": how, "log_files": [made, left], **truth}
 
 
 def lose(rig, rnd):
@@ -680,9 +778,12 @@ def power(rig, rnd):
     log, copy = rig.dir / "log", rig.dir / "disk"
     copy.mkdir()
     environment = {**os.environ, "DISK_COPY": str(copy)}
+    rig.options = ("--snapshot-ms", 0, "--delete-logs", "yes", "--keep-reports", 10_000, "--keep-changes", 10_000)
+    rig.keep_deleted()
 
     def start():
-        rig.venue = rig.run("venue_disk_copy", "--dir", log, "--file-mb", 1, env=environment, stdout=subprocess.DEVNULL)
+        options = ("--dir", log, "--file-mb", 1, *rig.options)
+        rig.venue = rig.run("venue_disk_copy", *options, env=environment, stdout=subprocess.DEVNULL)
         rig.ready()
 
     def say(n):
@@ -695,11 +796,8 @@ def power(rig, rnd):
     safe, cuts = 0, ("quiet", "busy", "quiet", "busy", "stopped")
     for when in cuts:
         start()
-        s = call(rig.port)
-        s.sendall(command(LOGIN, 0, 1))
-        hello = hear(s)
+        s, hello, _ = come_back(rig.port, 1)
         number, told = hello.order, [(0, hello.order)]
-        read(s, hello.request * REPORT.size)
         assert number >= safe, f"{safe - number} commands from before the last second are gone"
         # A little more than one file holds, and then so few that the next file is not full for a long time.
         for _ in range(12):
@@ -715,25 +813,38 @@ def power(rig, rnd):
         else:
             rig.kill()
             safe = max(n for t, n in told if t < time.time() - 1.5)  # Half a second for the disk itself.
-        for f in log.glob("V-*.log"):
+        rig.bring_back(lambda name: rnd.random() < 0.5)  # What was deleted may be back.
+        for f in log.glob("V-*[gt]"):
             saved = copy / str(f.stat().st_ino)
-            f.write_bytes((saved.read_bytes() if saved.exists() else b"").ljust(f.stat().st_size, b"\0"))
+            size = f.stat().st_size  # The copy can be longer: Linux gives a new file the number of a deleted one.
+            f.write_bytes((saved.read_bytes() if saved.exists() else b"")[:size].ljust(size, b"\0"))
             saved.write_bytes(f.read_bytes())
     start()
     time.sleep(0.2)
     rig.kill()
     truth = rig.audit()
     assert len(rig.commands[1]) == safe
-    # A file finished long ago that can not be read, or not all of it, is no power cut. Then it must not start.
+    # A file finished long ago that can not be read, or not all of it, is no power cut. Then it must not start,
+    # except from a snapshot, which has no need of that file.
     first = log / "V-00000001.log"
     first.chmod(0)
-    rig.venue = rig.run("venue", "--dir", log, "--file-mb", 1)
+    rig.venue = rig.run("venue", "--dir", log, "--file-mb", 1, "--snapshots", "no")
     assert rig.venue.wait(10) == 1, "it started without the beginning of its log"
     first.chmod(0o644)
     first.write_bytes(first.read_bytes()[:500_000].ljust(first.stat().st_size, b"\0"))
-    rig.venue = rig.run("venue", "--dir", log, "--file-mb", 1)
+    rig.venue = rig.run("venue", "--dir", log, "--file-mb", 1, "--snapshots", "no")
     assert rig.venue.wait(10) == 1, "it started with a hole in its log"
-    return {"cuts": len(cuts), "commands": truth["commands"]}
+    rig.start()
+    rig.ready()
+    assert come_back(rig.port, 1)[1].order == safe
+    rig.kill()
+    # But not from a damaged one.
+    for f in log.glob("V-*.snapshot"):
+        whole = f.read_bytes()
+        f.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
+    rig.start()
+    assert rig.venue.wait(10) == 1, "it started without a good snapshot, and with a hole in its log"
+    return {"cuts": len(cuts), "commands": truth["commands"], "snapshots": truth["snapshots"]}
 
 
 def sweep(rig, rnd, orders=300_000):
@@ -776,7 +887,7 @@ def sweep(rig, rnd, orders=300_000):
     return {"taken_between": between, "median_ms": middle, "worst_ms": {k: round(max(v), 1) for k, v in waits.items()}}
 
 
-ALL = (kill, lose, rude, hung, power, crowd, spam, flood, sweep)
+ALL = (kill, snapshot, lose, rude, hung, power, crowd, spam, flood, sweep)
 TESTS = {test.__name__: test for test in ALL}
 
 if __name__ == "__main__":

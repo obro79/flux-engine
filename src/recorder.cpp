@@ -13,6 +13,7 @@ int main(int argc, char** argv) try {
   const char name = args.str("name")[0];
   const bool spin = args.yes("spin");  // Costs a whole core, and removes the wait to be woken.
   if (!spin && args.num("cpu") >= 0) fprintf(stderr, "--cpu is only used with --spin yes\n");
+  if (args.num("file-mb") < 1) errno = 0, fail("--file-mb is at least 1");
   const i64 sync_ns = args.num("sync-ms") * 1'000'000;
   const i64 boot = boot_number(args.str("dir"));  // Before there is a log, so that a log without a number means it was lost.
   LogWriter log(args.str("dir"), name, u64(args.num("file-mb")) << 20);
@@ -24,7 +25,8 @@ int main(int argc, char** argv) try {
 
   int fd = -1;
   size_t have = 0;
-  std::vector<char> buf(4 << 20);
+  const size_t room = sizeof(Wire) + kMaxPayload;     // The largest message there is.
+  const std::unique_ptr<char[]> buf(new char[room]);  // Memory that was never touched costs nothing.
   i64 heard = 0, ticked = 0, synced = now_ns(), retry = 0, wait = 20'000'000, looked = 0;
   auto mark = [&](Kind kind) {
     Rec r{};
@@ -67,7 +69,7 @@ int main(int argc, char** argv) try {
     if (fd >= 0) {
       pollfd p{fd, POLLIN, 0};
       if (!spin) poll(&p, 1, 20);
-      ssize_t n = recv(fd, buf.data() + have, buf.size() - have, 0);
+      ssize_t n = recv(fd, buf.get() + have, std::min<size_t>(room - have, 4 << 20), 0);
       now = now_ns();
       if (n > 0) {
         have += size_t(n);
@@ -77,7 +79,7 @@ int main(int argc, char** argv) try {
         const char* broken = nullptr;
         while (have - at >= sizeof(Wire)) {
           Wire w;
-          memcpy(&w, buf.data() + at, sizeof w);
+          memcpy(&w, buf.get() + at, sizeof w);
           if (head_crc(w) != w.head) {
             broken = "damaged header";
             break;
@@ -87,11 +89,8 @@ int main(int argc, char** argv) try {
             break;
           }
           size_t size = sizeof w + w.len;
-          if (have - at < size) {
-            if (buf.size() < size) buf.resize(size * 2);
-            break;
-          }
-          const char* payload = buf.data() + at + sizeof w;
+          if (have - at < size) break;
+          const char* payload = buf.get() + at + sizeof w;
           if (crc32(payload, w.len) != w.crc) {
             broken = "damaged message";
             break;
@@ -100,7 +99,7 @@ int main(int argc, char** argv) try {
             Rec r{};
             r.len = w.len;
             r.t = now;
-            r.sent = w.sent;
+            r.sent = w.kind == Open || w.kind == Close ? boot : w.sent;  // Only we know which start of the machine this is.
             r.src = w.src;
             r.stream = w.stream;
             r.kind = w.kind;
@@ -109,7 +108,7 @@ int main(int argc, char** argv) try {
           }
           at += size;
         }
-        memmove(buf.data(), buf.data() + at, have - at);
+        memmove(buf.get(), buf.get() + at, have - at);
         have -= at;
         if (broken) hang_up(broken);
       } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
@@ -120,8 +119,8 @@ int main(int argc, char** argv) try {
     } else {
       usleep(5000);
     }
-    // Requests and files are rare and can wait a millisecond. Messages cannot. Do
-    // not wait for a quiet moment instead: a busy feed may never have one.
+    // Requests and files are rare, so look once a millisecond at most. Do not wait
+    // for a quiet moment instead: a busy feed may never have one.
     if (now - looked > 1'000'000) {
       looked = now;
       log.tidy();

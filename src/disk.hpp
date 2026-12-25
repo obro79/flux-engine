@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <future>
+#include <memory>
 #include <utility>
 
 #include "common.hpp"
@@ -32,7 +33,10 @@ inline void reserve(int fd, u64 have, u64 bytes) {
   fstore_t want{F_ALLOCATEALL, F_PEOFPOSMODE, 0, off_t(bytes - have), 0};
   if (fcntl(fd, F_PREALLOCATE, &want)) fail("no room on the disk for a new file");
 #else
-  if ((errno = posix_fallocate(fd, 0, off_t(bytes)))) fail("no room on the disk for a new file");
+  if (const int why = posix_fallocate(fd, 0, off_t(bytes))) {
+    if (!ftruncate(fd, off_t(have))) errno = why;  // Gives back what it did get, or the disk stays full for everyone.
+    fail("no room on the disk for a new file");
+  }
 #endif
   if (ftruncate(fd, off_t(bytes))) fail("size a new file");
 }
@@ -105,17 +109,28 @@ inline void own_core(int cpu) {
 // so without this it would fight the live path for the very core we reserved.
 template <class F>
 auto aside(F f) {
-  return std::async(std::launch::async, [held = std::move(f)]() mutable {
-#if !defined(__APPLE__)
-    cpu_set_t any;
-    memset(&any, 0xff, sizeof any);
-    sched_setaffinity(0, sizeof any, &any);
-#endif
+  // Shared, because a thread that could not be started takes what it was given with it.
+  auto run = [held = std::make_shared<F>(std::move(f))] {
     // The future keeps `held` until somebody asks for the result. Move it out, so
     // that what it owns, perhaps a 64 MB mapping, is let go of here and not there.
-    auto work = std::move(held);
+    auto work = std::move(*held);
     return work();
-  });
+  };
+  try {
+    return std::async(std::launch::async, [run] {
+#if !defined(__APPLE__)
+      cpu_set_t any;
+      memset(&any, 0xff, sizeof any);
+      CPU_CLR(size_t(sched_getcpu()), &any);  // Linux only moves a thread that may not stay. With one core this fails, and it stays.
+      sched_setaffinity(0, sizeof any, &any);
+#endif
+      return run();
+    });
+  } catch (const std::system_error&) {  // No thread to be had. Doing it here is slow, and better than to stop.
+    std::packaged_task<decltype(run())()> here(run);
+    here();
+    return here.get_future();
+  }
 }
 
 // One mapped file.
@@ -124,7 +139,7 @@ class Map {
   Map() = default;
   Map(int fd, size_t size, bool write) : fd_(fd), size_(size) {
     void* p = mmap(nullptr, size, write ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, fd, 0);
-    if (p == MAP_FAILED) fail("map log");
+    if (p == MAP_FAILED) close(fd), fail("map log");
     at_ = static_cast<char*>(p);
   }
   Map(Map&& o) noexcept { swap(o); }
@@ -175,7 +190,8 @@ inline Map make_file(const std::string& path, u64 bytes, std::string_view start 
   put_in_place(unnamed, path);
   // Saving a page takes away the right to write to it. The first write to it then
   // costs 2 us, and 1 ms on a bad day. Pay for that here, not on the live path.
-  // Volatile, because it changes nothing, and clang on Intel leaves it out otherwise.
+  // Linux saves such pages again after about 30 s, so there it only helps a busy log.
+  // Volatile, or the compiler sees that nothing changes and leaves the write out.
   for (size_t at = 0; at < bytes; at += 4096) __atomic_fetch_or(reinterpret_cast<volatile u64*>(m.data() + at), 0, __ATOMIC_RELAXED);
   return m;
 }

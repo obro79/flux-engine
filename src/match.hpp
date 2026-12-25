@@ -1,7 +1,7 @@
 // The matching core of the exchange, for one instrument.
 //
 // One command in, events out. The best price trades first, and among orders at
-// one price the oldest trades first. Nothing here reads a clock, a random number
+// one price the oldest trades first. No event depends on a clock, a random number
 // or an address, so the same commands always give the same events. That is what
 // lets the exchange be rebuilt from its log.
 //
@@ -11,6 +11,7 @@
 #pragma once
 #include <algorithm>
 #include <bit>
+#include <random>
 #include <vector>
 
 #include "common.hpp"
@@ -27,7 +28,7 @@ inline constexpr u32 kMaxOrders = 1u << 20;  // Waiting at once.
 // hold up everyone for as long as the book is deep.
 inline constexpr u32 kMaxTrades = 1000;
 
-enum class Act : u8 { Limit, Market, Ioc, PostOnly, Cancel, Replace, Login, Begin };  // The core ignores the last two.
+enum class Act : u8 { Limit, Market, Ioc, PostOnly, Cancel, Replace, Login, Begin };  // The core refuses the last two.
 enum class What : u8 { Accepted, Traded, Canceled, Replaced, Rejected, LevelSet, Welcome, Refused };  // Nor does it send the last two.
 enum class Why : u8 { None, Asked, NoMoreToTrade, OwnOrder, AlreadyFilled, BadPrice, BadQty, BadCommand, UnknownOrder, WouldTrade, BookFull,
                       AlreadyDone, NumberGap, NotLoggedIn, UnknownReport, TooManyTrades, TakenOver };
@@ -47,15 +48,15 @@ struct Command {
 static_assert(sizeof(Command) == 48);
 
 struct Event {
-  u64 order;    // The trader's id for the order this is about.
+  u64 order;    // The trader's id for the order this is about. Rejected: the command's target.
   u64 request;  // The command this answers, or 0. Every command gets exactly one answer.
   u64 qty;
-  u32 price, open;  // `open` is what is left of the order. For LevelSet, how many orders are there.
+  u32 price, open;  // `open` is what is left of the order. LevelSet: how many orders are there. Rejected: always 0.
   u16 trader;
   What what;
   Why why;
   u8 side;
-  bool maker;  // This order was already waiting in the book.
+  bool maker;  // Traded: this is the order that was waiting in the book.
   bool operator==(const Event&) const = default;
 };
 
@@ -105,7 +106,10 @@ class OrderIndex {
   std::vector<Entry> at_;
   size_t mask_;
   int shift_;
-  size_t home(u64 key) const { return size_t(key * 0x9E3779B97F4A7C15u >> shift_); }
+  // Mixed into every key. Traders choose their ids, and one who could work out where
+  // each belongs could make a row so long that every search in it is slow.
+  u64 secret_ = u64(std::random_device()()) << 32 | std::random_device()();
+  size_t home(u64 key) const { return size_t((key ^ secret_) * 0x9E3779B97F4A7C15u >> shift_); }
 
  public:
   explicit OrderIndex(size_t orders) : at_(std::bit_ceil(orders * 2)), mask_(at_.size() - 1), shift_(64 - std::countr_zero(at_.size())) {}
@@ -121,24 +125,17 @@ class OrderIndex {
     while (at_[i].key) i = (i + 1) & mask_;
     at_[i] = {key, slot};
   }
-  // find() stops at a hole, so a hole must not cut an entry off from its home.
-  // Say A and B both belong at place 2, and C at 4:   2:A  3:B  4:C
-  // Erase A. B is 1 past its home and the hole is 1 behind it, so B may move
-  // back into it. The hole is now 3. C is at home, 0 past it. Moved to 3 it would
-  // sit before its home, where nobody looks, so it stays:   2:B  3:-  4:C
-  // The rule: move back when the hole is no further behind than home is.
+  // find() stops at a hole, so a hole must not cut an entry off from its home. So
+  // whatever follows without a hole is taken out, one by one, and put in again.
   void erase(u64 key) {
-    size_t hole = home(key);
-    while (at_[hole].key != key) hole = (hole + 1) & mask_;
-    for (size_t i = (hole + 1) & mask_; at_[i].key; i = (i + 1) & mask_) {
-      size_t past_home = (i - home(at_[i].key)) & mask_;  // The mask makes both right when they wrap
-      size_t past_hole = (i - hole) & mask_;              // around the end of the table.
-      if (past_hole <= past_home) {
-        at_[hole] = at_[i];
-        hole = i;
-      }
+    size_t i = home(key);
+    while (at_[i].key != key) i = (i + 1) & mask_;
+    at_[i].key = 0;
+    for (i = (i + 1) & mask_; at_[i].key; i = (i + 1) & mask_) {
+      const Entry e = at_[i];
+      at_[i].key = 0;
+      insert(e.key, e.slot);
     }
-    at_[hole].key = 0;
   }
 };
 
@@ -185,7 +182,8 @@ class Matcher {
     return p && (side ? p >= limit : p <= limit);
   }
 
-  void rest(const Order& o) {
+  // The last in line at its price.
+  void queue(const Order& o) {
     u32 i = free_.back();
     free_.pop_back();
     Queue& q = side_[o.side].at[o.price];
@@ -198,7 +196,6 @@ class Matcher {
     q.qty += o.open;
     if (q.count++ == 0) side_[o.side].prices.insert(o.price);
     index_.insert(OrderIndex::key(o.trader, o.id), i);
-    say_level(o.side, o.price);
   }
   void remove(u32 i) {
     const Order& o = order_[i];
@@ -247,7 +244,7 @@ class Matcher {
   void trade_then_rest(Order& in, bool rests, u32 limit) {
     Why stop = take(in, limit);
     if (!in.open) return;
-    if (stop == Why::None && rests) return rest(in);
+    if (stop == Why::None && rests) return queue(in), say_level(in.side, in.price);
     u32 left = in.open;
     in.open = 0;
     say(What::Canceled, stop == Why::None ? Why::NoMoreToTrade : stop, in, 0, left);
@@ -277,7 +274,7 @@ class Matcher {
     say_level(o.side, o.price);
   }
   // The new quantity counts what already traded. A trader who asks for 10 while
-  // 4 of them trade unseen ends with 10 in all, not 14. Asking for less at the
+  // 4 of them trade unseen ends with 10 in all, not 14. Asking for no more at the
   // same price keeps the order's place in the queue. Anything else loses it.
   void replace(const Command& c) {
     u32 i = find(c);
@@ -312,7 +309,8 @@ class Matcher {
     free_.reserve(orders);
     for (u32 i = orders; i; i--) free_.push_back(i);  // Slot 0 stays unused, so 0 can mean nobody.
   }
-  // Adds this command's events to `out`. The caller must not repeat an id.
+  // Adds this command's events to `out`. Ids run from 1 to 2^48 - 1, and
+  // the caller must not repeat one.
   void apply(const Command& c, std::vector<Event>& out) {
     out_ = &out;
     if (c.act <= Act::PostOnly) enter(c);
@@ -322,6 +320,30 @@ class Matcher {
   }
   u32 best(u8 side) const { return side ? side_[1].prices.lowest() : side_[0].prices.highest(); }
   size_t resting() const { return order_.size() - 1 - free_.size(); }
+
+  // Writes the book into a snapshot, or reads one into this empty book. The orders
+  // at each price, oldest first, are all there is to know. Which place in the array
+  // each one gets is another matter, but no event ever tells.
+  template <class Io>
+  void carry(Io& io) {
+    u64 n = resting();
+    io(n);
+    if constexpr (Io::kReads) {
+      for (Order o; n; n--) {
+        io(o);
+        if (free_.empty()) throw std::runtime_error("a snapshot with more orders than the book has room for");
+        queue(o);
+      }
+    } else {
+      each_level([&](u8 s, u32 p, u64, u32) {
+        for (u32 i = side_[s].at[p].first; i; i = order_[i].after) {
+          Order o = order_[i];
+          o.before = o.after = 0;
+          io(o);
+        }
+      });
+    }
+  }
 
   template <class F>  // f(side, price, quantity, orders)
   void each_level(F&& f) const {

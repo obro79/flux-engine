@@ -1,11 +1,32 @@
 // Small tests with no processes: torn files, damaged messages, saved state.
+#include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
+#include <unistd.h>
 
+#include <atomic>
+#include <cerrno>
+#include <functional>
 #include <map>
 #include <random>
 #include <set>
 #include <thread>
 
+// Saving a mapped file goes through here, so a test can have a slow or a broken disk.
+std::atomic<int> disk{0};  // 1: it takes until this changes. 2: it fails.
+inline int test_msync(void* p, size_t n, int how) {
+  while (disk == 1) usleep(100);
+  return disk == 2 ? (errno = EIO, -1) : msync(p, n, how);
+}
+// And opening one through here, so a test can do something just before.
+std::function<void(const std::string&)> before_open;
+template <class... Mode>
+int test_open(const char* path, int how, Mode... mode) {
+  if (before_open) before_open(path);
+  return open(path, how, mode...);
+}
+#define msync test_msync
+#define open test_open
 #include "shared.hpp"
 using namespace flux;
 
@@ -254,6 +275,131 @@ int files_are_ready_unasked() {
   return 0;
 }
 
+// A run under sudo leaves files that we can read but not write. They are not damaged.
+int a_file_of_somebody_else() {
+  Dir d;
+  {
+    LogWriter w(d.path, 'A', 4096);
+    for (int i = 0; i < 200; i++) w.add(rec("x"), "x");
+  }
+  chmod(log_path(d.path, 'A', last_in_use(d.path, 'A')).c_str(), 0444);
+  try {
+    LogWriter w(d.path, 'A', 4096);
+    CHECK(w.seq() == 200);  // Only root gets here.
+  } catch (const std::runtime_error&) {
+  }
+  CHECK(!std::filesystem::exists(log_path(d.path, 'A', 1) + ".damaged"));
+  return 0;
+}
+
+// Whoever waits for the disk has to hear that something was not saved, also if a later try works.
+int a_failed_save_is_told() {
+  Dir d;
+  LogWriter w(d.path, 'A', 4096);
+  w.add(rec("x"), "x");
+  w.sync(true);
+  bool told = false;
+  disk = 2;
+  w.add(rec("y"), "y");
+  w.sync();        // This one fails later, and nobody asks.
+  usleep(50'000);
+  disk = 0;        // The next one works, but proves nothing about the last.
+  try {
+    w.sync(true);
+  } catch (const std::runtime_error&) {
+    told = true;
+  }
+  CHECK(told);
+  return 0;
+}
+
+// A power cut took the last page of one file and the first page of the next.
+int the_end_is_checked_across_files() {
+  Dir d;
+  const std::string text(4096 - sizeof(Rec), 'x');  // A page each. The mark takes the last one of a file.
+  {
+    LogWriter w(d.path, 'A', 16384);
+    for (int i = 0; i < 6; i++) w.add(rec(text), text.data());
+  }
+  for (auto [file, page] : {std::pair{1, 2}, {1, 3}, {2, 0}}) {
+    auto path = log_path(d.path, 'A', u64(file));
+    write_file(path, slurp(path).replace(size_t(page) * 4096, 4096, 4096, 0));
+  }
+  LogReader r(d.path, 'A');
+  Rec x;
+  const char* p;
+  while (r.next(x, p)) {
+  }
+  CHECK(r.seq() == 2);
+  bool told = false;
+  try {
+    r.check_end();
+  } catch (const std::runtime_error&) {
+    told = true;
+  }
+  CHECK(told);
+  return 0;
+}
+
+// A reader is about to open the next file when a repair cuts the one it is in.
+int a_repair_while_a_reader_changes_file() {
+  Dir d;
+  LogReader r(d.path, 'A');
+  Rec x;
+  const char* p;
+  const std::string text(952, 'x');  // Four records to a file.
+  {
+    LogWriter w(d.path, 'A', 4096);
+    for (int i = 0; i < 5; i++) w.add(rec(text), text.data());
+  }
+  while (r.seq() < 4 && r.next(x, p)) {
+  }
+  auto s = slurp(log_path(d.path, 'A', 1));
+  s[2000] ^= 1;  // In the second record.
+  write_file(log_path(d.path, 'A', 1), s);
+  before_open = [&](const std::string& path) {
+    if (path != log_path(d.path, 'A', 2)) return;
+    before_open = nullptr;
+    LogWriter w(d.path, 'A', 4096);
+    const std::string other(952, 'y');
+    for (int i = 0; i < 5; i++) w.add(rec(other), other.data());
+  };
+  bool told = false;
+  try {
+    r.next(x, p);
+  } catch (const std::runtime_error&) {
+    told = true;
+  }
+  CHECK(told);
+  return 0;
+}
+
+// Starting again reads two files. So the one before those has to be on the disk, however slow it is.
+int one_unsaved_file_at_most() {
+  Dir d;
+  LogWriter w(d.path, 'A', 4096);
+  const std::string text(952, 'x');  // Four records to a file.
+  for (int i = 0; i < 4; i++) w.add(rec(text), text.data());
+  for (int i = 0; i < 300; i++) w.tidy(), usleep(1000);  // Now there are files to spare.
+  disk = 1;
+  std::thread later([] { usleep(200'000), disk = 0; });
+  for (int i = 0; i < 4; i++) w.add(rec(text), text.data()), w.tidy();
+  const bool went_on = disk;  // The second file is full, and the first is still being saved. That is allowed.
+  w.add(rec(text), text.data());
+  const bool too_far = disk;
+  later.join();
+  CHECK(went_on && !too_far);
+  return 0;
+}
+
+int other_names_are_not_log_files() {
+  Dir d;
+  for (auto name : {"A-original.log", "A-1.log", "A-00000001.log.damaged", "B-00000003.log", "x"}) write_file(d.path + "/" + name, "?");
+  for (u64 file : {2, 1, 123456789}) write_file(log_path(d.path, 'A', file), "?");
+  CHECK((log_files(d.path, 'A') == std::vector<u64>{1, 2, 123456789}));
+  return 0;
+}
+
 // The book against a sorted map, through random changes.
 int book_against_map() {
   std::mt19937_64 rnd(1);
@@ -336,6 +482,12 @@ int lost_messages_are_noticed() {
   std::string torn = coinbase(1), row = R"({"side":"bid","event_time":"x","new_quantity":"7"},)";
   torn.insert(torn.find("\"updates\":[") + 11, row);
   CHECK(feed(b, Coinbase, torn) == Result::Bad && !b.valid);
+  b = {};  // Two events in one message, and the second is lost.
+  feed(b, Coinbase, coinbase(0, "snapshot"));
+  std::string two = coinbase(1);
+  two.insert(two.size() - 2, "," + two.substr(two.find("{\"type\""), two.size() - 2 - two.find("{\"type\"")));
+  Book whole = b;
+  CHECK(feed(whole, Coinbase, two) == Result::Updated && feed(b, Coinbase, two.substr(0, two.rfind(",{\"type\""))) == Result::Bad);
 
   const char *hello = R"({"event":"subscribed","channel":"book","chanId":7,"symbol":"tBTCUSD"})", *snap = "[7,[[1,1,1],[2,1,-1]],1]";
   for (auto text : {"[7,[1,2,1],3]", "[7,[1,2,1],1]", "[7,\"hb\",3]"}) {
@@ -353,6 +505,42 @@ int lost_messages_are_noticed() {
   std::string end = R"(,"timestamp":"2026-12-23T21:46:04.2Z"}]})", sum = std::to_string(crc32("2010000000010100000000", 22));
   CHECK(feed(b, Kraken, kraken + sum + end) == Result::Updated && b.valid);
   CHECK(feed(b, Kraken, kraken + "1" + end) == Result::Bad && !b.valid);
+  return 0;
+}
+
+// After a hole, changes are refused and a whole new list on the same connection mends the book.
+int a_new_list_mends_a_book() {
+  Book b;
+  feed(b, Coinbase, coinbase(0, "snapshot"));
+  for (int n : {2, 3, 5}) CHECK(feed(b, Coinbase, coinbase(n)) == Result::Bad);
+  CHECK(feed(b, Coinbase, coinbase(6, "snapshot")) == Result::Updated && feed(b, Coinbase, coinbase(7)) == Result::Updated);
+  CHECK(feed(b, Coinbase, coinbase(9)) == Result::Bad);  // And holes are noticed again.
+  b = {};
+  feed(b, Bitfinex, R"({"event":"subscribed","channel":"book","chanId":7,"symbol":"tBTCUSD"})");
+  feed(b, Bitfinex, "[7,[[1,1,1],[2,1,-1]],1]");
+  for (auto text : {"[7,[1,2,1],3]", "[7,[1,2,1],4]"}) CHECK(feed(b, Bitfinex, text) == Result::Bad);
+  feed(b, Bitfinex, R"({"event":"subscribed","channel":"book","chanId":8,"symbol":"tBTCUSD"})");
+  CHECK(feed(b, Bitfinex, "[8,[[1,1,1],[2,1,-1]],5]") == Result::Updated && feed(b, Bitfinex, "[8,[1,2,1],6]") == Result::Updated);
+  CHECK(feed(b, Bitfinex, "[8,[1,2,1],8]") == Result::Bad);
+  return 0;
+}
+
+// Old prices may not stay up because their exchange changed how it writes a book.
+// What it says about the link itself changes no book.
+int a_new_shape_is_noticed() {
+  auto after = [](u8 v, const std::string& text) {
+    Book b;
+    b.valid = true, b.side[0] = {{1, 1}}, b.side[1] = {{2, 1}};
+    return feed(b, v, text);
+  };
+  CHECK(after(Kraken, R"({"channel":"book","data":[{"symbol":"BTC/USD"}],"type":"update"})") == Result::Bad);
+  CHECK(after(Bitstamp, R"({"event":"data","channel":"order_book_btcusd","data":{"microtimestamp":"5"}})") == Result::Bad);
+  CHECK(after(Bitstamp, R"({"event":"bts:request_reconnect","channel":"","data":""})") == Result::Bad);
+  for (auto text : {R"({"channel":"heartbeat"})", R"({"channel":"status","type":"update","data":[{"system":"online"}]})",
+                    R"({"method":"subscribe","result":{"channel":"book","depth":25,"snapshot":true,"symbol":"BTC/USD"},"success":true})"})
+    CHECK(after(Kraken, text) == Result::Ignored);
+  for (auto text : {R"({"event":"bts:subscription_succeeded","channel":"order_book_btcusd","data":{}})", R"({"event":"bts:heartbeat","channel":"","data":{"status":"success"}})"})
+    CHECK(after(Bitstamp, text) == Result::Ignored);
   return 0;
 }
 
@@ -990,18 +1178,56 @@ int work_is_really_put_aside() {
   return 0;
 }
 
-// The first write to each page of a new file was paid for when it was made. macOS counts such things differently.
-int a_new_file_is_ready_to_write() {
-#if !defined(__APPLE__)
-  Dir d;
-  const size_t pages = 1024;
-  Map m = make_file(d.path + "/file", pages * 4096);
-  rusage before, after;
-  getrusage(RUSAGE_SELF, &before);
-  for (size_t i = 0; i < pages; i++) m.commit(i * 4096, 1);
-  getrusage(RUSAGE_SELF, &after);
-  CHECK(after.ru_minflt - before.ru_minflt < 100);
+// Without a thread the work is done all the same, by whoever asked. The system says no when a
+// user or a container has its number of threads. Here because no stack is so large.
+int no_thread_to_be_had() {
+#if defined(__GLIBC__)
+  pthread_attr_t normal, huge;
+  pthread_getattr_default_np(&normal), pthread_attr_init(&huge), pthread_attr_setstacksize(&huge, size_t(1) << 50);
+  CHECK(!pthread_setattr_default_np(&huge));
+  auto done = aside([held = std::make_unique<int>(7)] { return *held; });
+  pthread_setattr_default_np(&normal);
+  CHECK(done.get() == 7);
 #endif
+  return 0;
+}
+
+int slow_work_leaves_our_core() {
+#if !defined(__APPLE__)
+  cpu_set_t all;
+  sched_getaffinity(0, sizeof all, &all);
+  const int ours = sched_getcpu();
+  own_core(ours);
+  const int its = aside([] { return sched_getcpu(); }).get();
+  sched_setaffinity(0, sizeof all, &all);
+  CHECK(its != ours || CPU_COUNT(&all) == 1);
+#endif
+  return 0;
+}
+
+int a_failed_map_closes_its_file() {
+  const int fd = ::open("/", O_RDONLY);
+  try {
+    Map(fd, SIZE_MAX / 2, false);
+  } catch (const std::runtime_error&) {
+    CHECK(fcntl(fd, F_GETFD) < 0);
+    return 0;
+  }
+  return 1;
+}
+
+// The live path must not pay for the first write to each page of a new file.
+int new_files_are_ready_to_write() {
+  Dir d;
+  const Map m = make_file(d.path + "/x", 1 << 20);
+  auto faults = [] {
+    rusage u;
+    getrusage(RUSAGE_SELF, &u);
+    return u.ru_minflt;
+  };
+  const long before = faults();
+  for (size_t at = 0; at < m.size(); at += 4096) m.data()[at] = 1;
+  CHECK(faults() - before < 100);  // It has 256 pages, or 64 on a Mac.
   return 0;
 }
 
@@ -1019,14 +1245,14 @@ int main() {
            {"published checksum", published_checksum}, {"killed mid write", killed_mid_write}, {"damage is kept", damage_is_kept}, {"holes are noticed", holes_are_noticed},
            {"restart every record", restart_every_record}, {"reader survives a repair", reader_survives_a_repair},
            {"one writer only", one_writer_only}, {"files roll over", files_roll_over}, {"files are ready unasked", files_are_ready_unasked},
-           {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
+           {"a file of somebody else", a_file_of_somebody_else}, {"a failed save is told", a_failed_save_is_told}, {"the end is checked across files", the_end_is_checked_across_files}, {"a repair while a reader changes file", a_repair_while_a_reader_changes_file}, {"one unsaved file at most", one_unsaved_file_at_most}, {"other names are not log files", other_names_are_not_log_files}, {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
-           {"lost messages are noticed", lost_messages_are_noticed}, {"the right copy is used", the_right_copy_is_used},
+           {"lost messages are noticed", lost_messages_are_noticed}, {"a new list mends a book", a_new_list_mends_a_book}, {"a new shape is noticed", a_new_shape_is_noticed}, {"the right copy is used", the_right_copy_is_used},
            {"fees decide", fees_decide}, {"no way is cheaper", no_way_is_cheaper},
            {"no half written answers", no_half_written_answers},
            {"saved state", saved_state}, {"impossible checkpoints", impossible_checkpoints}, {"lost between two files", lost_between_two_files}, {"split is the same", split_is_the_same},
            {"damage stops its owner", damage_stops_its_owner}, {"damaged headers stop everyone", damaged_headers},
-           {"rebuild while growing", rebuild_while_growing}, {"work is really put aside", work_is_really_put_aside}, {"a new file is ready to write", a_new_file_is_ready_to_write}, {"delays", delays}}) {
+           {"rebuild while growing", rebuild_while_growing}, {"work is really put aside", work_is_really_put_aside}, {"no thread to be had", no_thread_to_be_had}, {"slow work leaves our core", slow_work_leaves_our_core}, {"a failed map closes its file", a_failed_map_closes_its_file}, {"new files are ready to write", new_files_are_ready_to_write}, {"delays", delays}}) {
     int r = 1;
     try {
       r = test();

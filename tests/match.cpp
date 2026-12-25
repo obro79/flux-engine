@@ -322,6 +322,12 @@ void huge_orders(u64 seed) {
     }
     while (real.best(0) || real.best(1)) go(2, Act::Market, side ^ 1, 0, kMaxTrades);
   }
+  // One's own order comes right after the last trade allowed. That it is there is the reason given.
+  for (u32 i = 0; i < kMaxTrades; i++) go(1, Act::Limit, 1, 1000, 1);
+  go(2, Act::Limit, 1, 1000, 1);
+  go(2, Act::Market, 0, 0, kMaxTrades + 1);
+  CHECK(out.back().why == Why::OwnOrder);
+  for (int i = 0; i < 5; i++) go(1, Act::Limit, 1, 2000, kMaxQty);  // At one price, more than 32 bits can count.
   CHECK(capped > 10);
   printf("ok   %llu orders were too big for one command\n", (unsigned long long)capped);
 }
@@ -352,6 +358,25 @@ struct Quoting {
     return c;
   }
 };
+
+// A trader picks ids that would all belong side by side if no secret were mixed in.
+// Looking for one more must not walk past all of them.
+void chosen_ids() {
+  OrderIndex index(1 << 16);  // 2^17 places.
+  auto home = [](u64 key) { return key * 0x9E3779B97F4A7C15u >> 47; };
+  u64 key = OrderIndex::key(1, 1);
+  for (u32 n = 0; n < 30'000; key++)
+    if (home(key) < 29'000) index.insert(key, ++n);
+  while (home(key) > 100) key++;
+  i64 best = 1'000'000'000;
+  for (int i = 0; i < 100; i++) {
+    const i64 before = now_ns();
+    CHECK(index.find(key) == 0);
+    best = std::min(best, now_ns() - before);
+  }
+  CHECK(best < 3'000);  // Walking past 30,000 takes several times as long.
+  printf("ok   chosen ids do not slow a search\n");
+}
 
 void speed() {
   for (int run = 0; run < 4; run++) {
@@ -447,6 +472,7 @@ int main(int argc, char** argv) {
   u64 millions = argc > 1 ? strtoull(argv[1], nullptr, 10) : 4, seed = argc > 2 ? strtoull(argv[2], nullptr, 10) : 1;
   by_hand();
   huge_orders(seed);
+  chosen_ids();
   compare(millions * 500'000, seed, 1024, 8, 24);          // Busy and tight, few traders: many own-order meetings.
   compare(millions * 300'000, seed + 1, 24, 40, 60);       // A book that is often full.
   compare(millions * 200'000, seed + 2, 1024, 200, 3000);  // Wide: prices far apart, across the bit levels.

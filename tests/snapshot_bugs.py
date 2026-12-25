@@ -1,0 +1,152 @@
+"""Breaks the snapshots of the exchange one line at a time, and checks that a test notices.
+
+    python3 tests/snapshot_bugs.py            every bug
+    python3 tests/snapshot_bugs.py lock sync  only bugs whose name has one of these words
+
+Each bug replaces one piece of text in a copy of src/. Then one of build/snapshot,
+build/snapshot_files and build/feed must fail.
+"""
+
+# ruff: noqa: E501  A table of source lines reads best with one line for each.
+import concurrent.futures
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).parent
+MATCH, VENUE, SNAP = "match.hpp", "venue.hpp", "venue_snapshot.hpp"
+LAST_REPORT = "return n > forgotten_ ? (*this)[n - 1].session : kept_.empty() ? 0 : kept_.front().previous;"
+BUGS = [
+    (
+        "orders at a price are written newest first",
+        MATCH,
+        "for (u32 i = side_[s].at[p].first; i; i = order_[i].after) {\n          Order o",
+        "for (u32 i = side_[s].at[p].last; i; i = order_[i].before) {\n          Order o",
+    ),
+    (
+        "forgets how much of an order has traded",
+        MATCH,
+        "o.before = o.after = 0;\n          io(o);",
+        "o.before = o.after = o.filled = 0;\n          io(o);",
+    ),
+    (
+        "forgets which orders are post-only",
+        MATCH,
+        "o.before = o.after = 0;\n          io(o);",
+        "o.before = o.after = 0, o.post = false;\n          io(o);",
+    ),
+    (
+        "the newest time is left out",
+        VENUE,
+        "io(session_), io(md_first_), io(newest_t_);",
+        "io(session_), io(md_first_);",
+    ),
+    (
+        "the number of the next change is left out",
+        VENUE,
+        "io(session_), io(md_first_), io(newest_t_);",
+        "io(session_), io(newest_t_);",
+    ),
+    (
+        "who may trade is left out",
+        VENUE,
+        "io(t.taken), io(t.program), io.list(t.replaced)",
+        "io(t.taken), io.list(t.replaced)",
+    ),
+    ("who was replaced is left out", VENUE, "io(t.program), io.list(t.replaced), ", "io(t.program), "),
+    ("the count of forgotten reports is left out", VENUE, "io(forgotten_), io.list(kept_);", "io.list(kept_);"),
+    (
+        "the session of the last forgotten report is not known",
+        VENUE,
+        LAST_REPORT,
+        "return n > forgotten_ ? (*this)[n - 1].session : 0;",
+    ),
+    (
+        "keeps one report too few",
+        VENUE,
+        "kept_.size() > keep; forgotten_++",
+        "kept_.size() >= keep && kept_.size() > 1; forgotten_++",
+    ),
+    (
+        "lets a trader in whose next report is gone",
+        VENUE,
+        "return login.id >= all.forgotten() && login.id",
+        "return login.id",
+    ),
+    (
+        "steps over reports that are gone",
+        VENUE,
+        "if (t.sent < t.reports.forgotten()) {",
+        "t.sent = std::max(t.sent, t.reports.forgotten());\n      if (false) {",
+    ),
+    ("a trader far behind gets only slices", VENUE, "(n < 256 || t.reports.size() - t.sent > keep_ / 2)", "n < 256"),
+    ("which changes are held is left out", VENUE, "io(session_), io(first_), io(last_);", "io(session_), io(last_);"),
+    ("answers with a change it no longer has", VENUE, "ask.first < first_) {", "ask.first + 1 < first_) {"),
+    ("the log is not on the disk before the snapshot", SNAP, "  full.save(0, full.size(), full.fd());\n", ""),
+    ("the snapshot is not on the disk before its name", SNAP, "    sync_disk(file.fd);\n", ""),
+    ("written under its real name", SNAP, 'unnamed = path_of(dir, name, 0) + ".new";', "unnamed = path;"),
+    ("only the newest is kept", SNAP, "seq != kept[0].seq && seq != kept[1].seq", "seq != kept[1].seq"),
+    ("deletes what the older one needs", SNAP, "std::min(kept[0].file, read)", "std::min(kept[1].file, read)"),
+    ("deletes what the repair service reads", SNAP, "std::min(kept[0].file, read)", "kept[0].file"),
+    (
+        "deletes while another program reads",
+        SNAP,
+        '"somebody reads the old files");',
+        '"somebody reads the old files", LOCK_SH);',
+    ),
+    ("deletes log files unasked", SNAP, "  if (!logs) return;\n", ""),
+    ("no check for damage", SNAP, "if (crc32(r.in.data(), r.in.size()) != sum) throw", "if (false) throw"),
+    ("no check that it belongs to the log", SNAP, "      LogReader(dir, name, s->at).resume();", "      //"),
+    (
+        "its place is one record too far",
+        SNAP,
+        "    const Place before = log_.place();\n    Rec r;\n    const char* p;\n    if (!log_.next(r, p)) return false;",
+        "    Place before = log_.place();\n    const u64 was = before.file;\n    Rec r;\n    const char* p;\n    if (!log_.next(r, p)) return false;\n    if (log_.place().file != was) before = log_.place(), before.file--;",
+    ),
+    ("the same one again counts as two", SNAP, "before.seq > saved_.seq && now_ns()", "before.seq && now_ns()"),
+    (
+        "gives up after a bad one",
+        SNAP,
+        'fprintf(stderr, "snapshot %s is not used: %s\\n", path.c_str(), e.what());',
+        "return nullptr;",
+    ),
+]
+
+
+def check(bug):
+    name, file, right, wrong = bug
+    box = Path(tempfile.mkdtemp(prefix="flux-bug-"))
+    try:
+        for part in ("src", "tests"):
+            shutil.copytree(HERE.parent / part, box / part)
+        shutil.copy(HERE.parent / "Makefile", box)
+        text = (box / "src" / file).read_text()
+        assert text.count(right) == 1, f"{name}: its text is there {text.count(right)} times"
+        (box / "src" / file).write_text(text.replace(right, wrong))
+        for program in ("snapshot", "snapshot_files", "feed"):
+            # Without warnings as errors: a bug can leave a name unused.
+            command = ["make", "-C", box, "CXXFLAGS=-O2 -Wno-error", f"build/{program}"]
+            made = subprocess.run(command, capture_output=True, text=True)
+            assert made.returncode == 0, f"{name}: {made.stderr[-600:]}"
+            env = {**os.environ, "TMPDIR": str(box)}  # What a failed test leaves goes with it.
+            ran = subprocess.run([box / "build" / program], capture_output=True, text=True, timeout=900, env=env)
+            if ran.returncode:
+                lines = (ran.stdout + ran.stderr).strip().splitlines()
+                return name, f"{program}: {lines[-1][:150] if lines else ran.returncode}"
+        return name, None
+    finally:
+        shutil.rmtree(box)
+
+
+if __name__ == "__main__":
+    bugs = [b for b in BUGS if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
+    missed = 0
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for name, said in pool.map(check, bugs):
+            missed += not said
+            print(f"{name}\n    {said or 'NOT FOUND'}", flush=True)
+    print(f"{len(bugs) - missed} of {len(bugs)} found")
+    sys.exit(missed != 0)
