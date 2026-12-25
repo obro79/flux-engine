@@ -243,7 +243,9 @@ class Show:
             self.trimmed = now
             threading.Thread(target=self.trim, daemon=True).start()
         state = {"coin": ASSETS[run.coin], "coins": COINS, "recorded": bool(run.recording)}
+        began = time.monotonic()
         state |= {"parts": {side: self.parts(side) for side in self.moments}}
+        state["looked"] = [began, time.monotonic()]  # For the tests. On a slow computer a page hears of it much later.
         for part in (p for side in state["parts"].values() for p in side if p["state"] in WELL):
             self.well[part["name"]] = now
         state |= {"market": self.market(), "venue": self.venue(), "moments": self.words(state["parts"])}

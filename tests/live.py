@@ -93,9 +93,9 @@ class Visitor:
                 self.dead.setdefault(name, []).append((time.monotonic(), not self.run.alive(name)))
             time.sleep(0.02)
 
-    def was_dead(self, name, t, seconds):
-        """All the time from so many seconds before t until a moment after it."""
-        around = [dead for at, dead in self.dead[name] if t - seconds < at < t + 0.1]
+    def was_dead(self, name, began, ended):
+        """All the time from well before a look until a moment after it."""
+        around = [dead for at, dead in self.dead[name] if began - 0.7 < at < ended + 0.1]
         return len(around) > 2 and all(around)
 
     def until(self, what, test, seconds=60):
@@ -137,9 +137,9 @@ class Visitor:
 
     def honest(self, wrong=0):
         """No state calls a part working that was dead, or says that all is there before it was compared."""
-        running = [(t, s) for t, s in self.states if s["phase"] == "running"]
-        for (t, s), page in zip(running, read_page(*[s for _, s in running]), strict=True):
-            dead = {p["name"] for side in s["parts"].values() for p in side if self.was_dead(PARTS[p["name"]], t, 1.2)}
+        running = [s for _, s in self.states if s["phase"] == "running"]
+        for s, page in zip(running, read_page(*running), strict=True):
+            dead = {p["name"] for side in s["parts"].values() for p in side if self.was_dead(PARTS[p["name"]], *s["looked"])}
             for side, parts in s["parts"].items():
                 m = s["moments"][side]
                 assert all(p["state"] == "Stopped" and p.get("share") is None for p in parts if p["name"] in dead), parts
