@@ -182,6 +182,14 @@ void the_file_may_say_why() {
   CHECK(s.found.size() == 2 && s.found[0].cause == ShownLate && s.found[1].cause == BetterHidden);
   CHECK(s.day.count(Different) == 2 && s.day.count(SameOther) == 1 && s.day.count(Same) == 1);
 }
+void a_better_price_has_to_beat_all() {
+  Small s;
+  s.add(1, 'S', 100, 7 * kDollar), s.add(2, 'S', 100, 7 * kDollar + 300), s.add(3, 'S', 100, 7 * kDollar + 300);
+  s.trade_at(3, 10, 7 * kDollar + 100);  // Better than it showed, but order 1 was still better.
+  s.trade_at(3, 10, 7 * kDollar - 100);
+  s.end();
+  CHECK(s.found.size() == 2 && s.found[0].cause == BetterPrice && s.found[1].cause == BetterHidden);
+}
 void nothing_is_sent_while_a_stock_is_halted() {
   Small s;
   s.add(1, 'B', 100, 5 * kDollar), s.add(2, 'B', 100, 5 * kDollar);
@@ -269,6 +277,7 @@ int main() {
   out_of_line_is_different();
   out_of_line_inside_one_order();
   the_file_may_say_why();
+  a_better_price_has_to_beat_all();
   nothing_is_sent_while_a_stock_is_halted();
   executions_in_a_halt_are_not_compared();
   bids_that_meet_asks_wait();

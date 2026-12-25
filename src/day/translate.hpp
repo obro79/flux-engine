@@ -64,7 +64,7 @@ inline constexpr std::array<const char*, kBoxes> kBoxName{
 // two cases, and they are different all the same: our exchange has neither rule.
 //  - ShownLate. Nasdaq numbers orders when it gets them. This one has a lower number
 //    than all that were before it, so it was in the house earlier and shown later.
-//  - BetterHidden. It traded at a better price than it showed, so that is where it stood.
+//  - BetterHidden. It traded at a better price than anybody showed, so that is where it stood.
 enum Cause : u8 { None, BetterPrice, Older, ShownLate, BetterHidden, Crossed, Ours, kCauses };
 inline constexpr std::array<const char*, kCauses> kCauseName{
     "",
@@ -333,7 +333,7 @@ class Translator {
         if (o.side ? price < o.price : price > o.price) d.ahead += level.count;
       for (u32 b = o.before; b; b = book_[b].before) d.ahead++, d.ahead_lower += book_[b].ref < o.ref;
       if (cause == Older && !d.ahead_lower) d.cause = cause = ShownLate;
-      if (cause != Crossed && (o.side ? traded_at < o.price : traded_at > o.price)) d.cause = cause = BetterHidden;
+      if (cause != Crossed && (o.side ? traded_at < best : traded_at > best)) d.cause = cause = BetterHidden;
     }
     // Executions in a row with one time are one order that came in, as far as anybody
     // can tell. If that is wrong it changes nothing: three orders for 100 trade with
