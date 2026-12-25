@@ -117,7 +117,7 @@ def check(program, folder, seed, chance):
     """One day through `day check`. Returns the day and how many executions were judged."""
     path = folder / f"{seed}.itch"
     day, every = make(path, seed, chance)
-    code, out, err = run(program, "check", "--file", path, "--differences", folder / "found", "--compare-every", 1, "--show", 0)
+    code, out, err = run(program, "check", "--file", path, "--differences", folder / "found", "--compare-every", 1, "--show", 0, "--stocks", folder / "stocks")
     need(code == 0, f"seed {seed}: day check says {code}: {err}\n{out}")
     found = [int(re.match(r"message (\d+),", line)[1]) for line in open(folder / "found")]
     need(found == day.wrong, f"seed {seed}: planted {day.wrong}\nfound {found}")
@@ -129,6 +129,8 @@ def check(program, folder, seed, chance):
              "of a waiting order, in a cross", "of an order whose price is out of our range", "in a stock that was halted")
     need(sum(box(out, n) for n in names) == day.count["E"] + day.count["C"], "an execution is missing")
     need(box(out, "in a stock that was halted") == 0, "a halted stock traded")
+    rows = [line.split(",") for line in (folder / "stocks").read_text().split()][1:]
+    need({r[0] for r in rows} == {s.name.decode().strip() for s in every} and sum(int(r[3]) for r in rows) == len(day.wrong), "the list of stocks")
     return path, day, every, out
 
 
@@ -158,9 +160,9 @@ def tapes(program, folder, path, day, every):
     head, lines, trades = read_tape(out)
     exchange, other = play(lines, trades)
     need(head[6:8] == (0, 10_000) and head[3] == sum(not l[0] for l in lines), "the head is wrong")
-    need(len(other) == box(said, "DIFFERENT"), f"{len(other)} lines trade otherwise in Python, and day says\n{said}")
-    if not day.wrong:
-        need(not other and trades, "a day without wrong executions has some")
+    need(not other and trades, f"lines {other[:9]} trade otherwise in Python")
+    need(bool(day.wrong) == bool(box(said, "DIFFERENT")), "the wrong executions are gone")
+    need({l[7] for l in lines} == {1, 2} and all((l[7] == 2) == (l[8] == rules.IOC) for l in lines), "one trader waits and the other takes")
     # What is left at the end of the day is what the day itself has left, in its order.
     theirs = {(s.locate, "BS".index(o.side), o.price): [] for s in every for o in s.orders.values() if o.price < rules.PRICES}
     for s in every:
@@ -173,10 +175,10 @@ def tapes(program, folder, path, day, every):
     # Two parts and a list. Every stock is in one part, and nothing gets lost.
     stocks, sum_of_lines = [], 0
     for part in ("1/2", "2/2"):
-        code, _, err = run(program, "cut", "--file", path, "--from", "10:00", "--minutes", 605, "--out", out, "--part", part)
+        code, _, err = run(program, "cut", "--file", path, "--from", "10:00", "--minutes", 605, "--out", out, "--part", part, "--traders", 240)
         need(code == 0, err)
         part_head, part_lines, part_trades = read_tape(out)
-        need(len(play(part_lines, part_trades)[1]) <= len(other) and part_head[6] == 1, "a part trades otherwise than the whole")
+        need(not play(part_lines, part_trades)[1] and part_head[6] == 1, "a part does not trade as it expects")
         stocks.append({l[6] for l in part_lines})
         sum_of_lines += len(part_lines)
     need(not stocks[0] & stocks[1] and stocks[0] | stocks[1] == {l[6] for l in lines} and sum_of_lines == len(lines), "the parts do not make the whole")
@@ -187,7 +189,7 @@ def tapes(program, folder, path, day, every):
 
     # Whatever can not be done leaves no tape behind.
     out.unlink()
-    for words in (["--stocks", "NOSUCHSTOCK"], ["--from", "9.30"], ["--part", "3/2"], ["--minutes", 0], ["--from", "20:00", "--minutes", 60]):
+    for words in (["--stocks", "NOSUCHSTOCK"], ["--from", "9.30"], ["--part", "3/2"], ["--minutes", 0], ["--traders", 1], ["--from", "20:00", "--minutes", 60]):
         code, _, err = run(program, "cut", "--file", path, "--out", out, *words)
         need(code == 1 and err and not list(folder.glob("x.tape*")), f"{words}: {code} {err}")
 
@@ -222,8 +224,9 @@ BUGS = [
     ("a replaced order keeps its place", "day/translate.hpp", "if (o.price == old.price && o.open <= old.open) return", "if (false) return"),
     ("what traded already is forgotten", "day/translate.hpp", "o.price, o.filled + o.open - less))[0];", "o.price, o.open - less))[0];"),
     ("orders are not held back in a halt", "day/translate.hpp", "if (!s.may_trade()) return void(s.held = true);", "if (!s.may_trade()) return void(s.held = false);"),
-    ("the book is not put right after a difference", "day/translate.hpp", "if (wrong) repair(", "if (false) repair("),
-    ("an order out of line is not judged", "day/translate.hpp", "if (k < right && d.cause == None) {", "if (d.cause != None || k < right) {"),
+    ("an order out of line keeps its shares", "day/translate.hpp", "if (!shrink(i, shares)) d.cause = Ours;", ""),
+    ("an order out of line is left out", "day/translate.hpp", "      differ(d);\n    } else {", "    } else {"),
+    ("an older order at the same price is no reason", "day/translate.hpp", "o.price == best ? Older : BetterPrice;", "o.price == best ? None : BetterPrice;"),
     ("the limit is that of the best price", "day/translate.hpp", "TapeLine l{taking_due_, 0, last.price,", "TapeLine l{taking_due_, 0, taking_.front().about.price,"),
 ]
 

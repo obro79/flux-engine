@@ -11,11 +11,13 @@
 // "cut" writes a tape of some minutes. It begins with the orders that wait at the
 // start. --stocks takes "all" or a list like AAPL,MSFT. --part 2/3 takes the second of
 // three parts of them, for several exchanges side by side: a stock is in the same part
-// of three all day long.
+// of three all day long. --traders is 2, one who only waits and one who only takes, or up
+// to 240. "check --stocks FILE" lists all stocks, the busiest first, to choose from.
 //
 // What comes out of a real file is Nasdaq's data too. It does not belong in this repository.
 #include <cinttypes>
 #include <memory>
+#include <set>
 #include <sstream>
 
 #include "../wire.hpp"
@@ -75,15 +77,29 @@ void print_boxes(const Translator& day) {
   lines("Orders that came, changed or went:", Moved, Far);
   lines("The rest:", Halts, Notices);
   printf("%-54s %12" PRIu64 "\n", "All boxes together", all);
-  const u64 different = day.count(Different), judged = day.count(Same) + day.count(SameParts) + day.count(SameOther) + different;
-  // Rounded down: 100.00% is only printed when it is so.
-  if (judged) printf("The same in %.2f%% of the %" PRIu64 " that were judged\n", double((judged - different) * 10'000 / judged) / 100, judged);
-  printf("Our exchange got %u lines. Of these %" PRIu64 " were held back at first, and %" PRIu64 " put our book right after a difference\n", day.lines(), day.sent_later, day.repairs);
+  // Never one half without the other. The second alone looks perfect whatever Nasdaq did.
+  const u64 same = day.count(Same) + day.count(SameParts) + day.count(SameOther), ours = day.count(Ours), judged = same + day.count(Different);
+  auto percent = [](u64 part, u64 of) { return double(part * 10'000 / of) / 100; };  // Rounded down: 100.00 only if it is so.
+  if (judged) printf("Of %" PRIu64 " visible executions, %.2f%% went to the order that is first by price and then by age\n", judged, percent(same + ours, judged));
+  if (same + ours) printf("On those %" PRIu64 ", our core picked the same order for the same shares in %.2f%%\n", same + ours, percent(same, same + ours));
+  printf("Our exchange got %u lines. %" PRIu64 " of these orders had been held back at first\n", day.lines(), day.sent_later);
 }
 void print_difference(FILE* f, const Translator& day, const Difference& d) {
   fprintf(f, "message %" PRIu64 ", %s, %s: %c, order %" PRIu64 " (from message %" PRIu64 ") to %s %u at %s traded at %s. %s. %u before it, %u of them with a lower number. First is order %" PRIu64 " (from message %" PRIu64 ") at %s\n",
           d.message, clock_text(d.t).c_str(), day.name(d.stock).c_str(), d.type, d.order, d.born, d.side ? "sell" : "buy", d.shares, nasdaq::decimal(d.price, 4).c_str(), nasdaq::decimal(d.traded_at, 4).c_str(),
           kCauseName[d.cause], d.ahead, d.ahead_lower, d.first, d.first_born, nasdaq::decimal(d.first_price, 4).c_str());
+}
+
+void print_stocks(const std::string& path, const Translator& day) {
+  std::vector<const Translator::Stock*> all;
+  for (auto& s : day.stocks())
+    if (!s.name.empty()) all.push_back(&s);
+  std::stable_sort(all.begin(), all.end(), [](auto* a, auto* b) { return a->messages > b->messages; });
+  FILE* f = fopen(path.c_str(), "w");
+  if (!f) fail(path);
+  fprintf(f, "stock,messages,same,different,halts\n");
+  for (auto* s : all) fprintf(f, "%s,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n", s->name.c_str(), s->messages, s->same, s->different, s->halts);
+  if (fclose(f)) fail(path);
 }
 
 int run_check(const Args& args) {
@@ -119,6 +135,7 @@ int run_check(const Args& args) {
   if (wrong.empty() && end != "the end") wrong = end;
   if (wrong.empty() && last != 'C') wrong = "the day ends without its last event";
   print_boxes(*day);
+  if (!args.str("stocks").empty()) print_stocks(args.str("stocks"), *day);
   u64 boxes = 0;
   for (int b = 0; b < kBoxes; b++) boxes += day->count(Box(b));
   printf("Messages %" PRIu64 ". Most orders waiting at once %zu, at the end %zu. Books compared %" PRIu64 " times, order by order\n", day->messages(), most, day->waiting(), compared);
@@ -147,6 +164,9 @@ int run_cut(const Args& args) {
   Input in(args.str("file"));
   TapeWriter tape(args.str("out"), args.yes("made-up") ? From::MadeUp : From::Nasdaq, kTicks);
   auto day = std::make_unique<Translator>(&tape);
+  const i64 traders = args.num("traders");
+  if (traders < 2 || traders > 240) throw std::runtime_error("--traders is from 2 to 240");
+  day->makers = u8(traders * 5 / 6), day->takers = u8(traders - day->makers);
   u32 stocks = 0;
   std::set<std::string, std::less<>> missing = every ? decltype(wanted){} : wanted;
   day->choose = [&](u16 locate, std::string_view name) {
@@ -179,16 +199,15 @@ int run_cut(const Args& args) {
   const TapeHead head = tape.finish();
   print_boxes(*day);
   printf("%s: %u stocks, %u orders wait at the start, %" PRIu64 " lines after that, %" PRIu64 " expected trades\n", args.str("out").c_str(), stocks, standing, head.lines - standing, head.trades);
-  if (day->count(Different)) printf("An exchange that does everything right trades otherwise than this tape expects %" PRIu64 " times\n", day->count(Different));
   return 0;
 }
 }  // namespace
 
 int main(int argc, char** argv) try {
   const std::string what = argc > 1 ? argv[1] : "";
-  if (what == "check") return run_check(Args(argc - 1, argv + 1, {{"file", "-"}, {"show", "20"}, {"differences", ""}, {"compare-every", "30"}}));
+  if (what == "check") return run_check(Args(argc - 1, argv + 1, {{"file", "-"}, {"show", "20"}, {"differences", ""}, {"stocks", ""}, {"compare-every", "30"}}));
   if (what == "cut")
-    return run_cut(Args(argc - 1, argv + 1, {{"file", "-"}, {"out", ""}, {"from", "09:30"}, {"minutes", "5"}, {"stocks", "all"}, {"part", "1/1"}, {"show", "20"}, {"made-up", "no"}}));
+    return run_cut(Args(argc - 1, argv + 1, {{"file", "-"}, {"out", ""}, {"from", "09:30"}, {"minutes", "5"}, {"stocks", "all"}, {"part", "1/1"}, {"traders", "2"}, {"show", "20"}, {"made-up", "no"}}));
   fprintf(stderr, "day: check or cut. The top of src/day/day.cpp says more\n");
   return 2;
 } catch (const std::exception& e) {

@@ -11,19 +11,17 @@
 // from the answer.
 //
 // Every execution of a visible order in a stock that trades is judged. If the order was
-// not first in line, our core picks another one, and that counts as different. It is
-// not left out because it does not fit the rule: that would make the result perfect and
-// worth nothing.
-//
-// After a difference the two books are no longer the same, and one would become
-// many. So our lines at those prices are taken down and put up again as Nasdaq has them.
+// not first in line, by price and then by age, it counts as different. It is not left out
+// because it does not fit the rule: the rest would then be perfect and worth nothing.
+// We only take its shares off that order, as our core would trade with another one, and
+// the two books would never be the same again. So a result always has two halves: how
+// often Nasdaq took the first in line, and whether our core did so in those cases.
 //
 // Every message ends in exactly one box. All boxes together are all messages.
 #pragma once
 #include <algorithm>
 #include <functional>
 #include <memory>
-#include <set>
 
 #include "../match.hpp"
 #include "../nasdaq/itch.hpp"
@@ -90,15 +88,18 @@ struct Difference {
 };
 
 class Translator {
+ public:
   struct Stock {
     std::string name;
     char state = 'H';     // As in Nasdaq's message. Until it says otherwise nothing trades.
     bool stopped = false; // An operational halt of this market.
     bool held = true;     // New orders wait here and are not sent.
     bool chosen = false;
+    u64 messages = 0, same = 0, different = 0, halts = 0;
     bool may_trade() const { return state == 'T' && !stopped; }
   };
-  struct Took {  // One execution in the order that is being put together.
+ private:
+  struct Took {  // One execution in the order that is being put together. All were first in line.
     Difference about;
     Box if_same;
   };
@@ -119,10 +120,10 @@ class Translator {
   std::array<u64, kCauses> causes_{};
 
  public:
-  static constexpr u8 kMakers = 200, kTakers = 40;  // Two sorts of trader, so nobody ever meets their own order.
   std::function<bool(u16 locate, std::string_view name)> choose = [](u16, std::string_view) { return true; };
   std::function<void(const Difference&)> different = [](const Difference&) {};
-  u64 repairs = 0, sent_later = 0;  // Lines that belong to no message.
+  u64 sent_later = 0;           // Orders that were held back at first.
+  u8 makers = 200, takers = 40;  // Two sorts of trader, so nobody ever meets their own order. At least 1 of each.
 
   explicit Translator(TapeWriter* tape = nullptr) : tape_(tape) {}
 
@@ -146,6 +147,7 @@ class Translator {
     if (!itch::read(m, [&](const auto& x) {
           t_ = i64(u64(x.head.time));
           due_ = std::max(due_, t_);  // A tape's times never go back.
+          stock_[x.head.locate].messages++;
           on(x);
         }))
       broken("is of no known type, or has the wrong length");
@@ -180,6 +182,7 @@ class Translator {
   size_t waiting() const { return book_.size(); }
   size_t resting() const { return core_->resting(); }
   const std::string& name(u16 stock) const { return stock_[stock].name; }
+  const std::vector<Stock>& stocks() const { return stock_; }  // By Nasdaq's number for them.
 
  private:
   [[noreturn]] void broken(const std::string& why) const { throw std::runtime_error("message " + std::to_string(messages_) + " " + why); }
@@ -232,23 +235,6 @@ class Translator {
     return true;
   }
 
-  // Puts our lines at these prices up again as Nasdaq has them.
-  void repair(u16 stock, u8 side, const std::set<u32>& prices) {
-    const u32 before = lines_;
-    std::vector<TapeLine> down;
-    core_->each_order(stock, [&](u8 s, u32 price, u16 trader, u64 id, u32, u32) {
-      if (s == side && prices.contains(price)) down.push_back({due_, u32(id), 0, 0, 0, 0, stock, trader, u8(Act::Cancel), side});
-    });
-    for (auto& l : down) send(l);
-    for (u32 price : prices) {
-      auto level = book_.side(stock, side).find(price);
-      if (level == book_.side(stock, side).end()) continue;
-      for (u32 i = level->second.first; i; i = book_[i].after)
-        if (book_[i].line) post(i);
-    }
-    repairs += lines_ - before;
-  }
-
   // New orders are held back while a stock does not trade, as bids and asks may meet
   // then, and our exchange has no auction: it would trade them.
   void send_waiting(u16 stock) {
@@ -280,7 +266,6 @@ class Translator {
     if (far || s.held) return put(!cancel(i, old) ? MovedWrong : far ? Far : s.may_trade() ? HeldCrossed : HeldHalt, type);
     const bool ok = old && old->line ? move(i, *old) : post(i);
     put(!ok ? MovedWrong : parts(o.price) ? MovedParts : Moved, type);
-    if (!ok) repair(o.stock, o.side, {o.price});
   }
   // The order's old self is still at our exchange, and its new one may not go there.
   bool cancel(u32 i, const NasdaqBook::Order* old) {
@@ -303,10 +288,8 @@ class Translator {
     if (shares > o.open) broken("takes more shares than the order has");
     if (!all && !shares) broken("takes no shares");
     const bool ok = !playing_ || shrink(i, shares);
-    if (shares == o.open) book_.remove(i);
-    else book_[i].open -= shares;
+    take_off(i, shares);
     put(ok ? box : MovedWrong, type);
-    if (!ok) repair(o.stock, o.side, {o.price});
     if (stock_[o.stock].held) settle(o.stock);
   }
   Box box_of(const NasdaqBook::Order& o) const {
@@ -335,56 +318,55 @@ class Translator {
       if (cause == Older && !d.ahead_lower) d.cause = cause = ShownLate;
       if (cause != Crossed && (o.side ? traded_at < best : traded_at > best)) d.cause = cause = BetterHidden;
     }
-    // Executions in a row with one time are one order that came in, as far as anybody
-    // can tell. If that is wrong it changes nothing: three orders for 100 trade with
-    // the same waiting orders as one for 300.
-    if (!taking_.empty()) {
-      const Difference& last = taking_.back().about;
-      if (cause != None || last.stock != d.stock || last.side != d.side || last.t != t_ || taking_.size() == kMaxTrades) flush();
+    if (cause != None) {
+      flush();
+      if (!shrink(i, shares)) d.cause = Ours;
+      take_off(i, shares);
+      differ(d);
+    } else {
+      // Executions in a row with one time are one order that came in, as far as anybody
+      // can tell. If that is wrong it changes nothing: three orders for 100 trade with
+      // the same waiting orders as one for 300.
+      if (!taking_.empty()) {
+        const Difference& last = taking_.back().about;
+        if (last.stock != d.stock || last.side != d.side || last.t != t_ || taking_.size() == kMaxTrades) flush();
+      }
+      if (taking_.empty()) taking_due_ = due_;
+      taking_.push_back({d, other ? SameOther : parts(o.price) ? SameParts : Same});
+      want_.push_back({o.line, shares});
+      o.filled += shares;
+      take_off(i, shares);
     }
-    if (taking_.empty()) taking_due_ = due_;
-    taking_.push_back({d, other ? SameOther : parts(o.price) ? SameParts : Same});
-    want_.push_back({o.line, shares});
-    o.filled += shares;
-    if (shares == o.open) book_.remove(i);
-    else o.open -= shares;
-    if (cause != None) flush();
     if (stock_[d.stock].held) flush(), settle(d.stock);
+  }
+  void take_off(u32 i, u32 shares) {
+    if (shares == book_[i].open) book_.remove(i);
+    else book_[i].open -= shares;
+  }
+  void differ(const Difference& d) {
+    put(Different, d.type);
+    causes_[d.cause]++;
+    stock_[d.stock].different++;
+    different(d);
   }
 
   // Sends the order that was put together, and looks at whom it traded with.
   void judge() {
-    const Difference last = taking_.back().about;
-    size_t right = 0;
-    std::set<u32> touched;
-    if (last.cause != Crossed) {
-      TapeLine l{taking_due_, 0, last.price, 0, 0, 0, last.stock, u16(kMakers + 1 + taker_++ % kTakers), u8(Act::Ioc), u8(last.side ^ 1)};
-      for (auto& w : want_) l.qty += w.qty;
-      size_t trades = 0;
-      for (const Event& e : send(l, want_)) {
-        if (e.what != What::Traded || !e.maker) continue;
-        touched.insert(e.price);
-        if (right == trades && right < want_.size() && e.order == want_[right].line && e.qty == want_[right].qty) right++;
-        trades++;
-      }
+    const Difference& last = taking_.back().about;
+    TapeLine l{taking_due_, 0, last.price, 0, 0, 0, last.stock, u16(makers + 1 + taker_++ % takers), u8(Act::Ioc), u8(last.side ^ 1)};
+    for (auto& w : want_) l.qty += w.qty;
+    size_t right = 0, trades = 0;
+    for (const Event& e : send(l, want_)) {
+      if (e.what != What::Traded || !e.maker) continue;
+      if (right == trades && right < want_.size() && e.order == want_[right].line && e.qty == want_[right].qty) right++;
+      trades++;
     }
     for (size_t k = 0; k < taking_.size(); k++) {
       auto& [d, if_same] = taking_[k];
-      touched.insert(d.price);
-      if (k < right && d.cause == None) {
-        put(if_same, d.type);
-        continue;
-      }
-      // An order that was first and not picked is our mistake. So is one that was not
-      // first and was picked all the same.
-      if (d.cause == None || k < right) d.cause = Ours;
-      put(Different, d.type);
-      causes_[d.cause]++;
-      different(d);
+      if (k < right) put(if_same, d.type), stock_[d.stock].same++;
+      else d.cause = Ours, differ(d);
     }
-    const bool wrong = right < want_.size() && last.cause != Crossed;
     taking_.clear(), want_.clear();
-    if (wrong) repair(last.stock, last.side, touched);
   }
 
   void on(const itch::StockDirectory& m) {
@@ -395,7 +377,9 @@ class Translator {
   }
   void on(const itch::TradingAction& m) {
     if (!chosen(m.head)) return;
-    stock_[m.head.locate].state = m.state;
+    Stock& s = stock_[m.head.locate];
+    s.halts += s.state == 'T' && m.state != 'T';
+    s.state = m.state;
     put(Halts, 'H');
     settle(u16(m.head.locate));
   }
@@ -409,7 +393,7 @@ class Translator {
   void add_new(const T& m) {
     if (!chosen(m.head)) return;
     if (m.side != 'B' && m.side != 'S') broken("is neither to buy nor to sell");
-    add(T::kType, {m.order, messages_, u32(m.price), u32(m.shares), 0, 0, 0, 0, 0, u16(m.head.locate), m.side == 'S', u8(1 + m.order % kMakers)});
+    add(T::kType, {m.order, messages_, u32(m.price), u32(m.shares), 0, 0, 0, 0, 0, u16(m.head.locate), m.side == 'S', u8(1 + m.order % makers)});
   }
   void on(const itch::AddOrder& m) { add_new(m); }
   void on(const itch::AddOrderNamed& m) { add_new(m); }

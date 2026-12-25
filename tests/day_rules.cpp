@@ -119,8 +119,8 @@ void one_order_that_takes_many() {
   CHECK(is(t.lines[3], Act::Ioc, 0, 11 * kDollar, 350, 0) && t.lines[3].wants == 3);
   CHECK(t.trades[0].line == 1 && t.trades[1].line == 2 && t.trades[2].line == 3 && t.trades[2].qty == 50);
   CHECK(t.lines[4].wants == 1 && t.lines[5].wants == 1);
-  for (int i = 0; i < 3; i++) CHECK(t.lines[size_t(i)].trader <= Translator::kMakers);
-  for (int i = 3; i < 6; i++) CHECK(t.lines[size_t(i)].trader > Translator::kMakers);
+  for (int i = 0; i < 3; i++) CHECK(t.lines[size_t(i)].trader <= s.day.makers);
+  for (int i = 3; i < 6; i++) CHECK(t.lines[size_t(i)].trader > s.day.makers);
 }
 void no_more_than_one_command_may() {
   Small s;
@@ -159,7 +159,10 @@ void out_of_line_is_different() {
   s.trade(2, 30);  // Not the oldest.
   s.trade(3, 30);  // Not the best price.
   s.trade(1, 100), s.trade(2, 70), s.trade(3, 70);  // And after that all is as before.
-  s.end();
+  Tape t = s.end();
+  // Our exchange only takes the shares off. So one that does all right trades as the tape expects.
+  CHECK(is(t.lines[3], Act::Replace, 1, 7 * kDollar, 70, 2) && is(t.lines[4], Act::Replace, 1, 8 * kDollar, 70, 3));
+  CHECK(t.trades.size() == 3 && t.trades[1].line == 4 && t.trades[2].line == 5);
   CHECK(s.day.count(Different) == 2 && s.day.count(Same) == 3);
   CHECK(s.found[0].cause == Older && s.found[0].order == 2 && s.found[0].first == 1 && s.found[0].ahead == 1);
   CHECK(s.found[1].cause == BetterPrice && s.found[1].order == 3 && s.found[1].ahead == 2);
