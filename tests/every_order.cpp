@@ -1,7 +1,7 @@
 // Every order of events, for small cases of the failover rules (src/pair.hpp).
 //
 //   make every-order                  the cases in main(). `build/every_order 3` runs only case 3
-//   build/every_order 2 3 1 1 0 0     other limits: terms, notes, records of client A and of B, blank disks, alone
+//   build/every_order 2 3 1 1 0 0 1   other limits: terms, notes, records of client A and of B, blank disks, alone, forgets
 //
 // It runs the real Pair. From each state it tries everything that can happen next, and does
 // not go on from a state it has seen. sim_pair picks orders by chance and goes far. This tries
@@ -17,6 +17,11 @@
 // The cases with only one copy up have room for more notes and records: both copies are up during the first
 // term, until one goes down. From then on, when one goes down, it or the other one starts.
 //
+// Where copies forget: at any moment a copy has worked out a snapshot of any number of the
+// records it applied, or finds that the part of its storage is full. It is killed before any
+// step of storing that. A snapshot goes over in pieces of a byte, so it is always more than one,
+// and the leader may hear at any moment that any number of them has arrived, true or not.
+//
 // Time. There is none. The rules claim that no promise rests on a clock, so here a clock may
 // say anything: a timer fires at any moment or never, and a node may pause before any look at
 // its clock, for so long that it misses the other copy or everybody. A leader may believe or
@@ -30,7 +35,7 @@
 // applies only what a leader released. Each client's records come once and in order.
 //
 // Not checked: that anything ever gets done (a pair that stops for good passes), sure_at(),
-// messages to readers, damaged disks, records so large that a batch has to be split, a second
+// messages to readers, damaged disks and snapshots, records so large that a batch has to be split, a second
 // blank disk or one at the witness, and whatever needs more than the limits. A record that was
 // released in the last term has no later leader who could lose it, so N terms try N - 1 of
 // them. One thing that can happen is left out on purpose: a copy that asks for votes and gives
@@ -62,6 +67,7 @@ struct Limits {
   const char* name;
   u32 terms, notes, records[2], blanks;
   bool alone;  // Both copies are up in the first term, until one goes down. Then never both again.
+  u32 forgets;  // 0: never. Else a copy's storage has at most so many parts.
 };
 
 // ---- One machine: a real Pair and its disk.
@@ -72,9 +78,14 @@ T read(std::string_view bytes) {
   memcpy(&t, bytes.data(), sizeof t);
   return t;
 }
-struct Outside : World {
-  std::vector<std::string> disk;  // In pieces, the first `synced` of them for good.
+using Shelf = std::map<u64, std::string>;  // Snapshots, by their last record.
+struct Disk {
+  std::vector<std::string> pieces;  // The first `synced` of them for good.
   size_t synced = 0;
+  std::vector<size_t> parts{0};  // The first piece of each part.
+  Shelf shelf;
+};
+struct Outside : World, Disk {
   std::vector<std::pair<NodeId, std::string>> sent;
   int calls = 0, dies_at = 0;
   // Dying before a send is not tried. That is dying after it, and the message is lost.
@@ -87,25 +98,41 @@ struct Outside : World {
   void wake_at(i64) override {}
   void send(NodeId to, std::string_view text) override {
     Msg m = read<Msg>(text);
-    if (m.kind == Say::Poll || m.kind == Say::Would || (m.kind == Say::Vote && !m.yes)) return;  // See kTimer and kHear.
+    if (m.kind == Say::Poll || m.kind == Say::Would || (m.kind == Say::Vote && !m.yes) || m.kind == Say::Got) return;  // See kTimer, kHear and kGot.
     m.asked = 0;  // Only tells which batch was lost, and sure_at().
     sent.push_back({to, std::string(bytes_of(m)).append(text.substr(sizeof m))});
   }
   void append(std::string_view piece) override {
-    if (read<StoredHead>(piece).what != kSynced) call(), disk.emplace_back(piece);
+    if (read<StoredHead>(piece).what != kSynced) call(), pieces.emplace_back(piece);
   }
   void flush() override {
-    if (synced < disk.size()) call(), synced = disk.size();
+    if (synced < pieces.size()) call(), synced = pieces.size();
+  }
+  void append_part(std::string_view first) override { call(), parts.push_back(pieces.size()), pieces.emplace_back(first); }
+  void keep_parts(size_t n) override {
+    if (parts.size() <= n) return;
+    call();
+    const size_t gone = parts[parts.size() - n];
+    if (gone > synced) throw std::logic_error("a copy drops storage before what takes its place is safe");
+    pieces.erase(pieces.begin(), pieces.begin() + i64(gone)), synced -= gone;
+    parts.erase(parts.begin(), parts.end() - i64(n));
+    for (auto& p : parts) p -= gone;
+  }
+  void keep(u64 n, std::string_view whole) override { call(), shelf[n] = whole; }
+  std::string kept(u64 n, size_t from, size_t most) override { return shelf.count(n) && from < shelf[n].size() ? shelf[n].substr(from, most) : ""; }
+  void keep_only(const std::vector<u64>& n) override {
+    auto extra = [&](auto& x) { return std::find(n.begin(), n.end(), x.first) == n.end(); };
+    if (std::any_of(shelf.begin(), shelf.end(), extra)) call(), std::erase_if(shelf, extra);
   }
 };
 struct Machine {
   Pair pair;
-  std::vector<std::string> disk;
-  size_t synced;
+  Disk disk;
+  std::string past;  // What the program around it did: brief() of every released record.
 };
 
 // ---- What can happen to a machine: a message arrives, by its number, or one of these.
-enum Event : u32 { kTimer = 1 << 24, kSubmit, kCrash = kSubmit + 16, kOldAsk, kHear, kReplace = kHear + 16 };
+enum Event : u32 { kTimer = 1 << 24, kSubmit, kCrash = kSubmit + 16, kOldAsk, kHear, kReplace = kHear + 16, kGot = kReplace + 16, kFull = kGot + 16, kSnapshot };
 struct Outcome {
   u32 machine, sends;
   bool crash;
@@ -184,7 +211,7 @@ struct Checker {
   bool by_level = false;        // To find the shortest story. Slow.
   size_t level = 0;             // Where in `visits` the next level begins.
   std::set<u64> only;           // If not empty, only these sorts of events.
-  u64 steps = 0, runs = 0;
+  u64 steps = 0, runs = 0, given = 0;
   const char* bad = nullptr;
   explicit Checker(const Limits& l) : lim(l) {}
 
@@ -212,8 +239,54 @@ struct Checker {
     return number(n);
   }
   Msg head(u32 message) const { return read<Msg>(std::string_view(messages[message]).substr(2)); }
+  static Disk shortest(const Disk& w) {
+    Disk out{{}, 0, {}, w.shelf};
+    for (size_t i = 0; i < w.parts.size(); i++) {
+      const size_t from = w.parts[i], to = i + 1 < w.parts.size() ? w.parts[i + 1] : w.pieces.size();
+      const bool counts = i + 1 == w.parts.size() || w.parts[i + 1] >= w.synced;  // Or the next part says its votes and snapshots again.
+      out.parts.push_back(out.pieces.size());
+      if (from >= w.synced) {
+        out.pieces.insert(out.pieces.end(), w.pieces.begin() + i64(from), w.pieces.begin() + i64(to));
+        continue;
+      }
+      std::string first, state;
+      std::vector<std::string> seals;
+      std::map<u64, std::string> records;
+      auto seal = [&](const Seal& s) {
+        if (std::string piece = stored_form(kSeal, bytes_of(s)); std::find(seals.begin(), seals.end(), piece) == seals.end()) seals.push_back(piece);
+      };
+      for (size_t k = from; k < std::min(to, w.synced); k++) {
+        each_stored(w.pieces[k], [&](u64 what, std::string_view body) {
+          if (what == kState) {
+            state = w.pieces[k];
+          } else if (what == kSeal) {
+            seal(read<Seal>(body));
+          } else if (what != kPart) {
+            records.erase(records.lower_bound(what), records.end()), records[what] = w.pieces[k];
+          } else {
+            Part p = take<Part>(body);
+            const std::string_view clients = body.substr(0, p.clients * sizeof(Newest));
+            body.remove_prefix(clients.size());
+            for (; p.seals; p.seals--) seal(take<Seal>(body));
+            state = stored_form(kState, bytes_of(p.state));
+            p.state = State{};
+            first = stored_form(kPart, std::string(bytes_of(p)).append(clients));
+            u64 seq = p.seq;
+            each_entry(body, [&](const EntryHead& h, std::string_view) { seq++, records[seq] = stored_form(seq, bytes_of(h)); });
+          }
+        });
+      }
+      if (!first.empty()) out.pieces.push_back(first);
+      if (counts && !state.empty()) out.pieces.push_back(state);
+      for (auto& [_, piece] : records) out.pieces.push_back(piece);
+      if (counts) out.pieces.insert(out.pieces.end(), seals.begin(), seals.end());
+      out.synced = out.pieces.size();
+      for (size_t k = std::max(from, w.synced); k < to; k++) out.pieces.push_back(w.pieces[k]);
+    }
+    return out;
+  }
   // Two machines get one number only if every member of Pair and the disk are equal.
-  u32 number(Pair& p, const Outside& w) {
+  u32 number(Pair& p, const Outside& w, std::string past) {
     // First, times are forgotten: see outcomes(). All that stays is whether a leader still hears
     // the other copy. What only a leader uses is emptied in the others, because winning sets it again.
     const bool leads = p.role_ == Pair::Leader, hears = leads && w.clock - p.heard_[p.other_] < p.config_.quiet;
@@ -221,45 +294,62 @@ struct Checker {
     if (leads && !hears) p.heard_[p.other_] = 0;
     p.patience_ = p.next_beat_ = p.heard_leader_ = p.asked_at_ = 0, p.polling_ = false;
     p.asked_ = p.batch_ = p.answered_ = p.sent_ = 0;
-    if (!leads) p.match_ = p.probe_ = p.floor_ = p.blank_ = 0, p.agreed_ = false;
+    if (!leads) p.match_ = p.probe_ = p.floor_ = p.blank_ = 0, p.agreed_ = false, p.giving_ = {};
+    p.giving_.asked = 0, p.part_size_ = 0;
     // Second, the synced part of the disk keeps only what a start would use.
-    std::map<u64, std::string> solid;
-    for (size_t i = 0; i < w.synced; i++) {
-      const u64 what = read<StoredHead>(w.disk[i]).what;
-      if (what != kState) solid.erase(solid.lower_bound(what), solid.end());
-      solid[what] = w.disk[i];
-    }
-    std::vector<std::string> disk;
-    for (auto& [_, piece] : solid) disk.push_back(piece);
-    disk.insert(disk.end(), w.disk.begin() + i64(w.synced), w.disk.end());
+    const Disk disk = shortest(w);
+    // Third, the program around it does what was released.
+    for (u64 k = past.size(); k < std::min(p.released(), p.last()); k++) past += char(brief(p.entry(k + 1)));
     // If this line does not compile, Pair has a new member. Name it here and add it to the key.
-    auto& [me, partner, config, state, log, readers, refused, role, polling, must_store, patience, heard_leader, released, durable, match, probe, sent, asked, asked_at, batch,
-           answered, floor, blank, agreed, next_beat, heard] = p;
+    auto& [me, partner, config, state, log, readers, refused, role, polling, must_store, patience, heard_leader, released, durable, seals, parts, part_size, coming, match, probe, sent, asked,
+           asked_at, batch, answered, floor, blank, giving, agreed, next_beat, heard] = p;
     std::string key;
     auto add = [&](const auto&... x) { (key.append(bytes_of(x)), ...); };
     add(me, state, role, polling, must_store, patience, heard_leader, released, durable, match, probe, sent, asked, asked_at, batch, answered, floor, blank, agreed, next_beat,
-        heard, log.last(), log.newest_from(kFirstClient), log.newest_from(kFirstClient + 1), solid.size());
+        heard, log.last(), log.newest_from(kFirstClient), log.newest_from(kFirstClient + 1), log.begin_, log.begin_term_, log.begin_upto_, disk.synced, part_size);
     for (auto& e : log.log_) add(e.term, e.n, e.client);
-    for (auto& piece : disk) add(piece.size()), key += piece;
+    auto list = [&](const auto& all) {
+      add(all.size());
+      for (auto& x : all) add(x);
+    };
+    auto text = [&](const std::string& s) { add(s.size()), key += s; };
+    for (u32 c = 0; c < 2; c++) add(log.begin_newest_.contains(kFirstClient + c) ? log.begin_newest_.at(kFirstClient + c) : 0);
+    list(seals), list(parts), list(giving.clients), list(disk.parts), add(coming.seal, giving.seal, giving.from, giving.asked), text(coming.bytes), text(past);
+    for (auto& [n, bytes] : disk.shelf) add(n), text(bytes);
+    for (auto& piece : disk.pieces) text(piece);
     if (!readers.empty() || !refused.empty()) throw std::logic_error("nobody reads here, and no record is too big");
     auto [i, fresh] = machine_ids.try_emplace(key, u32(machines.size()));
-    if (fresh) machines.push_back({p, disk, solid.size()});
+    if (fresh) machines.push_back({p, disk, past});
     return i->second;
   }
 
   // ---- What an event can do to a machine. The same event always does the same to the same machine.
-  u32 start(NodeId me, std::vector<std::string> disk, size_t synced, u64 blank) {
+  // Never fails, however the disk was left. If it does, that is kNone.
+  u32 start(NodeId me, const Disk& disk, u64 blank) {
     Config c;
     c.blank = blank;
+    if (lim.forgets) c.keep_bytes = 0, c.piece = 1, c.part_bytes = kFullPart;
     Pair p(me, c);
     Outside w;
-    w.disk = std::move(disk), w.synced = synced;
+    static_cast<Disk&>(w) = disk;
     std::string stored;
-    for (auto& s : w.disk) stored += s;
-    p.start(w, stored);
-    return number(p, w);
+    for (auto& s : w.pieces) stored += s;
+    try {
+      p.start(w, stored);
+    } catch (const std::runtime_error&) {
+      return kNone;
+    }
+    return number(p, w, w.kept(p.begin(), 1, 99));
   }
-  void happen(Pair& p, Outside& w, u32 event) {
+  static constexpr size_t kFullPart = size_t(1) << 40;
+  void happen(Pair& p, Outside& w, const std::string& past, u32 event) {
+    if (event == kFull) return p.part_size_ = kFullPart, p.tidy(w);
+    if (event >= kSnapshot) {
+      const u64 seq = event - kSnapshot + 1;
+      const std::string all = "s" + past.substr(0, seq);
+      w.keep(seq, all);
+      return p.have_snapshot(w, seq, all.size(), crc32(all.data(), all.size()));
+    }
     Msg m{};
     m.kind = event == kOldAsk ? Say::Ask : Say::Would;
     if (event == kCrash) throw Dead{};
@@ -276,6 +366,9 @@ struct Checker {
       std::string text(bytes_of(m));
       add_entry(text, {0, n, kFirstClient + client, 0}, "");
       p.receive(w, kFirstClient + client, text);
+    } else if (event >= kGot) {
+      m.kind = Say::Got, m.term = p.term(), m.seq = p.giving_.seal.seq, m.released = event - kGot;
+      p.receive(w, p.id() == 0, bytes_of(m));
     } else {
       if (event > kHear) m.term = event - kHear;
       p.receive(w, p.id() == 0, bytes_of(m));
@@ -287,6 +380,7 @@ struct Checker {
     const Machine& before = machines[id];
     const NodeId me = before.pair.me_;
     auto add = [&](u32 machine, u32 sent, bool crash, u8 pause, const char* wrong = nullptr) {
+      if (machine == kNone) machine = id, wrong = "a copy cannot start from its own disk";
       const Pair& now = machines[machine].pair;
       const Outcome o{machine, sent, crash, pause, u8(now.term()), wrong};
       // Past the limits, or a log with even two records too many. Only a bug makes such a log, and could do so for ever.
@@ -297,8 +391,10 @@ struct Checker {
       known.set(two(id, event), u32(happened.size()));
       return happened.emplace_back(std::move(r));
     };
-    if (event >= kReplace) add(start(me, {}, 0, event - kReplace + 1), 0, true, 0);
-    if (event >= kReplace) return remember();
+    if (event >= kReplace && event < kGot) {
+      add(start(me, {}, event - kReplace + 1), 0, true, 0);
+      return remember();
+    }
     // The node may pause just before it looks at its clock for the n-th time. And if a leader
     // waits for a batch, that one may be lost, or still on its way.
     for (int on_its_way = 0; on_its_way <= (before.pair.role_ == Pair::Leader); on_its_way++)
@@ -306,24 +402,35 @@ struct Checker {
         for (int pause_at = pause > 0, looks = pause_at; pause_at <= looks; pause_at++)
           for (int dies_at = 0, calls = 1; dies_at <= calls; dies_at++) {
             Pair p = before.pair;
-            if (on_its_way) p.batch_ = 1, p.sent_ = kNone;
+            if (on_its_way) p.batch_ = 1, p.sent_ = kNone, p.giving_.asked = 1;
             Outside w;
-            w.disk = before.disk, w.synced = before.synced, w.dies_at = dies_at, w.pause_at = pause_at, w.pause = kPause[pause];
+            static_cast<Disk&>(w) = before.disk, w.dies_at = dies_at, w.pause_at = pause_at, w.pause = kPause[pause];
             const char* wrong = nullptr;
             runs++;
             try {
-              happen(p, w, event);
+              happen(p, w, before.past, event);
             } catch (const Dead&) {
               const u32 sent = sends(me, w);
-              add(start(me, w.disk, w.synced, 0), sent, true, pause);  // Killed. What it wrote is there, but still not synced.
-              for (size_t keep = w.synced; keep <= w.disk.size(); keep++) add(start(me, {w.disk.begin(), w.disk.begin() + i64(keep)}, keep, 0), sent, true, pause);
+              add(start(me, w, 0), sent, true, pause);  // Killed. What it wrote is there, but still not synced.
+              for (size_t keep = w.synced; keep <= w.pieces.size(); keep++) {
+                Disk left = w;
+                left.pieces.resize(keep), left.synced = keep;
+                while (left.parts.size() > 1 && left.parts.back() >= keep) left.parts.pop_back();
+                add(start(me, left, 0), sent, true, pause);
+              }
+              continue;
+            } catch (const StartAgain&) {
+              given++;
+              if (!dies_at) calls = w.calls, looks = pause ? std::max(looks, w.looks) : 0;
+              const u32 sent = sends(me, w);
+              add(start(me, w, 0), sent, false, pause);
               continue;
             } catch (const std::logic_error&) {
               wrong = "a copy was asked to replace a released record";
             }
             if (!dies_at) calls = w.calls, looks = pause ? std::max(looks, w.looks) : 0;
             const u32 sent = sends(me, w);
-            add(number(p, w), sent, false, pause, wrong);
+            add(number(p, w, before.past), sent, false, pause, wrong);
           }
     return remember();
   }
@@ -333,28 +440,31 @@ struct Checker {
   const char* judge(Place& s, NodeId i) {
     if (i == kWitness) return nullptr;
     const Pair& p = machines[s.m[i]].pair;
+    const std::string& past = machines[s.m[i]].past;
     if (p.role() == Pair::Leader) {
       const u32 won = s.leaders >> 2 * p.term() & 3;
       if (won && won != i + 1) return "two leaders in one term";
       s.leaders |= u16((i + 1) << 2 * p.term());
     }
     if (p.released() > p.last()) return "a copy released more than it has";
+    if (past.size() != p.released()) return "a copy began with a snapshot of other records";
     u64 n[2]{};
     for (u64 k = 0; k < p.released(); k++) {
-      const Entry& e = p.entry(k + 1);
-      const u32 have = s.released >> 8 * k & 255;
-      if (have && have != brief(e)) return "a released record was replaced";
+      const u32 e = u8(past[k]), have = s.released >> 8 * k & 255;
+      if (k >= p.begin() && e != brief(p.entry(k + 1))) return "a copy changed what it had released";
+      if (have && have != e) return "a released record was replaced";
       if (!have && p.role() != Pair::Leader) return "a copy that does not lead was the first to release a record";
-      if (++n[e.client - kFirstClient] != e.n) return "a client's records came out twice, not at all or out of order";
-      s.released |= brief(e) << 8 * k;
+      if (++n[e >> 3 & 1] != (e & 7)) return "a client's records came out twice, not at all or out of order";
+      s.released |= e << 8 * k;
     }
     u32 term = 7;
     while (term && !(s.leaders >> 2 * term & 3)) term--;
     if (!term) return nullptr;
     const Pair& newest = machines[s.m[(s.leaders >> 2 * term & 3) - 1]].pair;
     if (newest.role() != Pair::Leader || newest.term() != term) return nullptr;
+    const std::string& known_to_it = machines[s.m[(s.leaders >> 2 * term & 3) - 1]].past;
     for (u64 k = 0; k < 4 && s.released >> 8 * k; k++)
-      if (k >= newest.last() || brief(newest.entry(k + 1)) != (s.released >> 8 * k & 255)) return "the newest leader lacks a released record";
+      if (k >= newest.last() || (k < newest.begin() ? u8(known_to_it[k]) : brief(newest.entry(k + 1))) != (s.released >> 8 * k & 255)) return "the newest leader lacks a released record";
     return nullptr;
   }
 
@@ -394,7 +504,7 @@ struct Checker {
           t.m[i] = o.machine;
           t.top = std::max(t.top, o.term);
           if (lim.alone && s.up == 2 && t.top > 1) continue;
-          t.blanks = u8(t.blanks + (event >= kReplace));
+          t.blanks = u8(t.blanks + (event >= kReplace && event < kGot));
           const u32 n = join(net, o.sends);
           const char* wrong = o.wrong ? o.wrong : judge(t, i);
           if (!swap || s.up == i) f(i, event, o, t, n, wrong);
@@ -404,6 +514,11 @@ struct Checker {
       each_event(i, net, go);
       go(kCrash), go(kOldAsk), go(kHear);
       if (i == 1 && s.blanks < lim.blanks) go(kReplace + s.blanks);
+      if (const Pair& p = machines[s.m[i]].pair; lim.forgets && i != kWitness) {
+        if (p.parts_.size() < lim.forgets) go(kFull);
+        for (u64 k = 0; p.giving_.seal.seq && k <= p.giving_.seal.size; k++) go(kGot + u32(k));
+        for (u64 k = p.seals_.empty() ? 1 : p.seals_.back().seq + 1; k <= p.released(); k++) go(kSnapshot + u32(k) - 1);
+      }
       for (u32 t = u32(machines[s.m[i]].pair.term()) + 1; t <= s.top; t++) go(kHear + t);
     }
   }
@@ -451,7 +566,7 @@ struct Checker {
     places = {}, last_visit.clear(), visits.clear(), level = 0, bad = nullptr;
     Place first{};
     first.up = 2;
-    for (NodeId i = 0; i < 3; i++) first.m[i] = start(i, {}, 0, 0);
+    for (NodeId i = 0; i < 3; i++) first.m[i] = start(i, {}, 0);
     visit(first, 0, 0);
     std::priority_queue<std::pair<std::pair<i64, i64>, u32>> todo;
     todo.push({turn_of(0), 0});
@@ -473,7 +588,7 @@ struct Checker {
 
   // ---- In words.
   std::string words(NodeId i, u32 event, const Outcome& o) const {
-    constexpr const char *who[]{"copy 0", "copy 1", "the witness"}, *kind[]{"", "", "", "ask", "vote", "append", "confirm"}, *role[]{"follows in", "asks for votes in", "LEADS"};
+    constexpr const char *who[]{"copy 0", "copy 1", "the witness"}, *kind[]{"", "", "", "ask", "vote", "append", "confirm", "", "", "", "a piece of a snapshot", "what it has of a snapshot"}, *role[]{"follows in", "asks for votes in", "LEADS"};
     constexpr const char* paused[]{"", " (has heard nothing from the other copy for a while)", " (has heard nothing from anybody for a long time)"};
     auto n = [](const char* what, u64 x) { return what + std::to_string(x); };
     auto note = [&](const Note& x) { return (x.only == kNobody ? ", note either" : n(", note only-", x.only)) + n(" ", x.term) + n(".", x.turn); };
@@ -485,11 +600,11 @@ struct Checker {
       if (m.kind == Say::Append) s += n(", ", records) + n(" records after ", m.seq) + n(", released ", m.released);
       if (m.kind == Say::Confirm) s += n(", stored ", m.seq) + (m.blank ? ", its disk is blank" : "");
     } else {
-      s += event == kTimer ? "'s timer" : event < kCrash ? " takes a record" : event == kCrash ? " starts again" : event < kReplace ? " hears of a term" : " starts again with a BLANK DISK";
+      s += event == kTimer ? "'s timer" : event < kCrash ? " takes a record" : event == kCrash ? " starts again" : event < kReplace ? " hears of a term" : event < kGot ? " starts again with a BLANK DISK" : event < kFull ? " hears how much of a snapshot has arrived" : event == kFull ? " begins a new part" : " has a new snapshot";
     }
     const Pair& p = machines[o.machine].pair;
     s += (o.crash && event < kCrash ? ", dies during that and starts again" : "") + std::string(paused[o.pause]) + "\n        -> " + role[p.role()] + n(" term ", p.term()) + note(p.note());
-    return s + (i == kWitness ? "" : n(", has ", p.last()) + n(", released ", p.released()));
+    return s + (i == kWitness ? "" : n(", has ", p.last()) + n(", released ", p.released()) + n(", forgot ", p.begin()));
   }
   // The events that led to the last state. It keeps their sorts in `only`, for a second search.
   std::string story() {
@@ -518,6 +633,7 @@ struct Checker {
              lim.name, bad ? bad : "every order tried, nothing wrong", lim.terms, lim.notes, lim.records[0], lim.records[1], lim.blanks, visits.size(), places.used, (unsigned long long)steps,
              (unsigned long long)runs, secs);
     std::string report = b;
+    if (lim.forgets) report += "  a copy took a snapshot from the other one in " + std::to_string(given) + " of those runs\n";
     const char* const said = bad;
     if (said) {
       // Leave out one sort of event after the other for as long as something still goes wrong. Then
@@ -539,13 +655,13 @@ struct Checker {
 
 int main(int n, char** a) {
   auto arg = [&](int i) { return u32(atoi(a[i])); };
-  std::vector<Limits> all{{"1. copy 1 may get a blank disk", 2, 3, {1, 0}, 1, false},
-                          {"2. three terms", 3, 3, {1, 0}, 0, false},
-                          {"3. only one copy up since the first crash", 3, 4, {1, 0}, 0, true},
-                          {"4. the same with two records", 2, 4, {2, 0}, 0, true},
-                          {"5. records of two clients", 2, 2, {1, 1}, 0, false},
-                          {"6. more notes", 2, 4, {1, 0}, 0, false}};
-  if (n == 7) all = {{"your limits", arg(1), arg(2), {arg(3), arg(4)}, arg(5), arg(6) != 0}};
+  std::vector<Limits> all{{"1. copy 1 may get a blank disk", 2, 3, {1, 0}, 1, false, 0},
+                          {"2. three terms", 3, 3, {1, 0}, 0, false, 0},
+                          {"3. only one copy up since the first crash", 3, 4, {1, 0}, 0, true, 0},
+                          {"4. the same with two records", 2, 4, {2, 0}, 0, true, 0},
+                          {"5. records of two clients", 2, 2, {1, 1}, 0, false, 0},
+                          {"6. more notes", 2, 4, {1, 0}, 0, false, 0}};
+  if (n == 8) all = {{"your limits", arg(1), arg(2), {arg(3), arg(4)}, arg(5), arg(6) != 0, arg(7)}};
   if (all[0].terms > 7 || all[0].records[0] + all[0].records[1] > 4) return puts("at most 7 terms and 4 records"), 2;
   if (n == 2) all = {all.at(arg(1) - 1)};
   std::atomic<u32> next = 0, broken = 0;
