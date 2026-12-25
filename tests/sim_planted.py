@@ -152,8 +152,8 @@ sim_faults.hpp: faults do not strike together
 -same_moment = roll == 2
 +same_moment = false
 sim_faults.hpp: anyone may be killed
--while (to_node && !(plan.mortal >> a & 1));
-+while (false);
+-what == Lie || what == Rot ? liar : plan.mortal & some;
++what == Lie || what == Rot ? liar : some;
 
 sim_faults.hpp: the place of death decides what is lost
 -mix(luck, WhatIsLeft)
@@ -395,6 +395,12 @@ sim_faults.hpp: everybody gets a disk that lies
 sim_faults.hpp: clocks only jump ahead
 -(below(2) ? 1 : -1)
 +1
+sim_faults.hpp: any disk may lie
+-what == Lie || what == Rot ? liar :
++what == Lie || what == Rot ? liars :
+sim_faults.hpp: anybody may run wild
+-what == Wild ? plan.wild & some :
++what == Wild ? some :
 sim.hpp: an altered message arrives as it was
 -put(odd ? other : text)
 +put(text)

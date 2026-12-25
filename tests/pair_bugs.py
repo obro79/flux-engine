@@ -53,7 +53,7 @@ BUGS = [
     ("leader calls its records stored before the sync", RULES, "if (!waiting && durable_ < last()) flush(w);", "if (!waiting) durable_ = last();"),
     ("confirms records before storing them", RULES, "        put(w, h, data);\n        must_store_ = true;", "        put(w, h, data);"),
     ("copies onto a different past", RULES, "me_ == kWitness || m.seq < log_.begin() || log_.has(m.seq, m.seq_term);", "me_ == kWitness || m.seq <= last();"),
-    ("keeps its own record where the leader has another", RULES, "seq < log_.begin() || log_.has(seq, h.term)", "seq <= last()"),
+    ("keeps its own record where the leader has another", RULES, "if (log_.has(seq, h.term)) {", "if (seq <= last()) {"),
     ("follower calls records final that it lacks", RULES, "std::min(m.released, reply.seq)", "m.released"),
     ("counts a confirmation from an old term", RULES, "role_ == Leader && m.term == state_.term) confirmed", "role_ == Leader) confirmed"),
     ("takes a repeated record twice", RULES, "n != newest_from(client) + 1", "n > newest_from(client) + 1"),
@@ -81,6 +81,7 @@ BUGS = [
     ("never notices that a batch was lost", RULES, "sent_ > probe_ && answered_ < batch_", "sent_ > probe_"),
     ("waits for a batch from an earlier lead", RULES, "blank_ = sent_ = 0;", "blank_ = 0;"),
     ("a follower takes records too", RULES, "role_ != Leader || n != newest_from", "n != newest_from"),
+    ("logs that differ under one term are taken for the same", RULES, "if (m.seq >= log_.begin() && log_.sum_at(m.seq) != m.sum) throw", "if (false) throw"),
 ]  # fmt: skip
 
 # In rules 8 and 9: how records are forgotten, and a snapshot takes their place. Only those parts of sim_pair and
@@ -108,7 +109,9 @@ FORGETS = [
     ("still counts on a snapshot that has gone bad", RULES, "if (!all_good) new_part(w, released_), flush(w);", ""),
     ("does not know that what a snapshot covers was released", RULES, "    released_ = seals_.back().seq;\n    log_.forget(released_);", "    log_.forget(seals_.back().seq);"),
     ("says that it lacks what it has forgotten", RULES, "me_ == kWitness || m.seq < log_.begin() || ", "me_ == kWitness || "),
-    ("stores a record again that it has forgotten", RULES, "if (seq < log_.begin() || log_.has(seq, h.term)) return;", "if (log_.has(seq, h.term)) return;"),
+    ("stores a record again that it has forgotten", RULES, "if (seq < log_.begin()) return;", ";"),
+    ("begins after a snapshot without the checksum of the log", RULES, "log_.begin_at(m.seq, m.seq_term, p.seal.log, clients);", "log_.begin_at(m.seq, m.seq_term, 0, clients);"),
+    ("forgets the checksum of the log together with the records", LOG, "begin_sum_ = e.sum, ", ""),
     ("a snapshot goes on being sent by the next leader", RULES, "blank_ = sent_ = 0;\n    giving_ = {};", "blank_ = sent_ = 0;"),
 ]  # fmt: skip
 
@@ -190,7 +193,7 @@ def simulated(box):
 
 def forgets(box):
     make(box, "sim_pair")
-    tries = [runs_until_found(box, first, "--from", "15", "--runs", "20000", "--threads", "2") for first in FIRST[:2]]
+    tries = [runs_until_found(box, first, "--from", "18", "--runs", "20000", "--threads", "2") for first in FIRST[:2]]
     counts = " / ".join("never" if runs is None else f"{runs:,}" for runs, _ in tries)
     return all(runs for runs, _ in tries), f"sim_pair, runs: {counts}. {tries[0][1]}"
 

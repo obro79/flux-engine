@@ -48,9 +48,6 @@
 namespace flux::sim {
 class Sim : World {
   struct Dead {};  // Thrown out of a World call to stop a program in the middle of its work.
-  struct NoRoom : std::runtime_error {
-    NoRoom() : std::runtime_error("no room on the disk") {}
-  };
   // Strike: a fault picks its moment. Overdue: it has waited for that long enough.
   enum What : u8 { Arrive, Ready, Restart, NewSpeed, Strike, Overdue, Spoil };
   struct Event {
@@ -89,6 +86,9 @@ class Sim : World {
   };
 
  public:
+  struct NoRoom : std::runtime_error {
+    NoRoom() : std::runtime_error("no room on the disk") {}
+  };
   Sim(u64 seed, std::vector<Fault> faults, std::string* trace = nullptr) : seed_(seed), faults_(std::move(faults)), trace_(trace), hit_(faults_.size()) {}
 
   // A machine and how to start its program. Call before the first step(). If the

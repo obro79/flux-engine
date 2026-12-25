@@ -39,7 +39,8 @@ enum class Say : u8 {
 struct Msg {
   Say kind;
   u8 yes;  // Would, Vote, Confirm: agreed. Follow: forget what you sent me, start again after `seq`.
-  u8 pad[6];
+  u8 pad[2];
+  u32 sum;       // Append: the running checksum of the leader's log up to `seq`.
   u64 term;      // The sender's term.
   Note note;     // Poll, Ask: the asker's own. Append: the leader's. Confirm: the one now stored.
   u64 blank;     // Confirm: the sender's disk was replaced and is not refilled. Append: the blank disk this note lets back in.
@@ -95,7 +96,9 @@ void each_entry(std::string_view body, F&& f) {
 struct Seal {      // Says which snapshot is meant. Any other one, or a damaged one, has another sum.
   u64 seq, term;   // The last record it includes. All up to there were released.
   u64 size;        // Bytes.
-  u32 sum, clients;  // CRC of them. And how many Newest follow, wherever that is so.
+  u32 sum;         // CRC of them.
+  u32 log;         // The running checksum of the log up to there.
+  u64 clients;     // How many Newest follow, wherever that is so.
   bool operator==(const Seal&) const = default;
 };
 struct Newest {
@@ -158,7 +161,7 @@ inline constexpr u64 kState = 0, kSynced = ~u64(0), kPart = kSynced - 1, kSeal =
 struct Part {
   State state;
   u64 seq, term;
-  u32 clients, seals;
+  u32 log, clients, seals, pad;
 };
 
 inline std::string stored_form(u64 what, std::string_view body) {

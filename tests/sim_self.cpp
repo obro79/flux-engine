@@ -635,19 +635,22 @@ int chances() {
   CHECK(!(plan.kinds & kBrokenWord) && (plan.kinds | kBrokenWord) == kEverything);  // Who does not ask gets no lying disks.
   plan.kinds = kEverything;
   plan.stays_dead = 500;
-  plan.mortal = 0b011;
+  plan.mortal = 0b011, plan.wild = 0b100;
   size_t all = 0, kills = 0, at_flush = 0, deep = 0, soon_after = 0, brief = 0, cables = 0, good = 0, follow = 0, together = 0, most = 0, one_kind = 0, hidden = 0, shown = 0;
   std::array<size_t, kTroubles> kinds{};
+  std::set<NodeId> lied;
   for (u64 seed = 1; seed <= 2000; seed++) {
     auto faults = make_faults(seed, plan, 3);
     size_t for_good = 0;
+    std::set<NodeId> liars;
     most = std::max(most, faults.size());
     one_kind += faults.size() > 3 && std::all_of(faults.begin(), faults.end(), [&](auto& f) { return f.what == faults[0].what; });
     for (auto& f : faults) {
       // A lie or a bad sector is followed by what shows it. Not the last one of a list.
       if (f.what == Lie || f.what == Rot)
         hidden++, shown += std::any_of(faults.begin(), faults.end(), [&](auto& x) { return x.a == f.a && (x.what == Power || (x.what == Kill && f.what == Rot)) && x.at >= f.at && x.at <= f.until; });
-      CHECK(f.at >= 0 && f.at < plan.active && f.until > f.at && f.a != f.b && (f.what < Kill || f.a < 2));
+      CHECK(f.at >= 0 && f.at < plan.active && f.until > f.at && f.a != f.b && (f.what < Kill || (f.what == Wild ? f.a == 2 : f.a < 2)));
+      if (f.what == Lie || f.what == Rot) liars.insert(f.a), lied.insert(f.a);
       CHECK(f.until <= plan.active || (f.until == kNever && (f.what == Kill || f.what == Power)));
       kinds[f.what]++, all++;
       for_good += f.until == kNever;
@@ -655,7 +658,7 @@ int chances() {
       CHECK(f.b != kAnyone || f.what < Kill);
       cables += f.b == kAnyone, brief += f.until - f.at < 2 * kMs;
     }
-    CHECK(for_good <= 1);
+    CHECK(for_good <= 1 && liars.size() <= 1);  // Of two machines, only one breaks its word.
     good += for_good;
   }
   for (size_t n : kinds) CHECK(n > all / 50);
@@ -670,7 +673,7 @@ int chances() {
       together += std::any_of(faults.begin(), faults.end(), [&](auto& x) { return &x != &f && soon(x.at); });
     }
   }
-  CHECK(shown > hidden * 3 / 4);
+  CHECK(shown > hidden * 3 / 4 && lied.size() == 2);
   CHECK(at_flush > kills / 5 && at_flush < kills / 3 && deep > kills / 20 && good > 500);
   // By chance alone, 1 in 100 would follow another fault on their machine and 4 in
   // 100 would start just after another one.
@@ -968,7 +971,7 @@ int promises() {
   size_t faults = 0, linked = 0;
   i64 worst_delay = 0, slowest = 0, last = 0, least = 1000, most = 0, back = 0, ahead = 0;
   Plan plan;
-  plan.kinds = kEverything;
+  plan.kinds = kEverything, plan.wild = 0b1111;
   for (u64 seed = 1; seed <= 2000; seed++)
     for (auto& f : make_faults(seed, plan, 4)) {
       faults++, luck.insert(f.luck), last = std::max(last, f.at);

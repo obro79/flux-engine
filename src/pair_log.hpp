@@ -13,24 +13,26 @@ struct Entry {
   NodeId client;
   std::string data;
   size_t upto;  // Bytes of memory that this record and all before it take.
+  u32 sum;      // A checksum of this record and all before it.
 };
 inline constexpr u64 kForgotten = ~u64(0);
 
 class MemoryLog {
  public:
-  u64 begin() const { return begin_; }  // The last record that is forgotten, or 0. Its term is still known.
+  u64 begin() const { return begin_; }  // The last record that is forgotten, or 0. Its term and `sum` are still known.
   u64 last() const { return begin_ + log_.size(); }
   size_t bytes() const { return bytes(begin_, last()); }
   size_t bytes(u64 after, u64 end) const { return upto(end) - upto(after); }
   const Entry& at(u64 seq) const { return log_[seq - begin_ - 1]; }
   u64 term_at(u64 seq) const { return seq == begin_ ? begin_term_ : at(seq).term; }
+  u32 sum_at(u64 seq) const { return seq == begin_ ? begin_sum_ : at(seq).sum; }
   bool has(u64 seq, u64 term) const { return seq >= begin_ && seq <= last() && term_at(seq) == term; }
   u64 newest_from(NodeId client) const {
     auto i = newest_.find(client);
     return i == newest_.end() ? 0 : i->second;
   }
   void add(const EntryHead& h, std::string_view data) {
-    log_.push_back({h.term, h.n, h.client, std::string(data), upto(last()) + sizeof(Entry) + data.size()});
+    log_.push_back({h.term, h.n, h.client, std::string(data), upto(last()) + sizeof(Entry) + data.size(), crc32(data.data(), data.size(), crc32(&h, sizeof h, sum_at(last())))});
     newest_[h.client] = h.n;
   }
   // Drops record `seq` and everything after it.
@@ -42,13 +44,13 @@ class MemoryLog {
   void forget(u64 seq) {
     for (; begin_ < seq; begin_++, log_.pop_front()) {
       const Entry& e = log_.front();
-      begin_term_ = e.term, begin_upto_ = e.upto, begin_newest_[e.client] = e.n;
+      begin_term_ = e.term, begin_sum_ = e.sum, begin_upto_ = e.upto, begin_newest_[e.client] = e.n;
     }
   }
   // Forgets everything, and goes on after record `seq`.
-  void begin_at(u64 seq, u64 term, const std::vector<Newest>& clients) {
+  void begin_at(u64 seq, u64 term, u32 sum, const std::vector<Newest>& clients) {
     log_.clear(), newest_.clear();
-    begin_ = seq, begin_term_ = term, begin_upto_ = 0;
+    begin_ = seq, begin_term_ = term, begin_sum_ = sum, begin_upto_ = 0;
     for (auto& c : clients) newest_[c.client] = c.n;
     begin_newest_ = newest_;
   }
@@ -88,6 +90,7 @@ class MemoryLog {
   std::deque<Entry> log_;
   std::map<NodeId, u64> newest_, begin_newest_;  // At the end of the log, and at its begin.
   u64 begin_ = 0, begin_term_ = 0;
+  u32 begin_sum_ = 0;
   size_t begin_upto_ = 0;
 };
 }  // namespace flux::pair

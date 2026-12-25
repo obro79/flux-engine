@@ -5,6 +5,7 @@
 
 Each bug replaces one piece of text in a copy of src/. sim_safe must fail within 5,000
 runs of one of its parts. Prints how many runs that took and which check it was.
+The same for the exchange on one machine and sim_feed.
 For the program around the Node, one test of safe.py must fail.
 """
 
@@ -37,7 +38,7 @@ BUGS = [
     ("a login lost with the lead is waited for", VENUE, "    for (auto& t : trader_) t.asks = 0;\n", ""),
     ("a trader stays with one machine", FEED, "    if (asked_) next_machine();", ""),
     ("a trader with nothing to do does not notice a dead machine", FEED, "    if (asked_) next_machine();  // Asked here, and was not let in.\n    login(w, asked_ || busy());", "    if (lost_) next_machine();\n    login(w, lost_ || busy());"),
-    ("a follower goes back to an older session", FEED, "    if (h.session < session_.name) return;", "    if (h.session == session_.previous && h.session) return;"),
+    ("a follower goes back to an older session", FEED, "    if (h.session < session_.name) return see_age(w.now());", "    if (h.session == session_.previous && h.session) return;"),
     ("a follower keeps the old machine's clock", FEED, "    timed_ = false;  //", "    //"),
     ("a machine answers for a session that is not its own", VENUE, "      live_ = !old;", "      if (!old) live_ = true;"),
     ("a machine that follows answers questions", VENUE, "      live_ = !old;", "      live_ = true;"),
@@ -59,6 +60,14 @@ FORGETS = [
     ("forgets what has not happened here yet", PAIR, "u64 end = seals_.back().seq;", "u64 end = last();"),
 ]  # fmt: skip
 PROGRAM, DOOR, SHELF = "safe.cpp", "venue_net.hpp", "safe_files.hpp"
+
+# Of the exchange on one machine. sim_feed must fail. The last word is the fault without which it does not.
+ONE = [
+    ("a session may get the name of one that the disk forgot", VENUE, "session_mark(new_name(w))", "session_mark(next_time(w))", "a disk that lies or goes bad"),
+    ("a pile of old messages keeps old prices good", FEED, "return see_age(w.now());  // A straggler", "return;  // A straggler", "a disk that lies or goes bad"),
+    ("uses prices with a wrong checksum", "venue_proto.hpp", " && packet_crc(h, body) == h.crc;", ";", "altered messages"),
+    ("goes on when a command could not be stored", VENUE, "    w.append(bytes(c));\n", "    try {\n      w.append(bytes(c));\n    } catch (const std::runtime_error&) {\n    }\n", "a full disk"),
+]  # fmt: skip
 REAL = [
     ("answers before the disk has it", PROGRAM, "blank_ok, !memory);", "blank_ok, false);", "power"),
     ("after a restart, uses a journal that was not synced", PROGRAM, "lost = text != now && !pair::journal_parts(journal).empty();", "", "no_power"),
@@ -100,10 +109,10 @@ def plant(name, file, right, wrong, *programs):
     return box
 
 
-def found(box, *options):
+def found(box, program="sim_safe", *options):
     """What failed first, and after how many runs of that part."""
     with subprocess.Popen(
-        [box / "build/sim_safe", "--runs", RUNS, *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        [box / "build" / program, "--runs", RUNS, *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     ) as p:
         for line in p.stdout:
             if hit := re.search(r"^(.*?)(?:: seed (\d+))? FAILS: (.*)", line):
@@ -123,13 +132,15 @@ def found_for_real(box, test):
 
 
 def main():
-    bugs = [b for b in BUGS + FORGETS + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
+    bugs = [b for b in BUGS + FORGETS + ONE + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
     missed = 0
-    for name, file, right, wrong, *test in bugs:
-        programs = ("safe", "pair", "venue", "venue_client") if test else ("sim_safe",)
+    for bug in bugs:
+        name, file, right, wrong, *test = bug
+        one = "sim_feed" if bug in ONE else "sim_safe"
+        programs = ("safe", "pair", "venue", "venue_client") if bug in REAL else (one,)
         box = plant(name, file, right, wrong, *programs)
-        forgets = ["--from", "15"] if (name, file, right, wrong) in FORGETS else []
-        said = found_for_real(box, *test) if test else found(box, *forgets)
+        forgets = ["--from", "18"] if bug in FORGETS else []
+        said = found_for_real(box, *test) if bug in REAL else found(box, one, *forgets)
         shutil.rmtree(box)
         missed += not said
         print(f"{name}\n    {said or 'NOT FOUND'}", flush=True)

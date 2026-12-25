@@ -7,7 +7,15 @@
 // Checked at the end, after everything healed:
 //   every write was released, and every machine still up agrees on all of it.
 //   The pair may also have stopped, but only if the notes on the disks say it must.
+//
+// If one disk of the three breaks its word, then all of this still holds for as long as that
+// machine does not decide an election (sim_forget.hpp). If it did, records may be gone.
+// Then one thing is left, and that is checked: the two copies never go on with logs that
+// differ. They agree in the end, or one of them has stopped and said why.
+// sim_safe.cpp looks at what traders can tell then.
 #include "pair.hpp"
+#include "sim_forget.hpp"
+#include "sim_lines.hpp"
 #include "sim_search.hpp"
 using namespace flux;
 using namespace flux::sim;
@@ -18,7 +26,9 @@ using pair::Say;
 namespace {
 constexpr u64 kWrites = 60;
 constexpr NodeId kClients[]{pair::kFirstClient, pair::kFirstClient + 1};
-std::string text(NodeId who, u64 n) { return "client " + std::to_string(who) + " write " + std::to_string(n) + std::string(n % 7 * 9, '.'); }
+thread_local size_t extra = 0;  // Bytes in each record, in the scenario that has large ones.
+std::string text(NodeId who, u64 n) { return "client " + std::to_string(who) + " write " + std::to_string(n) + std::string(n % 7 * 9 + extra, '.'); }
+std::atomic<u64> forgot{0}, decided{0}, refused{0}, loud{0};  // Proof that the hard paths were walked.
 
 // How a copy forgets, in the scenarios where it does.
 struct Forgets {
@@ -28,30 +38,51 @@ struct Forgets {
 std::atomic<u64> given{0}, older{0};  // Proof that the hard paths were walked.
 
 // A copy and the program around it. What that works out from the records is simply all of them.
+// If it ends with an error, it stays down until somebody has looked at it.
 struct Copy : Pair {
+  const bool& forgot;  // Only then may that happen.
+  bool stopped = false;
+  bool* refuses = nullptr;  // Set by a start that finds no way to begin. Only a disk that breaks its word may come to that.
   const u64 every, seed;
   int& good;  // So many of the last snapshots on its disk can be used for a start.
   u64 taken = 0;
   std::vector<pair::Entry> past;
   std::string wrong;
-  Copy(NodeId i, const pair::Config& c, u64 e, u64 s, int& g) : Pair(i, c), every(e), seed(s), good(g) {}
+  Copy(NodeId i, const pair::Config& c, u64 e, u64 s, int& g, const bool& f) : Pair(i, c), forgot(f), every(e), seed(s), good(g) {}
   void start(World& w, std::string_view stored) override {
-    Pair::start(w, stored);
-    pair::each_entry(w.kept(taken = begin(), 0, ~size_t(0)), [&](const pair::EntryHead& h, std::string_view data) { past.push_back({h.term, h.n, h.client, std::string(data), 0}); });
+    if (stopped) return;
+    try {
+      Pair::start(w, stored);
+    } catch (const Sim::NoRoom&) {
+      throw;  // That passes. It is no reason for a new disk.
+    } catch (const std::runtime_error&) {
+      if (!refuses) throw;
+      *refuses = true;
+      throw StartAgain();
+    }
+    pair::each_entry(w.kept(taken = begin(), 0, ~size_t(0)), [&](const pair::EntryHead& h, std::string_view data) { past.push_back({h.term, h.n, h.client, std::string(data), 0, 0}); });
     if (past.size() != begin()) wrong = "a copy began with a snapshot of other records";
   }
   void receive(World& w, NodeId from, std::string_view m) override {
+    if (stopped) return;
     try {
-      Pair::receive(w, from, m);
+      Pair::receive(w, from, m), after(w);
     } catch (const StartAgain&) {
       ::given++, good = 1;
       throw;
+    } catch (const std::logic_error&) {
+      if (!forgot) throw;
+      stopped = true, loud++;
     }
-    after(w);
   }
-  void wake(World& w) override { Pair::wake(w), after(w); }
-  void after(World& w) {
+  void wake(World& w) override {
+    if (!stopped) Pair::wake(w), after(w);
+  }
+  void catch_up() {
     while (past.size() < released()) past.push_back(entry(past.size() + 1));
+  }
+  void after(World& w) {
+    catch_up();
     const u64 next = taken + every;
     if (!every || past.size() < next + mix(seed, next) % 6) return;  // Working it out takes a while.
     std::string all;
@@ -63,7 +94,8 @@ struct Copy : Pair {
 };
 
 struct Client : Node {
-  Client(NodeId id, const std::vector<pair::Entry>* f) : final(f), me(id) {}
+  Client(Sim& s, NodeId id, const std::vector<pair::Entry>* f) : sim(s), final(f), me(id) {}
+  Sim& sim;
   const std::vector<pair::Entry>* final;  // Where to look up what the copies have forgotten. Empty if they never do.
   NodeId me;
   u64 asked = 0, mine = 0;  // Written so far, and seen released.
@@ -108,22 +140,38 @@ struct Client : Node {
     for (NodeId to : {0u, 1u})
       if (mine < asked) w.send(to, all);
     follow(w, have == before);  // Nothing new since last time: something was lost, start again from here.
+    // Gone wild: writes many at once, all of them again and again, and wants to read everything each time.
+    if (const u32 many = sim.wild(me)) {
+      asked = std::min<u64>(kWrites, asked + many);
+      all = pair::bytes_of(h);
+      for (u64 n = mine + 1; n <= asked; n++) pair::add_entry(all, {0, n, me, u32(text(me, n).size())}, text(me, n));
+      const u64 had = std::exchange(have, 0);
+      for (u32 i = 0; i < many / 10; i++) {
+        for (NodeId to : {0u, 1u}) w.send(to, all);
+        follow(w, true);
+      }
+      have = had;
+    }
     before = have;
     mine_before = mine;
     w.wake_at(w.now() + 60 * kMs);
   }
 };
 
-// Could any copy that is up win an election now? Judged from the disks alone.
+// Could any copy that is up win an election now? Judged from the disks, and from what
+// a program remembers only if its disk went bad since it started.
 bool can_go_on(Sim& sim) {
   pair::State at[3];
-  for (NodeId i = 0; i < 3; i++)
-    pair::each_stored(sim.disk(i), [&](u64 what, std::string_view body) {
-      if (what == pair::kState) memcpy(&at[i], body.data(), sizeof at[i]);
+  for (NodeId i = 0; i < 3; i++) {
+    const size_t good = pair::each_stored(sim.disk(i), [&](u64 what, std::string_view body) {
+      if (what == pair::kState || what == pair::kPart) memcpy(&at[i], body.data(), sizeof at[i]);
     });
+    if (auto* p = sim.node<Pair>(i); p && good < sim.disk(i).size()) at[i].note = p->note(), at[i].blank = p->blank();
+  }
+  auto up = [&](NodeId i) { return sim.node(i) && !sim.node<Copy>(i)->stopped; };
   for (NodeId i = 0; i < 2; i++)
     for (NodeId voter = 0; voter < 3; voter++) {
-      if (voter == i || !sim.node(i) || !sim.node(voter) || at[i].blank || at[voter].blank) continue;
+      if (voter == i || !up(i) || !up(voter) || at[i].blank || at[voter].blank) continue;
       const pair::Note &mine = at[i].note, &theirs = at[voter].note;
       if (theirs.allows(i) || (mine.newer_than(theirs) && mine.allows(i))) return true;
     }
@@ -136,7 +184,7 @@ struct Watch {
   std::map<u64, NodeId> leader;
   std::map<NodeId, u64> newest;
   bool replaced = false;  // A copy got a new, blank disk.
-
+  bool no_witness = false;  // Its disk was damaged. A new one may not vote, so it stays down.
   void look(Sim& sim) {
     for (NodeId i : {0u, 1u}) {
       auto* p = sim.node<Copy>(i);
@@ -162,6 +210,13 @@ struct Watch {
     }
     for (NodeId c : kClients)
       if (auto* p = sim.node<Client>(c); p && !p->wrong.empty()) sim.check(false, p->wrong);
+  }
+  // At the end of a run in which records may be gone.
+  static void agree(Sim& sim) {
+    auto *a = sim.node<Copy>(0), *b = sim.node<Copy>(1);
+    if (!a || !b || a->stopped || b->stopped || a->blank() || b->blank()) return;
+    for (size_t i = std::min(a->past.size(), b->past.size()); i--;)
+      if (auto &x = a->past[i], &y = b->past[i]; x.term != y.term || x.data != y.data) return sim.check(false, "the two logs differ, and nobody says so");
   }
   void finish(Sim& sim) {
     bool lost_one = replaced;
@@ -197,26 +252,41 @@ bool copy_1_at_once(u64, NodeId i, u64 life) { return i == 1 && life == 1; }
 bool often(u64 seed, NodeId i, u64 life) { return mix(seed, 0xB1A + i, life) % 10 < 3; }
 bool mostly(u64 seed, NodeId i, u64 life) { return mix(seed, 0xB1A + i, life) % 10 < 7; }
 
-Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead = 0, bool forgets = false) {
+Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead = 0, u32 broken = 0, bool forgets = false) {
   Scenario s{std::move(name), 5, {}, {}, {}};
   s.plan.active = 4 * kSec;
   s.plan.calm = 4 * kSec;
   s.plan.longest = kSec;  // Many short faults find the rare bugs 3 times sooner than a few long ones.
   s.plan.most = 20;
   s.plan.mortal = 0b111;
+  s.plan.wild = 1u << kClients[0] | 1u << kClients[1];
+  s.plan.kinds |= broken;
   s.plan.stays_dead = stays_dead;
-  s.body = [plan = s.plan, loses_disk, forgets](Sim& sim) {
+  s.body = [plan = s.plan, loses_disk, broken, forgets](Sim& sim) {
     sim.describe = words;
-    sim.unpack = [](NodeId, NodeId, std::string&) { return false; };  // The connection has a checksum, so an altered message is lost.
+    size_t sent = 0;
+    sim.pack = [&](NodeId, NodeId, std::string_view m) {
+      auto out = framed(m);
+      return sent = out.size(), out;
+    };
+    sim.unpack = [&](NodeId, NodeId, std::string& m) { return unframed(sim, m, sent); };
     Watch watch;
+    Forgetful memory(sim, 0, [&](NodeId i) { return sim.node<Pair>(i); });
     u64 disks = 0;
     int good[2]{};
+    bool refuses[2]{};
     auto some = [&](u64 which, u64 most) { return mix(sim.seed(), 0xF0, which) % most; };
     const Forgets f = forgets ? Forgets{3 + some(1, 10), some(2, 2) * some(3, 3000), 500 + some(4, 3000), 100 + some(5, 2000)} : Forgets{};
     // What pair.cpp does before the rules see the stored bytes.
     auto mend = [&](NodeId i, std::string_view stored) -> size_t {
       if (i < 2 && sim.lives(i) && loses_disk(sim.seed(), i, sim.lives(i))) return watch.replaced = true, 0;
-      sim.check(!pair::damaged(stored), "a power cut was mistaken for damage");
+      if (i < 2 && std::exchange(refuses[i], false)) return refused++, watch.replaced = true, 0;
+      if (pair::damaged(stored)) {  // The program refuses to start, and somebody puts in a new disk. But not for the witness.
+        sim.check(broken & only({Lie, Rot}), "a power cut was mistaken for damage");
+        refused++;
+        watch.replaced = true, watch.no_witness |= i == 2;
+        return 0;
+      }
       // A snapshot can go bad. Then the one before it has to do, if there is one.
       if (i < 2 && good[i] > 1 && some(6, 2) && mix(sim.seed(), 0xBAD + i, sim.lives(i)) % 4 == 0) {
         std::string& bytes = sim.snapshots(i).rbegin()->second;
@@ -224,20 +294,40 @@ Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead
         bytes[mix(sim.seed(), 0xBAE + i, sim.lives(i)) % bytes.size()] ^= 1;
         older++;
       }
-      return pair::whole(stored);
+      const size_t whole = pair::whole(stored);
+      if (whole < sim.told(i)) {
+        sim.check(broken & only({Lie, Rot}), "what was confirmed is gone");
+        forgot++;
+        memory.forgot(i);
+      }
+      return whole;
     };
     // --rejoin yes, on any empty disk but the very first. Each gets a name of its own.
-    auto make = [&](NodeId i) {
+    auto make = [&](NodeId i) -> std::unique_ptr<Node> {
       pair::Config c;
       if (i < 2 && sim.lives(i) && sim.disk(i).empty()) c.blank = ++disks, watch.replaced = true;
       if (f.every) c.keep_bytes = f.keep, c.part_bytes = f.part, c.piece = f.piece;
       if (i < 2 && sim.disk(i).empty()) good[i] = 0;
-      return std::make_unique<Copy>(i, c, i < 2 ? f.every : 0, sim.seed() + i, good[i % 2]);
+      auto p = std::make_unique<Copy>(i, c, i < 2 ? f.every : 0, sim.seed() + i, good[i % 2], memory.decided);
+      if (i < 2 && broken & only({Lie, Rot})) p->refuses = &refuses[i];
+      p->stopped = i == 2 && watch.no_witness;
+      return p;
     };
     constexpr const char* node[]{"copy 0", "copy 1", "witness"};
     for (NodeId i = 0; i < 3; i++) sim.add(node[i], [&make, i] { return make(i); }, [&mend, i](std::string_view stored) { return mend(i, stored); });
-    for (NodeId c : kClients) sim.add("client " + std::to_string(c), [&watch, c, forgets] { return std::make_unique<Client>(c, forgets ? &watch.final : nullptr); });
-    while (sim.step(plan.active + plan.calm)) watch.look(sim);
+    for (NodeId c : kClients) sim.add("client " + std::to_string(c), [&sim, &watch, c, forgets] { return std::make_unique<Client>(sim, c, forgets ? &watch.final : nullptr); });
+    while (!memory.decided && sim.step(plan.active + plan.calm)) {
+      memory.look();
+      if (!memory.decided) watch.look(sim);
+    }
+    if (memory.decided) {
+      decided++;
+      while (sim.step(plan.active + plan.calm)) {}
+      for (NodeId i : {0u, 1u})
+        if (auto* p = sim.node<Copy>(i); p && !p->stopped) p->catch_up();
+      if (sim.failure().empty()) watch.agree(sim);
+      return;
+    }
     if (sim.failure().empty()) watch.look(sim), watch.finish(sim);
   };
   return s;
@@ -405,6 +495,23 @@ Scenario silence_then_death() {
   };
   return s;
 }
+// Copy 0 wins with copy 1's vote alone, because the witness is cut off. Copy 1's disk lied,
+// and its machine loses power: the vote is gone. Now copy 0 is cut off, and copy 1 wins the
+// same term with the vote of the witness. Both have released a record under one number and term.
+Scenario forgotten_vote() {
+  Scenario s = scenario("pair, a disk forgets the vote that decided", never, 0, only({Lie}));
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    const i64 t = 500 * kMs + r(1, 500'000), dies = t + 200 * kMs + r(2, 100'000), back = dies + 200 * kMs + r(3, 400'000);
+    return std::vector<Fault>{{Kill, 0, 0, t, t + 100 * kUs, 0, 1},
+                              {Split, 0, 2, t, back, 0, 1},
+                              {Split, 1, 2, t, dies, 0, 1},
+                              {Lie, 1, 0, t, dies + 50 * kMs, 0, 1},
+                              {Power, 1, 0, dies, dies + 3 * kMs, 0, mix(seed, 5)},
+                              {Split, 0, 1, dies, back, 0, 1}};
+  };
+  return s;
+}
 }  // namespace
 
 int main(int n, char** a) {
@@ -431,13 +538,18 @@ int main(int n, char** a) {
   look(disk_replaced_again(), 20'000);
   look(late_agreement(), 20'000);
   look(silence_then_death(), 20'000);
+  look(forgotten_vote(), 20'000);
   look(scenario("pair"), 100'000);
   look(scenario("pair, one machine may never return", never, 200), 100'000);
   look(scenario("pair, any restart may bring a blank disk", often), 100'000);
-  look(scenario("pair, records are forgotten", never, 0, true), 100'000);
-  look(scenario("pair, records are forgotten, one machine may never return", never, 200, true), 50'000);
-  look(scenario("pair, records are forgotten, any restart may bring a blank disk", often, 0, true), 100'000);
+  look(scenario("pair, clocks that jump", never, 0, only({Jump})), 50'000);
+  look(scenario("pair, one disk breaks its word", never, 0, only({Lie, Rot})), 100'000);
+  look(scenario("pair, records are forgotten", never, 0, 0, true), 100'000);
+  look(scenario("pair, records are forgotten, one machine may never return", never, 200, 0, true), 50'000);
+  look(scenario("pair, records are forgotten, any restart may bring a blank disk", often, 0, 0, true), 100'000);
+  look(scenario("pair, records are forgotten, one disk breaks its word", never, 0, only({Lie, Rot}), true), 50'000);
   if (number < o.from) return puts("there are not so many scenarios"), 2;
   printf("  %llu snapshots given to the other copy, %llu starts from the older of two\n", (unsigned long long)::given, (unsigned long long)older);
+  printf("  %llu times a node came back without what it had confirmed, %llu times it then decided an election, %llu times a copy stopped because of that,\n  %llu times a node refused to start with a damaged disk\n", (unsigned long long)forgot, (unsigned long long)decided, (unsigned long long)loud, (unsigned long long)refused);
   return failed;
 }

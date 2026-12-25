@@ -149,11 +149,13 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
           m.blank = b / 32 % 4 == 3, m.released = last + 1, m.asked = x.asked;
           m.seq = m.kind <= Say::Vote ? m.term + (m.kind < Say::Ask) : last - std::min<u64>(last, back);
           if (m.kind == Say::Snapshot) m.seq = last + back;
-          m.seq_term = m.seq > x.node->begin() && m.seq <= last ? x.node->entry(m.seq).term : m.seq > last ? m.term : 0;
+          const bool there = m.seq > x.node->begin() && m.seq <= last;
+          m.seq_term = there ? x.node->entry(m.seq).term : m.seq > last ? m.term : 0;
+          m.sum = there && b % 32 ? x.node->entry(m.seq).sum : 0;
           std::string all(bytes_of(m));
           if (m.kind == Say::Snapshot) {
             const std::string whole(10 + b % 30, 'o');
-            const Piece p{{m.seq, m.seq_term, whole.size(), crc32(whole.data(), whole.size()), 1}, a % 2 * 10u};
+            const Piece p{{m.seq, m.seq_term, whole.size(), crc32(whole.data(), whole.size()), m.sum, 1}, a % 2 * 10u};
             all.append(bytes_of(p)).append(bytes_of(Newest{m.seq, from, 0})).append(whole.substr(p.from, 10 + b % 3 * 10));
           }
           for (int n = step / 64; n--;) {
@@ -165,8 +167,8 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         }
       }
     }
-  } catch (const std::logic_error& e) {  // The one thing it stops for. A person has to look.
-    MUST(e.what() == std::string("asked to replace a released record"));
+  } catch (const std::logic_error& e) {  // The two things it stops for. A person has to look.
+    MUST(e.what() == std::string("asked to replace a released record") || e.what() == std::string(kForgot));
   }
   return 0;
 }
