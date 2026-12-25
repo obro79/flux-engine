@@ -8,15 +8,13 @@
 //   every write was released, and every machine still up agrees on all of it.
 //   The pair may also have stopped, but only if the notes on the disks say it must.
 //
-// If one disk of the three breaks its word, and that machine starts again without records,
-// notes or votes that it had confirmed, then all of this still holds for as long as it does
-// not decide an election: a copy by winning, or anyone with the only vote for the winner.
-// For a copy that ends when the leader has filled it up and written "either" again, for the
-// witness when it has the newest note and term. If it did decide one, records may be gone.
+// If one disk of the three breaks its word, then all of this still holds for as long as that
+// machine does not decide an election (sim_forget.hpp). If it did, records may be gone.
 // Then one thing is left, and that is checked: the two copies never go on with logs that
 // differ. They agree in the end, or one of them has stopped and said why.
 // sim_safe.cpp looks at what traders can tell then.
 #include "pair.hpp"
+#include "sim_forget.hpp"
 #include "sim_lines.hpp"
 #include "sim_search.hpp"
 using namespace flux;
@@ -136,48 +134,17 @@ bool can_go_on(Sim& sim) {
 
 struct Watch {
   std::vector<pair::Entry> final;  // Every record any copy ever released.
-  std::array<u64, 2> seen{}, life{}, led{};
+  std::array<u64, 2> seen{}, life{};
   std::map<u64, NodeId> leader;
   std::map<NodeId, u64> newest;
   bool replaced = false;  // A copy got a new, blank disk.
   bool no_witness = false;  // Its disk was damaged. A new one may not vote, so it stays down.
-  // A machine that lost bytes its disk had confirmed, and the newest note at that time.
-  std::array<std::optional<pair::Note>, 3> amnesia;
-  pair::Note newest_note;
-  u64 newest_term = 0;
-  bool over = false;  // It decided an election.
-
-  // What a node has on its disk says for whom it voted.
-  static bool voted(Sim& sim, NodeId voter, u64 term, NodeId who) {
-    bool did = false;
-    pair::each_stored(sim.disk(voter), [&](u64 what, std::string_view body) {
-      pair::State s;
-      if (what == pair::kState) memcpy(&s, body.data(), sizeof s), did |= s.term == term && s.vote == who;
-    });
-    return did;
-  }
-
-  // Did copy `i` win without a memory of its own, or without a vote of a node that has one?
-  bool by_a_forgetful_one(Sim& sim, NodeId i, u64 term) {
-    if (amnesia[i]) return true;
-    auto counts = [&](NodeId v) { return !amnesia[v] && voted(sim, v, term, i); };
-    return (amnesia[1 - i] || amnesia[2]) && !counts(1 - i) && !counts(2);
-  }
   void look(Sim& sim) {
-    for (NodeId i = 0; i < 3; i++)
-      if (auto* p = sim.node<Pair>(i)) {
-        newest_term = std::max(newest_term, p->term());
-        if (p->note().newer_than(newest_note)) newest_note = p->note();
-      }
-    if (auto* p = sim.node<Pair>(2); p && amnesia[2] && p->note() == newest_note && p->term() == newest_term) amnesia[2].reset();
     for (NodeId i : {0u, 1u}) {
       auto* p = sim.node<Pair>(i);
       if (!p) continue;
-      if (life[i] != sim.lives(i)) life[i] = sim.lives(i), seen[i] = 0, led[i] = 0;
-      const bool leads = p->role() == Pair::Leader;
-      if (leads && std::exchange(led[i], p->term()) != p->term() && by_a_forgetful_one(sim, i, p->term())) return void(over = true);
-      if (amnesia[i] && p->note().only == pair::kNobody && p->note().newer_than(*amnesia[i])) amnesia[i].reset();  // Filled up, says its leader.
-      if (leads) {
+      if (life[i] != sim.lives(i)) life[i] = sim.lives(i), seen[i] = 0;
+      if (p->role() == Pair::Leader) {
         auto [won, fresh] = leader.try_emplace(p->term(), i);
         sim.check(won->second == i, "two leaders in one term");
         if (fresh && std::next(won) == leader.end()) sim.check(p->last() >= final.size(), "a new leader lacks released records");
@@ -257,6 +224,7 @@ Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead
     };
     sim.unpack = [&](NodeId, NodeId, std::string& m) { return unframed(sim, m, sent); };
     Watch watch;
+    Forgetful memory(sim, 0, [&](NodeId i) { return sim.node<Pair>(i); });
     u64 disks = 0;
     // What pair.cpp does before the rules see the stored bytes.
     auto mend = [&](NodeId i, std::string_view stored) -> size_t {
@@ -271,23 +239,26 @@ Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead
       if (good < sim.told(i)) {
         sim.check(broken & only({Lie, Rot}), "what was confirmed is gone");
         forgot++;
-        watch.amnesia[i] = watch.newest_note;
+        memory.forgot(i);
       }
       return good;
     };
     // --rejoin yes, on any empty disk but the very first. Each gets a name of its own.
-    auto make = [&](NodeId i) {
+    auto make = [&](NodeId i) -> std::unique_ptr<Node> {
       pair::Config c;
       if (i < 2 && sim.lives(i) && sim.disk(i).empty()) c.blank = ++disks, watch.replaced = true;
-      auto p = std::make_unique<Copy>(i, c, watch.over);
+      auto p = std::make_unique<Copy>(i, c, memory.decided);
       p->stopped = i == 2 && watch.no_witness;
       return p;
     };
     constexpr const char* node[]{"copy 0", "copy 1", "witness"};
     for (NodeId i = 0; i < 3; i++) sim.add(node[i], [&make, i] { return make(i); }, [&mend, i](std::string_view stored) { return mend(i, stored); });
     for (NodeId c : kClients) sim.add("client " + std::to_string(c), [&sim, c] { return std::make_unique<Client>(sim, c); });
-    while (!watch.over && sim.step(plan.active + plan.calm)) watch.look(sim);
-    if (watch.over) {
+    while (!memory.decided && sim.step(plan.active + plan.calm)) {
+      memory.look();
+      if (!memory.decided) watch.look(sim);
+    }
+    if (memory.decided) {
       decided++;
       while (sim.step(plan.active + plan.calm)) {}
       if (sim.failure().empty()) watch.agree(sim);
