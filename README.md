@@ -1,113 +1,75 @@
 # Flux engine
 
-A market data engine and a small exchange, in C++20 with no libraries.
-Both write every input to a numbered log first and rebuild everything else from it, and the tests kill, cut, freeze and damage them to see what survives.
-AI agents wrote nearly all of it, directed by a student: [how it was built](HOW-IT-WAS-BUILT.md).
+A small exchange that matches buy and sell orders, and an engine that reads market prices. C++20, no third-party libraries.
+Both write every message to a numbered log before they use it (a write-ahead log). After a crash, they rebuild themselves from that log.
+The tests kill, freeze and damage the real programs. Separate scripts put bugs into the code on purpose, to see if a test catches them.
 
-```
- MARKET DATA
-   feed A ──► recorder A ──► log A ──┐             ┌──► board (shared memory): best prices, and
-                                     ├──► engine ──┤    what a whole order costs over 4 exchanges
-   feed B ──► recorder B ──► log B ──┘  48 books,  └──► audit file ──► verify: replay and compare
-                                        kept twice
- EXCHANGE
-   traders ◄──TCP──► venue ──► log V ──► matching core ──► reports to traders
-                                 │                    └──► prices by UDP multicast, on lines A and B
-                                 └──► repair thread: resends what a follower missed
- THE SAME EXCHANGE ON TWO MACHINES
-   machine 0 ◄──────► machine 1    one log on both. An order is final once both have stored it.
-        └── witness ──┘            Only then do both match it, and the leading one answers.
-                                   The witness is a third vote. It lets one go on alone, and never both
-```
+**AI agents wrote nearly all of the code, the tests and these pages. A student asked for the parts and chose the direction:** [how it was built](HOW-IT-WAS-BUILT.md).
 
-Prices and costs are **before exchange fees**, and fees can decide which exchange is cheapest.
-The recorder's feed here is a fake exchange with a seed, or a recording. This folder has no live connection to a real exchange.
+1. **The log and the matching core.** Traders send orders over TCP. One thread logs each order, matches it by price and then by time, and answers.
+   Prices go out by UDP multicast, sent twice, and a listener that missed one can ask for it again.
+2. **The market data engine**, a separate system on the same kind of log. It reads the message formats of four crypto exchanges, 48 markets in all. It keeps every order book twice, from two feeds,
+   and works out what a whole order would cost across the four. Any saved answer can be checked by replaying the log, as long as its files are kept.
+3. **The exchange as two copies**, the harder extra part. Two programs hold the same log, and a small third one helps decide which leads.
+   If the leader dies, the other takes over. It has only been run on one computer, never on two.
 
 ## What it survives
 
-Every row is a test that you can run. Tests named `x.py` are in `tests/` and use the real programs. The "two machines" are programs on one computer.
+Each row is a test that runs the real programs. [The second page](TESTS-AND-SPEED.md) has more.
 
-| What is done to it | What happens | Test |
+| What is done | What happens | Test, in `tests/` |
 |---|---|---|
-| **Market data** | | |
-| `kill -9` of the engine, the checkpoint program or one recorder, at random moments, over and over | No message is missing from both logs. Saved answers come out the same in a replay | `break_it.py kill` |
-| Messages lost or damaged on one feed, or that feed cut | The other copy is used. The damaged book is thrown away as soon as a message shows the damage | `break_it.py lie header` |
-| The same messages lost on both feeds | They cannot be restored. The checker counts them | `break_it.py both last` |
-| The feed goes silent, or the engine is frozen | Old prices leave the board, or a viewer can see that they are old | `break_it.py hang freeze orphan` |
-| 300,000 messages as fast as they can be sent | Every one is recorded and applied. Only the answering is folded together | `break_it.py flood` |
-| One log is damaged | Readers stop at the bad record. The engine goes on with the other log | `build/crashes` |
-| Power cut (a disk image copied in one instant) | Everything starts again. At most about the last second is gone | `power_cut.py` (macOS) |
-| The disk is really full | Pruning frees it. A recorder that had stopped is started again, and both logs grow | `full_disk.py` (macOS) |
-| **Exchange** | | |
-| `kill -9`, also between logging an order and answering it | Each order is done exactly once, and its trader gets the answer after logging in again | `venue.py kill` |
-| Price packets lost on one line, on both, or a line dead | Followers ask for what is missing and end with the exchange's book | `venue.py lose` |
-| A trader's program hangs, is replaced, and wakes up | The old one is refused for good, if it had logged in once | `venue.py hung` |
-| Hundreds of connections that never log in, never read, or send nonsense | Honest traders go on. An idle or stuck connection is closed | `venue.py spam rude crowd flood` |
-| Its one machine loses power | It starts again. **Up to about the last second of answered orders is gone.** A trader or follower who knows more is told so | `venue.py power`, `build/feed` |
-| **Exchange on two machines** (`src/safe.hpp`) | | |
-| The leading machine is killed, frozen, cut off or loses its disk, at full speed, while both are level | The other takes over. Every report that a trader was told stays true, and each order is done once | `safe.py kill freeze cut` |
-| All three programs are killed at once, or power is lost everywhere | It goes on, and nothing told is lost. **With `--store memory` a power cut everywhere stops it for good**, and it says so | `safe.py together power no_power` |
-| The witness is gone, and then the leader too | Trading goes on without the witness. With the second one gone it stops until one is back | `safe.py witness` |
-| Only one machine has the newest records, and it is gone | The other refuses to lead and prints why, rather than forget them | `pair.py halt` |
-| **The decisions of the exchange, on one machine and on two** | | |
-| Lost, late and repeated messages, kills, power cuts, freezes and slow clocks, from a seed | No promise is broken. A failure would be cut down to its shortest list of faults | `make sim` |
+| The exchange is killed between logging an order and answering it | The order is done exactly once. The trader gets the answer after logging in again | `venue.py kill` |
+| The market data programs are killed one at a time, at random moments | No message is missing from both logs. The books end equal to the fake exchange's own | `break_it.py kill` |
+| Messages are lost or damaged on one feed | The other copy of the book is used. The broken one is thrown away, not patched | `break_it.py lie header` |
+| The leading copy is killed, frozen or cut off under load, while the other is level with it | The other takes over. No report that a trader was told becomes untrue | `safe.py kill freeze cut` |
+| Power is cut (imitated; the test of the two copies needs macOS) | One machine can lose about the last second of answered orders. A trader who knows more than the log is told so. Two copies that wait for the disk, and were level, lose nothing they told | `venue.py power`, `build/feed`, `safe.py power` |
 
-The market data tests use a fake exchange that speaks Kraken's format on all 48 markets. The readers for the other three formats have
-unit tests, and gave the same books as Flux's browser code on one real recording, which is not in this repo (`tests/parity.mjs`).
-The engine refused 2 of its 844,707 messages, rightly: the exchange itself had sent a best bid above its best ask.
+## How fast it is
 
-The tests are themselves tested: 212 bugs were planted on purpose, one at a time, and all but one were noticed. [DESIGN.md](DESIGN.md) (32) says which one and why.
-
-CI runs the tests on Linux (Intel and ARM) and macOS. Linux skips most of the imitated power cuts, and the two tests marked macOS are run by hand.
-
-## Speed
-
-One Apple M4 laptop, December 24, 2026, 12:33 to 12:46pm Pacific, load 3 to 7 on 10 cores. **Both machines and the witness were this one laptop with one disk**, so the time on a cable is missing.
-"Half" and "99%" mean that half, or 99 in 100, were at least that fast.
+One Apple M4 laptop, December 24, 2026. "Half" is p50 and "99%" is p99. Not repeated on another machine, and the raw output was not kept.
+[All conditions](TESTS-AND-SPEED.md#speed) are on the second page, with the commands to measure again.
 
 | What | Result | Conditions |
 |---|---|---|
-| Replay of 844,707 real messages, 48 books, an answer after each | 2.6 million messages a second | One core. Median of 3 runs |
-| Live, 2,000 messages a second: from when one was due to be sent until its answer can be read | half in 39 µs, 99% in 76 µs. With `--spin yes` 5.6 and 38 | Fake exchange, one run each, audit file and checkpoint program off. Spinning takes a whole core for each thread |
-| The same at 100,000 a second | half in 11 µs, 99% in 23 µs. With `--spin yes` 4.0 and 9.7 | So busy that the engine hardly ever sleeps. The real feed sent about 1,000 a second, so the row above is closer to it |
-| Engine started again until it is ready | 4.8 ms, from 4.2 to 5.9 | Killed at 20,000 messages a second, back from a checkpoint. Median of 15 |
-| Matching core alone | 18 million accepted commands a second | One core, 237,000 orders waiting, no network, no log. 66% limit orders, 5% cancels, 0.7 trades for each. Real markets have far more cancels. Median of 3 runs |
-| Order sent until report, exchange on one machine | half in 50 µs, 99% in 84 µs | Logged first, saved to disk within about a second. This row and the next two: over TCP, medians of 7 rounds |
-| on two, `--store memory` | half in 111 µs, 99% in 176 µs | Both machines have the order in memory before the answer |
-| on two, `--store disk` | half in 16 ms, 99% in 24 ms | Both have it on the disk before the answer |
-| Leading machine killed until a trader hears from the new one | 248 ms, at worst 283 | `--store disk`, 40 kills. 200 ms of it is the silence that it waits for |
-
-At full speed, two traders together got 885,000 commands a second through one machine, 704,000 through two in memory and 57,000 through two on disk. About four in ten were refused, which is quick.
-
-The slowest one in a thousand live answers took 0.06 to 0.28 ms, and 0.7 to 4.8 ms with spinning (at 50,000 to 200,000 a second). The worst took 10 ms. The likely cause is macOS pausing a program. That was not proven.
-
-To measure again: `python3 tests/speed.py delay` or `recovery`, `build/match speed`, `python3 tests/safe.py speed` or `kill`, and `build/tool bench --dir DIR` on any recorder's folder.
+| Matching core alone | 18 million commands a second, 55 ns each on average | One thread, no network, no log. Refused commands left out, 5% cancels (real markets have far more), new prices within 200 ticks |
+| Order sent until its report, one exchange | half in 50 µs, 99% in 84 µs | TCP on the same laptop, one small order at a time, sent right after a price change, beside 1,000 others a second. Logged first, on the disk within about a second |
+| The same with two copies | half in 111 µs | Both copies on this laptop, both have the order in memory. If both must have it on the disk: 16 ms |
+| Leader killed until the first of three traders hears from the other copy | half in 248 ms, at worst 283 | 40 kills, waiting for the disk, both copies on this laptop. Nearly all of it is the timeout: 200 ms of silence for one copy, 250 for the other |
+| Market data replay | 2.6 million messages a second | One core, one log of 844,707 recorded messages, an answer after each. The recording is not in this repository |
+| Market data live, message due until its answer can be read | half in 39 µs, 99% in 76 µs | Fake exchange, 2,000 messages a second, one run. An idle engine sleeps 50 µs between looks |
 
 ## Run it
 
-You need clang with C++20 (nothing else was tried), `make`, and Python 3.12 or newer. On Linux, add `CXX=clang++` to each `make`. From this folder:
+You need clang with C++20, `make` and Python 3.12 or newer. On Linux, add `CXX=clang++` to each `make`. Some tests call `c++` themselves, so that has to exist too.
 
 ```
-make -j4 all tests && make check      # build, then the tests that need no Python: a few minutes
-python3 tests/break_it.py             # kill, cut, damage and freeze the real programs
-make demo                             # some of the same with buttons, on a page: http://127.0.0.1:8600
+make -j4 all tests && make check      # build, then the C++ tests: a few minutes
+python3 tests/break_it.py             # break the market data programs
+python3 tests/venue.py                # break the exchange
+python3 tests/safe.py --kills 20      # break the exchange that runs as two copies
+make sim                              # thousands of random faults, repeatable from a seed
+make demo                             # break it yourself, on a page: http://127.0.0.1:8600
 ```
 
-Then, if you want more: `venue.py`, `pair.py` and `safe.py` in the same folder, and `make sim`. All of this listens on 127.0.0.1 only.
-The tests are timed for a machine that is not overloaded.
+These commands listen on 127.0.0.1 only. The tests are timed, so a very busy machine can fail them. Do not run them as root: a few checks need file permissions to count.
+CI runs all but the demo on Linux (Intel and ARM) and macOS. Some of the imitated power cuts are skipped on Linux.
+It does not run the three scripts that plant bugs, and one of those stops early, at a planted bug that no longer compiles ([more](DESIGN.md#10-decisions-run-in-a-pretend-world-and-the-tests-are-tested)).
 
 ## What it does not do
 
-- **It does not trade.** There is no strategy, and nothing here has made or lost money.
-- **It is not in production**, and the two machines have never been two real ones.
-- While one of the two machines is down, the other goes on alone and says so. If that one is then destroyed too, what it told meanwhile is gone.
+- **It does not trade.** There is no strategy, and nothing here has made or lost money. It is not in production.
+- **It has no live connection to a real exchange.** Its feed is a fake exchange with a seed, or a recording.
+- **Two copies become one when one is silent for 0.2 seconds.** Answers stop for that time, and then the other goes on alone. It prints that, but traders are not told.
+  If that one is then lost too, trading stops until it is back. If its disk is lost, so is what it told alone.
+- **The two copies need changes to run on two machines.** Only the link between them takes an address. Traders and prices stay inside one computer.
 - The exchange has one instrument, no passwords and no encryption. Whoever can connect can claim to be any trader.
-- The exchange keeps every report to every trader in memory, and a restart reads the whole log. On two machines the whole log is in memory too, and never trimmed. With 4.5 million records in it, on a very busy laptop, a machine that came back was not level after 20 seconds.
-- One recording of 14 minutes is all the real data it has seen, and only as one log, not two.
-- Power cuts were imitated, not made. A drive that lies about what it saved was not tested.
+- The exchange keeps every report in memory, and a restart reads its whole log. So it grows and starts more slowly all day.
+- The cost of an order leaves out exchange fees, and fees can decide which exchange is cheapest.
 - It uses ordinary sockets, not network cards that skip the operating system.
 
 ## Where to look
 
-Read `src/log.hpp` first, then `src/match.hpp`, `src/venue.hpp`, `src/pair.hpp` and `src/safe.hpp`. The rules are at the top of each file.
-Why things are the way they are, and what was rejected, is in [DESIGN.md](DESIGN.md).
+Start with [`src/log.hpp`](src/log.hpp), then [`src/match.hpp`](src/match.hpp) and [`src/venue.hpp`](src/venue.hpp).
+The two copies are in [`src/pair.hpp`](src/pair.hpp) and [`src/safe.hpp`](src/safe.hpp). The rules are at the top of each file.
+[DESIGN.md](DESIGN.md) has the ten decisions worth arguing about, what broke along the way, and why this is not plain Raft.
