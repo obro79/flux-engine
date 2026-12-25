@@ -214,9 +214,9 @@ class LogReader {
     }
   }
   void next_file() {
-    if (replaced()) return void(resume());
     Map m = inode(ahead_) == inode(index_ + 1) ? std::move(ahead_) : map_log(log_path(dir_, name_, index_ + 1));
     ahead_ = Map();
+    if (replaced()) return void(resume());  // Asked last, or the next file could belong to another history.
     if (!m) return damaged("file " + std::to_string(index_ + 1) + " is missing or cannot be read");
     old_ = std::exchange(map_, std::move(m));
     index_++, at_ = 0, tried_ = ~u64(0);

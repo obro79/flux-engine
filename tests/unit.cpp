@@ -1,10 +1,12 @@
 // Small tests with no processes: torn files, damaged messages, saved state.
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <cerrno>
+#include <functional>
 #include <map>
 #include <random>
 #include <thread>
@@ -15,7 +17,15 @@ inline int test_msync(void* p, size_t n, int how) {
   while (disk == 1) usleep(100);
   return disk == 2 ? (errno = EIO, -1) : msync(p, n, how);
 }
+// And opening one through here, so a test can do something just before.
+std::function<void(const std::string&)> before_open;
+template <class... Mode>
+int test_open(const char* path, int how, Mode... mode) {
+  if (before_open) before_open(path);
+  return open(path, how, mode...);
+}
 #define msync test_msync
+#define open test_open
 #include "shared.hpp"
 using namespace flux;
 
@@ -323,6 +333,39 @@ int the_end_is_checked_across_files() {
   bool told = false;
   try {
     r.check_end();
+  } catch (const std::runtime_error&) {
+    told = true;
+  }
+  CHECK(told);
+  return 0;
+}
+
+// A reader is about to open the next file when a repair cuts the one it is in.
+int a_repair_while_a_reader_changes_file() {
+  Dir d;
+  LogReader r(d.path, 'A');
+  Rec x;
+  const char* p;
+  const std::string text(952, 'x');  // Four records to a file.
+  {
+    LogWriter w(d.path, 'A', 4096);
+    for (int i = 0; i < 5; i++) w.add(rec(text), text.data());
+  }
+  while (r.seq() < 4 && r.next(x, p)) {
+  }
+  auto s = slurp(log_path(d.path, 'A', 1));
+  s[2000] ^= 1;  // In the second record.
+  write_file(log_path(d.path, 'A', 1), s);
+  before_open = [&](const std::string& path) {
+    if (path != log_path(d.path, 'A', 2)) return;
+    before_open = nullptr;
+    LogWriter w(d.path, 'A', 4096);
+    const std::string other(952, 'y');
+    for (int i = 0; i < 5; i++) w.add(rec(other), other.data());
+  };
+  bool told = false;
+  try {
+    r.next(x, p);
   } catch (const std::runtime_error&) {
     told = true;
   }
@@ -1014,7 +1057,7 @@ int main() {
            {"published checksum", published_checksum}, {"killed mid write", killed_mid_write}, {"damage is kept", damage_is_kept}, {"holes are noticed", holes_are_noticed},
            {"restart every record", restart_every_record}, {"reader survives a repair", reader_survives_a_repair},
            {"one writer only", one_writer_only}, {"files roll over", files_roll_over}, {"files are ready unasked", files_are_ready_unasked},
-           {"a file of somebody else", a_file_of_somebody_else}, {"a failed save is told", a_failed_save_is_told}, {"the end is checked across files", the_end_is_checked_across_files}, {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
+           {"a file of somebody else", a_file_of_somebody_else}, {"a failed save is told", a_failed_save_is_told}, {"the end is checked across files", the_end_is_checked_across_files}, {"a repair while a reader changes file", a_repair_while_a_reader_changes_file}, {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
            {"lost messages are noticed", lost_messages_are_noticed}, {"a new list mends a book", a_new_list_mends_a_book}, {"a new shape is noticed", a_new_shape_is_noticed}, {"the right copy is used", the_right_copy_is_used},
            {"no half written answers", no_half_written_answers},
