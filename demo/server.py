@@ -35,6 +35,7 @@ VIEWERS = 8
 class Page(BaseHTTPRequestHandler):
     server_version, sys_version = "flux", ""
     timeout = 20
+    files = FILES  # Another page (day/stage.py) has others.
 
     def ours(self):
         """Refuses other websites that point a visitor's browser at this server."""
@@ -65,9 +66,9 @@ class Page(BaseHTTPRequestHandler):
             return self.say(403, error="Not from here.")
         if self.path == "/live":
             return self.stream()
-        if self.path not in FILES:
+        if self.path not in self.files:
             return self.say(404, error="No such page.")
-        path, kind = FILES[self.path]
+        path, kind = self.files[self.path]
         self.answer(200, path.read_bytes(), kind)
 
     def do_POST(self):

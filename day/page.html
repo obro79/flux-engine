@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Flux · A market day</title>
+    <link rel="icon" href="/flux.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/page.css" />
+    <script type="module" src="/page.js"></script>
+  </head>
+  <body data-phase="connecting">
+    <header>
+      <img src="/flux.svg" alt="" width="31" height="28" /><span class="brand">Flux</span>
+      <span class="day" id="day">–</span>
+    </header>
+    <p class="real" id="real" hidden>Real Nasdaq orders. Do not publish.</p>
+    <main>
+      <section class="intro" aria-labelledby="title">
+        <h1 id="title">Kill the exchange. No confirmed order may be lost.</h1>
+        <p>
+          A small exchange runs here as two copies. One leads and answers <span id="whose">the orders of a made-up trading day</span>.
+          The other follows, and takes over when the first one dies. Break something, and see what a separate checker
+          finds.
+        </p>
+      </section>
+
+      <section class="clock" aria-label="Where the day is">
+        <b id="clock">–</b>
+        <span id="part"><i></i></span>
+        <span id="speed">Market time</span>
+      </section>
+
+      <p class="now" id="now" data-tone="wait" role="status">Connecting.</p>
+      <p class="refused" id="refused" role="alert"></p>
+
+      <section class="verdict" id="verdict" hidden aria-labelledby="word">
+        <h2 id="word"></h2>
+        <div id="why"></div>
+        <div class="buttons">
+          <button class="primary" data-what="again" data-to="same">Play it again, same faults</button>
+          <button data-what="again" data-to="new">Start a new day</button>
+        </div>
+      </section>
+
+      <dl class="tally">
+        <div>
+          <dt>Confirmed orders lost</dt>
+          <dd id="lost">–</dd>
+          <dd class="small" id="lostNote">Not checked yet</dd>
+        </div>
+        <div>
+          <dt>Longest stop in trading</dt>
+          <dd id="stop">–</dd>
+          <dd class="small" id="stopNote">Not checked yet</dd>
+        </div>
+        <div>
+          <dt>Compared by the checker</dt>
+          <dd id="checked">–</dd>
+          <dd class="small" id="checkedNote">Not checked yet</dd>
+        </div>
+      </dl>
+
+      <section class="chart" aria-labelledby="chartTitle">
+        <h2 id="chartTitle">Answers to orders, just now</h2>
+        <p class="small" id="chartNote">Each bar is 10 ms, a hundredth of a second.</p>
+        <div class="plot" id="plot">
+          <svg id="bars" role="img" aria-label="Answers over time"></svg>
+          <div id="marks"></div>
+          <p id="tip" hidden></p>
+        </div>
+      </section>
+
+      <section class="parts" aria-label="The three programs">
+        <article id="part0">
+          <h2>Copy 0 <span class="state"></span></h2>
+          <p class="small">The exchange</p>
+        </article>
+        <article id="part1">
+          <h2>Copy 1 <span class="state"></span></h2>
+          <p class="small">The same exchange again</p>
+        </article>
+        <article id="part2">
+          <h2>Witness <span class="state"></span></h2>
+          <p class="small">Helps decide which copy leads</p>
+        </article>
+      </section>
+
+      <section class="press" aria-label="Break something">
+        <button class="primary" data-what="kill" data-to="leader">
+          <b>Kill the leader</b><span>The other copy has to take over</span>
+        </button>
+        <button data-what="double" data-to="both">
+          <b>Freeze the follower, then kill the leader</b><span>The hardest moment for a confirmed order</span>
+        </button>
+        <button data-what="freeze" data-to="leader">
+          <b>Freeze the leader</b><span>For 1 second. It wakes up replaced</span>
+        </button>
+        <button data-what="lose" data-to="A">
+          <b>Lose prices</b><span>One packet in five on line A, for 5 seconds</span>
+        </button>
+        <button data-what="both" data-to="both">
+          <b>Kill leader and witness</b><span>This stops trading, on purpose</span>
+        </button>
+      </section>
+
+      <div class="below">
+        <section aria-labelledby="logTitle">
+          <h2 id="logTitle">What was broken</h2>
+          <p class="small" id="empty">Nothing yet.</p>
+          <ol id="faults"></ol>
+        </section>
+        <section aria-labelledby="fileTitle">
+          <h2 id="fileTitle">This day as a file</h2>
+          <p class="small">
+            Each press adds a line. Save it, then run it again with
+            <code>python3 day/run.py FILE</code>. The last one is in <code>build/day/last.txt</code>.
+          </p>
+          <pre id="scenario" tabindex="0"></pre>
+        </section>
+      </div>
+
+      <details>
+        <summary>How is this measured?</summary>
+        <p>
+          The list of orders, and when each one is due, is written before anything runs. A player sends every order when
+          it is due and writes down each answer. The faults are real: a kill ends the program with signal 9.
+        </p>
+        <p>
+          A separate checker, the judge, shares no code with the exchange. It reads the list, the answers, the prices that
+          two listeners received, and the log of each copy. It works every result out again and compares. While the day
+          runs it does this over and over, and once more when all has stopped.
+        </p>
+        <p>
+          A confirmed order is one that was answered. It is lost if the copy that leads now does not have it in its log.
+          Trading counts as stopped when an order was due and nobody got an answer for over 50 ms.
+        </p>
+        <p>
+          A number is green when the check covers time after the last fault. It is grey when the check is older than 5
+          seconds, or from before the fault. The four last words: <b>KEPT</b>, every promise held. <b>STOPPED</b>, nothing
+          untrue was said, but trading stood still for longer than this day allows. <b>BROKEN</b>, a promise did not hold.
+          <b>NOT KNOWN</b>, something could not be checked, so nobody can say.
+        </p>
+        <p>
+          Both copies and the witness run on this one computer. So this does not show what happens when a whole computer
+          or a network fails, and it says nothing about speed.
+        </p>
+      </details>
+    </main>
+  </body>
+</html>

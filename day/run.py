@@ -27,6 +27,7 @@ import heapq
 import itertools
 import json
 import os
+import re
 import shutil
 import signal
 
@@ -353,6 +354,7 @@ class Run:
         self.keep = keep
         self.machines = self.breaker = self.player = self.tape = None
         self.followers, self.start_, self.trouble = [], None, []
+        self.player_said = {}  # What it printed at its end.
         self.stopping = threading.Event()  # Set it from anywhere, and go() ends early.
         self.phase = "starting"
         missing = [p for p in PROGRAMS if not (self.build / p).exists()]
@@ -375,7 +377,7 @@ class Run:
     def prepare(self):
         try:
             if self.plan.seed is not None:
-                self.tape = tapes.made_up(self.dir / "tape", self.plan.seed)
+                self.tape = tapes.made_up(self.dir / "tape", self.plan.seed, self.plan.seconds)
             else:
                 self.tape = tapes.read(self.plan.tape)
         except tapes.BadTape as e:
@@ -420,26 +422,27 @@ class Run:
         self.finish()
 
     def begin_player(self):
-        command = [self.build / "player", "--tape", self.tape.path, "--ports", ",".join(map(str, self.machines.ports))]
-        command += ["--speed", self.plan.speed, "--sent", self.dir / "sent", "--heard", self.dir / "heard"]
+        command = [self.build / "player", "--tape", self.tape.path, "--notes", self.dir, "--speed", self.plan.speed]
+        command += ["--port", ",".join(map(str, self.machines.ports))]
         self.player = self.machines.spawn(
             command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=self.machines.errors[3], text=True
         )
         self.machines.others.append(self.player)
-        try:
-            self.start_ = json.loads(self.player.stdout.readline())["start"]
-        except (ValueError, KeyError):
-            raise Cannot(f"the player did not start: {self.last_words(3)}") from None
+        # First come the orders that wait at the start. Then it says when the first timed one is due.
+        while not (m := re.search(r"first timed line is due at (\d+)", self.last_words(3, 10**6))):
+            if self.player.poll() is not None or self.stopping.wait(0.005):
+                raise Cannot(f"the player did not start: {self.last_words(3)}")
+        self.start_ = int(m[1])
 
-    def last_words(self, i):
-        return (self.dir / f"stderr{i}").read_text()[-300:].strip()
+    def last_words(self, i, most=300):
+        return (self.dir / f"stderr{i}").read_text()[-most:].strip()
 
-    def press(self, *group):
+    def press(self, *group, planned=False):
         """Somebody pressed a button. The fault gets a line of its own, so this run can be repeated."""
         now = now_ns()
         at = max(self.tape.first, self.market(now)) // MS * MS
         first, *rest = group
-        group = [scenario.replace(first, at=at, planned=False), *(scenario.replace(f, planned=False) for f in rest)]
+        group = [scenario.replace(first, at=at, planned=planned), *(scenario.replace(f, planned=planned) for f in rest)]
         self.plan = self.plan.with_fault(*group)
         (self.dir / "scenario.txt").write_text(self.plan.text())
         self.breaker.add(group, now)
@@ -469,6 +472,8 @@ class Run:
 
     def finish(self):
         """Everything stops, in an order that lets both logs become whole."""
+        with contextlib.suppress(ValueError):
+            self.player_said = json.loads(self.player.stdout.read())
         if self.player.returncode not in (0, -KILL):
             self.trouble.append(f"the player gave up: {self.last_words(3)}")
         for i in range(3):
@@ -539,8 +544,10 @@ class Run:
             doubts.append(f"{missing} of the planned faults did not come")
         late = self.lateness(names, heard, sent)
         if late["part"] > LATE_PART:
-            doubts.append(f"the player itself was over {LATE // MS} ms late with {late['part']:.1%} of its orders")
+            doubts.append(f"the player itself was over {LATE // MS} ms late with {late['part']:.1%} of its orders, or stood still for so long")
         word = judged["word"]
+        if word == STOPPED and judged["longest_stop_ns"] - late["stood_still_ms"] * MS <= self.plan.allow < judged["longest_stop_ns"]:
+            doubts.append(f"the player itself stood still for {late['stood_still_ms']:.0f} ms, so that stop may be its own")
         if word != BROKEN and doubts:
             word = NOT_KNOWN
         return {
@@ -584,7 +591,11 @@ class Run:
                 continue
             count += 1
             late += sent[n] - at > LATE
-        return {"orders": count, "late": late, "part": late / count if count else 1}
+        # It says for how long it stood still itself. Nothing was heard then, so the lines above miss it.
+        still = self.player_said.get("stood_still_ms", 0)
+        day = (self.due(self.tape.last) - self.start_) / MS
+        part = late / count + (still / day if still * MS > LATE else 0) if count else 1
+        return {"orders": count, "late": late, "stood_still_ms": still, "part": part}
 
 
 def room_for(tape):
@@ -604,7 +615,7 @@ def tell(result, say):
         extra += [f"answers again after {n['answers_again_ms']} ms"] if "answers_again_ms" in n else []
         say(f"  {n['line']}\n      {n['to']}: {n['proof'] or 'NO PROOF'}, {', '.join(extra)}")
     late = result["late"]
-    say(f"  the player: {late['late']} of {late['orders']} orders over {LATE // MS} ms late by its own fault")
+    say(f"  the player: {late['late']} of {late['orders']} orders over {LATE // MS} ms late by its own fault, and it stood still for {late['stood_still_ms']:.0f} ms at most")
     say(f"  confirmed orders lost: {result['lost']} of {result['answered']}")
     for why in result["why"]:
         say(f"  {why}")
