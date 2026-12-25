@@ -37,8 +37,9 @@ class FeedNode : public Node {
     Packet h;
     std::string_view body;
     // No machine has been up for 2^60 ns, 36 years. Up to there see_age() can not overflow.
-    if (!read_packet(message, h, body) || h.sent > i64(1) << 60 || h.sent < 0) return void(counts.damaged++);
-    if (h.session < session_.name) return;  // A straggler, or a machine that does not know yet that it was replaced.
+    // Whatever comes, time has gone by, and a slow machine gets to its alarm only after the pile.
+    if (!read_packet(message, h, body) || h.sent > i64(1) << 60 || h.sent < 0) return counts.damaged++, see_age(w.now());
+    if (h.session < session_.name) return see_age(w.now());  // A straggler, or a machine that does not know yet that it was replaced.
     if (h.session != session_.name) change_session(h, w.now());
     if (from == kLineA || from == kLineB) fresh_ = std::max(fresh_, h.sent);
     compare_clocks(h, w.now());
