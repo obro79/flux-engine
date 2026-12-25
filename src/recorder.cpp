@@ -119,8 +119,8 @@ int main(int argc, char** argv) try {
     } else {
       usleep(5000);
     }
-    // Requests and files are rare and can wait a millisecond. Messages cannot. Do
-    // not wait for a quiet moment instead: a busy feed may never have one.
+    // Requests and files are rare, so look once a millisecond at most. Do not wait
+    // for a quiet moment instead: a busy feed may never have one.
     if (now - looked > 1'000'000) {
       looked = now;
       log.tidy();
