@@ -211,6 +211,13 @@ class Exchange:
         table[i].kill()
         table[i].wait()
 
+    def tend(self):
+        """What whoever runs this has to do: a nasdaq_gate that died is started again. While it is gone its exchange
+        leads on, and nobody can reach it."""
+        for i in self.machines:
+            if self.gate[i].poll() is not None and self.up[i].poll() is None:
+                self.start_gate(i)
+
     def alive(self):
         for table in (self.up, self.gate):
             for i, p in table.items():
@@ -261,6 +268,8 @@ def log_in(exchange, session, seconds=30):
             assert time.monotonic() < end, f"{session.username} can not log in: {error}: {exchange.log()}"
             exchange.listener.poll()
             time.sleep(0.02)
+            if time.monotonic() > end - seconds + 0.5:
+                exchange.tend()
 
 
 class Bot:
@@ -269,7 +278,7 @@ class Bot:
     def __init__(self, exchange, user, seed):
         self.exchange, self.random = exchange, random.Random(f"{user} {seed}")
         self.session, self.firm = exchange.session(user), USERS[user][2]
-        self.sent, self.breaks, self.blocked = collections.Counter(), 0, False
+        self.sent, self.breaks, self.why, self.blocked = collections.Counter(), 0, collections.Counter(), False
         self.asked = {}  # What each order was to be.
         log_in(exchange, self.session)
 
@@ -278,8 +287,9 @@ class Bot:
             self.session.poll()
             if not quiet and len(self.session.pending) < 20:
                 self.act()
-        except ConnectionError:
+        except ConnectionError as error:
             self.breaks += 1
+            self.why[str(error)] += 1
             log_in(self.exchange, self.session)
 
     def price(self):

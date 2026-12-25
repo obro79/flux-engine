@@ -121,7 +121,7 @@ class VenueNode : public Node {
   i64 beat_ = 0;
   i64 newest_t_ = 0;  // The highest time on any command.
   NodeId gate_ = 0;   // The connection of nasdaq_gate, or 0,
-  i64 gate_name_ = 0;  // and which one it is. A later one has a higher name.
+  u64 gate_name_ = 0;  // and which one it is. A later one has a higher name.
   std::string packet_;
 
   // Does our log hold the last report this trader has? If report 58 from session
@@ -168,8 +168,8 @@ class VenueNode : public Node {
   // has a meaning. So if one does not get into the log, none that is behind it may.
   void from_gate(World& w, NodeId from, Command c, std::string_view message) {
     if (c.act == Act::Gate) {
-      if (c.program < gate_name_) return tell(w, from, 0, What::Refused, Why::TakenOver);
-      gate_ = from, gate_name_ = c.program;
+      if (c.id < gate_name_) return tell(w, from, 0, What::Refused, Why::TakenOver);
+      gate_ = from, gate_name_ = c.id;
       return tell(w, from, 0, What::Welcome, Why::None, sure_at(w));
     }
     if (from != gate_ || c.trader >= kTraders || !good_tails(c, message.substr(sizeof c))) return tell(w, from, 0, What::Refused, Why::NotLoggedIn);

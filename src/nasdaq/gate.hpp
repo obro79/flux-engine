@@ -244,7 +244,7 @@ class Gate {
 
   void ping(i64 now) {
     Command c{};
-    c.act = Act::Gate, c.program = name_, c.magic = kCommandMagic;
+    c.act = Act::Gate, c.id = u64(name_), c.magic = kCommandMagic;
     out_ += bytes(c), pinged_ = now;
   }
   void say(const Command& c, i64 wall, std::string_view text) {
