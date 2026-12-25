@@ -1,0 +1,305 @@
+// The commands that nasdaq_gate puts into the log (Wish in match.hpp), and the small parts
+// around them.
+//
+//   build/outside               checks by hand, and snapshots in the middle of random commands
+//   build/outside trace N SEED  commands and events, for tests/reference_outside.py
+#include "nasdaq/file_stream.hpp"
+#include "nasdaq/gate.hpp"
+#include "snapshot_world.hpp"
+#include "venue_io.hpp"
+using namespace flux;
+
+namespace {
+constexpr u32 kFew = 120;  // Orders at once. Full now and then.
+
+// Four traders from outside and three of our own, in three stocks, near one price. All kinds of
+// commands, some of them nonsense, over one day. The middle of `most` commands is the busy part.
+struct Flow {
+  Random rnd;
+  u64 most, n = 0;
+  std::array<u64, 8> id{};
+  std::array<std::array<u32, 8>, 8> number{};  // By trader and channel.
+  static u32 price(u64 roll) { return 1000 + u32(roll); }
+  Command next() {
+    Command c{};
+    Wish w{};
+    c.magic = kCommandMagic, c.t = i64(++n);
+    const u64 roll = rnd.below(1000);
+    c.trader = u16(1 + rnd.below(7)), c.side = u8(rnd.below(2)), c.price = price(rnd.below(8)) + (c.side ? 3 : 0), c.qty = 1 + u32(rnd.below(60));
+    c.stock = u16(1 + rnd.below(3));
+    auto finish = [&](Act act) { return c.act = act, set_wish(c, w), c; };
+    if (n < 40) {  // Some orders before anybody is an account, also of those who want to be one.
+      if (rnd.below(8) == 0) return c.trader = u16(1 + rnd.below(4)), finish(Act::Account);
+    } else if (n == 40) {
+      return finish(Act::Day);
+    } else if (n == most - most / 10) {
+      return finish(Act::EndDay);
+    } else if (roll < 5) {
+      return c.trader = u16(rnd.below(20) ? 1 + rnd.below(4) : rnd.below(300)), finish(rnd.below(3) ? Act::Account : Act::Day);
+    }
+    if (c.trader > 4 || n < 40 || rnd.below(50) == 0) {  // Our own format. Also from somebody who is an account.
+      c.id = ++id[c.trader] | u64(1) << 41;               // Apart from the numbers of the others, so that both can be told apart here.
+      c.act = roll < 500 ? Act::Limit : roll < 550 ? Act::PostOnly : roll < 600 ? Act::Ioc : roll < 900 ? Act::Cancel : Act::Replace;
+      c.target = (id[c.trader] - rnd.below(std::min<u64>(id[c.trader], 20))) | u64(1) << 41;
+      return c;
+    }
+    const u64 channel = rnd.below(4) ? 0 : 1 + rnd.below(3);
+    u32& last = number[c.trader][channel];
+    const u32 mine = roll % 37 ? last + 1 + u32(rnd.below(30) ? 0 : rnd.below(5)) : last - u32(rnd.below(std::min<u32>(last + 1, 3)));
+    c.id = channel << 32 | mine;
+    const u32 recent = last - u32(rnd.below(std::min<u32>(last + 1, 15)));
+    w.kind = Act(rnd.below(10) ? rnd.below(4) : 0), w.sale = u8(c.side ? rnd.below(3) : 0), w.group = u16(rnd.below(3));
+    if (rnd.below(60) == 0) switch (rnd.below(8)) {
+        case 0: c.price = u32(rnd.below(2)) * kPrices; break;
+        case 1: c.qty = u32(rnd.below(2)) * (kMaxQty + 1); break;
+        case 2: c.stock = u16(rnd.below(2) * 65'535); break;
+        case 3: c.side = u8(rnd.below(256)); break;
+        case 4: w.kind = Act(rnd.below(256)); break;
+        case 5: w.sale = u8(rnd.below(256)); break;
+        case 6: c.id |= rnd.below(1 << 20) << 40; break;
+        case 7: c.trader = u16(rnd.below(2) ? 0 : rnd.below(65'536)); break;
+      }
+    if (roll < 480) return last = std::max(last, mine), finish(Act::Enter);
+    c.target = channel << 32 | recent;
+    if (roll < 700) {
+      if (rnd.below(3)) w.sale = 3;
+      w.bad = rnd.below(20) == 0;
+      return last = std::max(last, mine), finish(Act::Swap);
+    }
+    if (roll < 850) return c.id = 0, c.qty = rnd.below(2) ? 0 : c.qty, finish(Act::Reduce);
+    if (roll < 940) return c.id = 0, finish(Act::Modify);
+    last = std::max(last, mine);
+    if (roll < 955) return c.stock = u16(rnd.below(4)), w.sale = u8(rnd.below(16)), w.bad = rnd.below(2), finish(Act::MassCancel);
+    if (roll < 965) return finish(Act::Block);
+    if (roll < 980) return finish(Act::Unblock);
+    if (roll < 990) return finish(Act::Query);
+    return w.code = u16(rnd.below(64)), finish(Act::Refuse);
+  }
+};
+
+void trace(u64 commands, u64 start) {
+  Matcher m(kFew);
+  Flow flow{{start * 2654435769 + 1}, commands};
+  std::vector<Event> out;
+  for (u64 i = 0; i < commands; i++) {
+    const Command c = flow.next();
+    out.clear();
+    m.apply(c, out);
+    const u32 n = u32(out.size());
+    fwrite(&c, sizeof c, 1, stdout), fwrite(&n, sizeof n, 1, stdout), fwrite(out.data(), sizeof(Event), n, stdout);
+  }
+}
+
+// A core that comes out of a snapshot goes on like the one that it was taken of.
+void snapshots() {
+  for (seed = 1; seed <= 30; seed++) {
+    Flow flow{{seed * 2654435769 + 1}, 3000};
+    Matcher a(kFew);
+    std::vector<Event> x, y;
+    const u64 at = flow.rnd.below(3000);
+    for (u64 i = 0; i < at; i++) a.apply(flow.next(), x);
+    snapshot::Writer w, again;
+    a.carry(w);
+    Matcher b(kFew);
+    snapshot::Reader r{w.out};
+    b.carry(r);
+    CHECK(r.in.empty());
+    b.carry(again);
+    CHECK(w.out == again.out);
+    x.clear();
+    for (u64 i = at; i < 3000; i++) {
+      const Command c = flow.next();
+      a.apply(c, x), b.apply(c, y);
+      CHECK(x == y);
+      x.clear(), y.clear();
+    }
+  }
+  printf("ok   a snapshot in the middle changes nothing\n");
+}
+
+nasdaq::Edge::Make in_memory() {
+  return [](const std::string& s, u16) { return std::make_unique<soup::Stream>(s); };
+}
+// The parts that need more orders than a test of the real programs can send.
+void limits() {
+  std::vector<Event> e;
+  nasdaq::Edge edge(in_memory(), 3000);
+  auto put = [&](Act act, u16 trader, u16 stock, std::string_view text) {
+    Command c{};
+    c.act = act, c.trader = trader, c.stock = stock, c.magic = kCommandMagic, c.t = 1;
+    const std::string whole = with_text(c, nasdaq::stamped({1'000'000'000'000, 1, 1}, text));
+    memcpy(&c, whole.data(), sizeof c);
+    CHECK(whole.size() == whole_size(c) && good_tails(c, std::string_view(whole).substr(sizeof c)));
+    edge.follow(c, std::string_view(whole).substr(sizeof c));
+  };
+  auto send = [&](u16 trader, const ouch::Inbound& m) {
+    std::string text;
+    ouch::write(text, m);
+    const auto t = nasdaq::to_command(text, trader, "FIRM", [&](const ouch::Symbol& s) { return edge.stock(s.view()); });
+    CHECK(!t.ignored);
+    const std::string whole = with_text(t.c, nasdaq::stamped({1'000'000'000'000, 1, 1}, text));
+    Command c;
+    memcpy(&c, whole.data(), sizeof c);
+    edge.follow(c, std::string_view(whole).substr(sizeof c));
+  };
+  auto last = [&](u16 trader) {
+    ouch::Outbound m;
+    auto& s = *edge.find(trader)->stream;
+    CHECK(ouch::read(s.at(s.next() - 1), m) == ouch::Read::Ok);
+    return m;
+  };
+  put(Act::Day, 0, 0, bytes(nasdaq::DayText{0, {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'}, {}}));
+  put(Act::List, 0, 5, "AAPL"), put(Act::Account, 1, 0, "ONE   FIRM"), put(Act::Account, 2, 0, "TWO   FIR2"), put(Act::OpenDay, 0, 0, "");
+  CHECK(edge.opened() && edge.session() == "ABCDEFGHIJ" && edge.accounts().size() == 2 && edge.find(2)->user == "TWO");
+  ouch::EnterOrder o{1, ouch::Side::Sell, 1, "AAPL", 1000, ouch::TimeInForce::Day, ouch::Display::Visible, ouch::Capacity::Principal, ouch::YesNo::No, ouch::CrossType::Continuous, "", {}};
+  for (u32 i = 1; i <= 3000; i++) o.user_ref_num = i, send(1, o);
+  // The book is full.
+  o.user_ref_num = 3001, send(1, o);
+  CHECK(std::get<ouch::Rejected>(last(1)).reason == ouch::RejectReason::ProcessingError);
+  // One order meets at most so many others.
+  o.user_ref_num = 1, o.side = ouch::Side::Buy, o.quantity = 2000, o.time_in_force = ouch::TimeInForce::Ioc, send(2, o);
+  const auto rest = std::get<ouch::Canceled>(last(2));
+  CHECK(rest.reason == ouch::CancelReason::System && rest.quantity == 2000 - kMaxTrades && edge.book().resting() == 3000 - kMaxTrades);
+  // Texts that make no sense, from whatever wrote the log, only leave the answer out.
+  const u64 before = edge.find(1)->stream->next();
+  for (std::string_view bad : {"", "x", "Oxxxxxxx", "Q"}) put(Act::Enter, 1, 5, bad), put(Act::Day, 0, 0, bad), put(Act::List, 0, 7, "TOOLONGNAME"), put(Act::Account, 3, 0, bad);
+  CHECK(edge.find(1)->stream->next() == before && edge.stock("TOOLONGNAME") == 0 && !edge.find(3) && edge.session() == "ABCDEFGHIJ");
+  printf("ok   a full book, an order that meets a thousand others, and texts without sense\n");
+}
+
+void text() {
+  Random rnd{7};
+  for (size_t n : {size_t(0), size_t(1), size_t(43), size_t(44), size_t(45), size_t(90), size_t(91), size_t(5000), size_t(11'728)}) {
+    std::string s(n, 0);
+    for (char& c : s) c = char(rnd.below(256));
+    Command c{};
+    c.act = Act::Enter, c.magic = kCommandMagic;
+    const std::string whole = with_text(c, s);
+    memcpy(&c, whole.data(), sizeof c);
+    const std::string_view tails = std::string_view(whole).substr(sizeof c);
+    CHECK(whole.size() % sizeof(Command) == 0 && whole.size() == whole_size(c) && good_tails(c, tails) && text_of(tails) == s);
+    CHECK(command_size(whole.data(), whole.size()) == whole.size() && command_size(whole.data(), sizeof c) == whole.size());
+    CHECK(!good_tails(c, tails.substr(sizeof(Tail))) && !good_tails(c, std::string(tails).append(sizeof(Tail), 0)));
+    std::string hurt(tails);
+    hurt.back() ^= 1;
+    CHECK(!good_tails(c, hurt));
+    // Whoever reads a log 48 bytes at a time sees one command and nothing that looks like another.
+    int commands = 0;
+    each_command(whole, [&](const Command& x) { commands++; CHECK(x.act == Act::Enter); });
+    CHECK(commands == 1);
+  }
+  bool thrown = false;
+  try {
+    with_text(Command{}, std::string(11'729, 0));
+  } catch (const std::length_error&) {
+    thrown = true;
+  }
+  CHECK(thrown);
+  printf("ok   a text of any length behind its command\n");
+}
+
+void files() {
+  const std::string path = std::filesystem::temp_directory_path().string() + "/flux-outside-" + std::to_string(getpid()) + "/s.stream";
+  {
+    nasdaq::FileStream f("ABC", path);
+    soup::Stream m("ABC");
+    Random rnd{3};
+    for (int i = 0; i < 20'000; i++) {
+      std::string s(rnd.below(rnd.below(100) ? 60 : 3000), char(i));
+      f.add(s), m.add(s);
+      const u64 n = 1 + rnd.below(m.next() - 1);
+      CHECK(f.next() == m.next() && f.at(n) == m.at(n) && f.at(m.next() - 1) == s);
+    }
+    for (u64 n = 1; n < m.next(); n++) CHECK(f.at(n) == m.at(n));
+    for (u64 bad : {u64(0), m.next()}) {
+      bool thrown = false;
+      try {
+        f.at(bad);
+      } catch (const std::out_of_range&) {
+        thrown = true;
+      }
+      CHECK(thrown);
+    }
+  }
+  std::filesystem::remove_all(std::filesystem::path(path).parent_path());
+  printf("ok   a stream in a file has what one in memory has\n");
+}
+
+void setup() {
+  const auto s = nasdaq::Setup::read("# all\n\nstock 1 AAPL\r\n  stock 16383\tBRK.A # the last\naccount User1 pass 255 FIRM\naccount u2 x 1 F2\nend-of-day");
+  CHECK(s.stocks.size() == 2 && s.stocks.at(16383) == "BRK.A" && s.users.at(255).login.password == "pass" && s.users.at(1).firm == "F2" && s.end);
+  CHECK(!nasdaq::Setup::read("stock 1 A").end && nasdaq::Setup::read("").users.empty());
+  for (const char* bad : {"stock 0 A", "stock 16384 A", "stock x A", "stock 1 a", "stock 1 NINELETTR", "stock 1", "stock 1 A B", "stock 1 A\nstock 1 B", "stock 1 A\nstock 2 A", "account A p 256 F", "account A p 0 F",
+                          "account A p 1 firm", "account A p 1 FIRMS", "account ABCDEFG p 1 F", "account A 12345678901 1 F", "account A p 1 F\naccount B p 1 G", "account A p 1 F\naccount a p 2 G", "account A p 1 F\naccount B p 2 F",
+                          "account A 1 F", "end-of-day now", "hello"}) {
+    bool thrown = false;
+    try {
+      nasdaq::Setup::read(bad);
+    } catch (const std::runtime_error&) {
+      thrown = true;
+    }
+    if (!thrown) printf("taken: %s\n", bad);
+    CHECK(thrown);
+  }
+  printf("ok   a setup is read, and one with a mistake is not\n");
+}
+
+// The exchange has one gateway. Who comes later wins, and nobody else gets anything into the log.
+void one_gate() {
+  Outside w;
+  VenueNode v(100);
+  v.start(w, "");
+  auto hello = [](u64 name) {
+    Command c{};
+    c.act = Act::Gate, c.id = name, c.magic = kCommandMagic;
+    return c;
+  };
+  auto said = [&](NodeId who) {  // What it was told last.
+    Report r{};
+    for (auto& [to, m] : w.out)
+      if (to == who) memcpy(&r, m.data(), sizeof r);
+    w.out.clear();
+    return r.what;
+  };
+  Command day{};
+  day.act = Act::Day, day.magic = kCommandMagic;
+  const std::string whole = with_text(day, "any");
+  auto lines = [&] { return w.log.size(); };
+  const size_t empty = lines();
+  v.receive(w, 20, whole);
+  CHECK(said(20) == What::Refused && lines() == empty);
+  v.receive(w, 20, bytes(hello(5)));
+  CHECK(said(20) == What::Welcome && lines() == empty);
+  v.receive(w, 20, whole);
+  CHECK(lines() == empty + whole.size());
+  v.receive(w, 21, bytes(hello(4)));
+  CHECK(said(21) == What::Refused);
+  v.receive(w, 21, whole);
+  CHECK(said(21) == What::Refused && lines() == empty + whole.size());
+  v.receive(w, 22, bytes(hello(6)));
+  CHECK(said(22) == What::Welcome);
+  v.receive(w, 20, whole);
+  CHECK(said(20) == What::Refused && lines() == empty + whole.size());
+  v.receive(w, 22, whole.substr(0, 48));
+  CHECK(said(22) == What::Refused);  // Without all that belongs to it.
+  // A trader who is an account can not come in by the other door, and nobody can be made one from there.
+  Command account{};
+  account.act = Act::Account, account.trader = 9, account.magic = kCommandMagic;
+  Command login{};
+  login.act = Act::Login, login.trader = 9, login.program = 1, login.magic = kCommandMagic;
+  v.receive(w, 30, bytes(account));
+  CHECK(said(30) == What::Refused && !v.book().is_outside(9));
+  v.receive(w, 22, with_text(account, ""));
+  CHECK(v.book().is_outside(9));
+  w.out.clear();
+  v.receive(w, 30, bytes(login));
+  CHECK(said(30) == What::Refused);
+  printf("ok   one gateway at a time, and an account has one door\n");
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc > 3 && std::string(argv[1]) == "trace") return trace(strtoull(argv[2], nullptr, 10), strtoull(argv[3], nullptr, 10)), 0;
+  text(), files(), setup(), one_gate(), snapshots(), limits();
+  return 0;
+}

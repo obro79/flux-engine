@@ -35,7 +35,7 @@ $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp tests/*.hpp)
 $(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-TESTS := unit threads crashes match feed snapshot snapshot_files pair_node nasdaq_orders nasdaq_prices
+TESTS := unit threads crashes match feed snapshot snapshot_files pair_node nasdaq_orders nasdaq_prices outside
 HELPERS := pair_load pair_reader look nasdaq_mirror
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
@@ -67,6 +67,7 @@ live: all $(OUT)/look
 clean:
 	rm -rf build build-asan build-tsan
 # The matching core against the same rules in Python, which shares no code with it.
-reference-match: $(OUT)/match
+reference-match: $(OUT)/match $(OUT)/outside
 	python3 tests/reference_match.py 300000 1 $(OUT)/match
+	python3 tests/reference_outside.py 5000 40 $(OUT)/outside
 .PHONY: all tests check check-cpp reference-match tsan clean sim every-order sim-planted nasdaq demo live fuzz
