@@ -868,6 +868,7 @@ def flood(rig, rnd, levels=60_000):
         ask_snapshot(b)  # The exchange must not keep the room this took.
         polite.ask()
         bad.append(b)
+    s, *_ = come_back(rig.port, 1)  # It was silent for so long that the exchange has closed it.
     most, began = memory(), time.time()
     for b in bad:
         try:
