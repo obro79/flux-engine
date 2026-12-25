@@ -32,6 +32,7 @@ struct Outside : World {  // Keeps all that a node sends and logs.
   void flush() override {}
 };
 
+constexpr std::array<u16, 4> kStock{1, 2, kStocks - 1, 0};  // The last does not exist.
 constexpr u32 kRoom = 300;  // Is full most of the time.
 struct Both {  // All that a restart has to bring back.
   VenueNode venue;
@@ -61,6 +62,8 @@ struct Traffic {
     c.qty = u32(rnd.below(40));
     c.id = id[c.trader] + 1;
     c.target = c.id - std::min(c.id, 1 + rnd.below(rnd.below(2) ? 3 : 30));
+    // Follows from the number of a command, so that a later one can name the same.
+    c.stock = kStock[rnd.below(50) ? (c.act == Act::Cancel || c.act == Act::Replace ? c.target : c.id) % 3 : rnd.below(4)];
     return c;
   }
   // Gives one message to the exchange. A login names the trader's true last report, or one from anywhere.

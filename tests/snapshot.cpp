@@ -82,7 +82,7 @@ void same_state(u64 commands) {
     std::string ask;
     const u64 last = whole.repair.changes(), first = last - std::min(last, rnd.below(2 * choice.changes)) + rnd.below(3);
     const bool range = rnd.below(9);
-    write_packet(ask, range ? Pack::AskRange : Pack::AskSnapshot, {rnd.below(9) ? whole.venue.session() : 1, 0, 0}, w1.clock, first, nullptr, u32(rnd.below(50)));
+    write_packet(ask, range ? Pack::AskRange : Pack::AskSnapshot, {rnd.below(9) ? whole.venue.session() : 1, 0, 0}, w1.clock, first, nullptr, u32(rnd.below(50)), 0, rnd.below(2) ? 0 : Matcher::spot(kStock[rnd.below(3)], u8(rnd.below(2)), 998 + u32(rnd.below(8))));
     whole.repair.receive(w1, 99, ask), jumped->repair.receive(w2, 99, ask);
     CHECK(w1.out == w2.out && w1.log == w2.log);
     // And true: the same as from one that forgets nothing, or a snapshot if the first change is gone.
@@ -93,15 +93,15 @@ void same_state(u64 commands) {
 }
 
 // What random traffic never does: the last trader, program names that need all 64 bits, the
-// first and the last price, the largest quantity, a command that stops after kMaxTrades.
+// first and the last price, the last stock, the largest quantity, a command that stops after kMaxTrades.
 void edges() {
   const snapshot::Choice choice{5000, 5000, 0, false, kMaxTrades + 10};
   Both whole(choice), jumped(choice);
   std::array<u64, kTraders> id{};
   i64 t = 1;
   constexpr i64 kName = 1'766'000'000'000'000'000;  // Programs are named by the time they start.
-  auto make = [&](u16 who, Act act, u8 side, u32 price, u32 qty, u64 target = 0) { return Command{++t, ++id[who], target, kName + who, price, qty, who, act, side, kCommandMagic}; };
-  auto login = [&](u16 who, i64 name) { return Command{++t, 0, 0, name, 0, 0, who, Act::Login, 0, kCommandMagic}; };
+  auto make = [&](u16 who, Act act, u8 side, u32 price, u32 qty, u64 target = 0) { return Command{++t, ++id[who], target, kName + who, price, qty, who, act, side, kStocks - 1, kCommandMagic}; };
+  auto login = [&](u16 who, i64 name) { return Command{++t, 0, 0, name, 0, 0, who, Act::Login, 0, 0, kCommandMagic}; };
   whole.take(session_mark(1));
   for (u16 who : {u16(1), u16(254), u16(255)}) whole.take(login(who, kName)), whole.take(login(who, kName + who));
   whole.take(make(255, Act::PostOnly, 1, kPrices - 1, kMaxQty));

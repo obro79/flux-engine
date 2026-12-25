@@ -22,7 +22,8 @@
 
 namespace {
 constexpr u32 kRoom = 8;  // Waiting orders. So few that the book is often full.
-constexpr std::array<u32, 4> kPrice{99, 100, 200, kPrices - 1};  // Few, so that orders meet, and in all three steps of a PriceSet.
+constexpr std::array<u32, 4> kPrice{99, 100, 200, kPrices - 1};  // Few, so that orders meet.
+constexpr std::array<u16, 8> kStock{1, 1, 1, 1, 1, kStocks - 1, 0, kStocks};  // Mostly one, for the same reason. The last two do not exist.
 struct Line {
   int ours = -1;
   NodeId id = 0;
@@ -134,11 +135,11 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   Input in(data, size);
   Exchange x;
   x.restart();
-  for (bool restarted = false; !in.left.empty();) {
+  for (int restarts = 0; !in.left.empty();) {
     const u8 what = in.number();
     Line& line = x.line[what % 3];
     if (what / 4 % 8 == 7) {
-      if (!std::exchange(restarted, true)) x.restart();  // Once: clearing a book with 262,144 prices is most of the work here.
+      if (restarts++ < 4) x.restart();  // Each reads the whole log.
     } else if (what / 4 % 8 == 6) {
       x.clock += 20'000'000;
     } else if (what / 4 % 8 >= 4) {
@@ -146,7 +147,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     } else {
       const u8 kind = in.number(), price = in.number(), back = in.number(), cut = in.number();
       Command c{};
-      c.act = Act(kind % 8), c.side = kind / 8 % 2, c.trader = u16(1 + kind / 16 % 2), c.price = kPrice[price % 4], c.qty = price / 4;
+      c.act = Act(kind % 8), c.side = kind / 8 % 2, c.trader = u16(1 + kind / 16 % 2), c.price = kPrice[price % 4], c.qty = price / 4, c.stock = kStock[what / 32];
       if (c.act != Act::Login) {
         c.id = x.taken[c.trader] + 1 + !line.late.empty(), c.target = c.id - back % 16;
       } else if (auto& all = x.venue->reports(c.trader); back) {  // He says how many reports he has. It may be too many, or from another session.
@@ -176,16 +177,16 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     for (size_t i = 0; i < all.size(); i++) {
       const Report& r = all[i];
       MUST(r.number == i + 1);
-      MUST((Event{r.order, r.request, r.qty, r.price, r.open, r.trader, r.what, r.why, r.side, bool(r.maker)}) == said[who][i]);
+      MUST((Event{r.order, r.request, r.qty, r.price, r.open, r.trader, r.what, r.why, r.side, bool(r.maker), r.stock}) == said[who][i]);
     }
   }
-  std::vector<std::array<u64, 6>> waiting, simply;
+  std::vector<std::array<u64, 7>> waiting, simply;
   const Matcher& book = x.venue->book();
-  book.each_order([&](u8 s, u32 p, u16 t, u64 id, u32 open, u32 filled) { waiting.push_back({s, p, t, id, open, filled}); });
-  for (auto& o : simple.all) simply.push_back({o.side, o.price, o.trader, o.id, o.open, o.filled});
-  std::stable_sort(simply.begin(), simply.end(), [](auto& a, auto& b) { return std::pair(a[0], a[1]) < std::pair(b[0], b[1]); });
+  for (u16 stock = 1; stock < kStocks; stock++) book.each_order(stock, [&](u8 s, u32 p, u16 t, u64 id, u32 open, u32 filled) { waiting.push_back({stock, s, p, t, id, open, filled}); });
+  for (auto& o : simple.all) simply.push_back({o.stock, o.side, o.price, o.trader, o.id, o.open, o.filled});
+  std::stable_sort(simply.begin(), simply.end(), [](auto& a, auto& b) { return std::tuple(a[0], a[1], a[2]) < std::tuple(b[0], b[1], b[2]); });
   MUST(waiting == simply && book.resting() == simply.size());
-  MUST(!book.best(0) || !book.best(1) || book.best(0) < book.best(1));
+  for (u16 stock : {kStock[0], kStock[5]}) MUST(!book.best(stock, 0) || !book.best(stock, 1) || book.best(stock, 0) < book.best(stock, 1));
   for (auto& l : x.line) x.close(l);
   return 0;
 }
