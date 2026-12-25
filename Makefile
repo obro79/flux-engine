@@ -53,6 +53,10 @@ every-order: $(OUT)/every_order
 # Breaks the simulator one line at a time. Its own test has to notice each time.
 sim-planted:
 	python3 tests/sim_planted.py
+# Nasdaq's formats, read from the documents a second time, and a client written from nothing else.
+nasdaq:
+	python3 tests/nasdaq_reference.py
+	python3 tests/nasdaq_client.py
 demo: all
 	python3 demo/server.py
 # The engine and the exchange at work, on a page. RECORDING=DIR plays a recorder's log A instead of made up prices.
@@ -60,4 +64,4 @@ live: all $(OUT)/look
 	python3 live/show.py $(if $(RECORDING),--recording "$(RECORDING)")
 clean:
 	rm -rf build build-asan build-tsan
-.PHONY: all tests check tsan clean sim every-order sim-planted demo live fuzz
+.PHONY: all tests check tsan clean sim every-order sim-planted nasdaq demo live fuzz
