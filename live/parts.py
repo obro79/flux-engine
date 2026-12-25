@@ -225,7 +225,7 @@ class Parts(programs.Run):
             with tempfile.TemporaryDirectory(dir=self.dir) as folder:
                 rig = SimpleNamespace(build=self.build, dir=Path(folder))
                 (rig.dir / "log").symlink_to(self.released[name].folder)
-                venue.Rig.audit(rig)
+                venue.replay(rig)
                 logs.append((rig.dir / "truth.commands").read_bytes())
             for who, reports in told.items():
                 kept = b"".join(venue.REPORT.pack(*r) for r in rig.reports[who][: len(reports) // size])

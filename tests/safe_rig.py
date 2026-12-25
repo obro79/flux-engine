@@ -302,7 +302,7 @@ class Rig:
         t = types.SimpleNamespace(build=self.build, dir=self.dir / f"truth{i}")
         t.dir.mkdir()
         (t.dir / "log").symlink_to(self.dir / str(i))
-        out = venue.Rig.audit(t)
+        out = venue.replay(t)
         t.count, t.changes_count = out["commands"], len(t.changes) // CHANGE.size
         t.sessions = [c[0] for c in venue.COMMAND.iter_unpack((t.dir / "truth.commands").read_bytes()) if c[6] == 0]
         return t

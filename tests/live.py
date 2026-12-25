@@ -171,7 +171,7 @@ def truth(run, name):
     folder = Path(tempfile.mkdtemp(dir=run.dir))
     (folder / "log").symlink_to(run.released[name].folder)
     rig = SimpleNamespace(build=run.build, dir=folder)
-    return venue.Rig.audit(rig), rig
+    return venue.replay(rig), rig
 
 
 def buttons(build):

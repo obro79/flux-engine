@@ -202,27 +202,8 @@ class Rig:
         return (self.dir / "stderr").read_text()[-2000:]
 
     def audit(self):
-        """Replays the log from nothing, with the exchange gone. The replay also checks every snapshot there is."""
         self.bring_back()
-        command = [self.build / "venue", "--dir", self.dir / "log", "--audit", self.dir / "truth", *self.options]
-        out = subprocess.run([str(x) for x in command], capture_output=True, text=True)
-        assert out.returncode == 0, out.stderr
-        read = lambda name: (self.dir / f"truth.{name}").read_bytes()  # noqa: E731
-        self.commands = collections.defaultdict(list)
-        programs = collections.defaultdict(list)
-        for c in COMMAND.iter_unpack(read("commands")):
-            if c[6] and c[3] not in programs[c[6]][-1:]:
-                assert c[3] not in programs[c[6]], f"trader {c[6]}: a program that was replaced came back"
-                assert c[7] == LOGIN or c[3] == 0, "a new program traded without its login in the log"
-                programs[c[6]].append(c[3])
-            if c[7] != LOGIN or c[6] == 0:
-                self.commands[c[6]].append(c)
-        self.reports = collections.defaultdict(list)
-        for r in map(Report._make, REPORT.iter_unpack(read("reports"))):
-            self.reports[r.trader].append(r)
-        self.changes = read("md")
-        self.book = [list(map(int, line.split())) for line in read("book").decode().splitlines()]
-        return json.loads(out.stdout)
+        return replay(self, self.options)
 
     def close(self, keep):
         self.closed = True
@@ -235,6 +216,29 @@ class Rig:
             print(f"  kept {self.dir}")
         else:
             shutil.rmtree(self.dir)
+
+
+def replay(rig, options=()):
+    """Replays the log from nothing, with the exchange gone. The replay also checks every snapshot there is."""
+    command = [rig.build / "venue", "--dir", rig.dir / "log", "--audit", rig.dir / "truth", *options]
+    out = subprocess.run([str(x) for x in command], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    read = lambda name: (rig.dir / f"truth.{name}").read_bytes()  # noqa: E731
+    rig.commands = collections.defaultdict(list)
+    programs = collections.defaultdict(list)
+    for c in COMMAND.iter_unpack(read("commands")):
+        if c[6] and c[3] not in programs[c[6]][-1:]:
+            assert c[3] not in programs[c[6]], f"trader {c[6]}: a program that was replaced came back"
+            assert c[7] == LOGIN or c[3] == 0, "a new program traded without its login in the log"
+            programs[c[6]].append(c[3])
+        if c[7] != LOGIN or c[6] == 0:
+            rig.commands[c[6]].append(c)
+    rig.reports = collections.defaultdict(list)
+    for r in map(Report._make, REPORT.iter_unpack(read("reports"))):
+        rig.reports[r.trader].append(r)
+    rig.changes = read("md")
+    rig.book = [list(map(int, line.split())) for line in read("book").decode().splitlines()]
+    return json.loads(out.stdout)
 
 
 class Trader(threading.Thread):

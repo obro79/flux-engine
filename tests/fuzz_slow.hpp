@@ -254,7 +254,7 @@ struct Market {
       right(!stopped(venue, m));
       return venue == Coinbase ? coinbase(m, asset) : venue == Kraken ? kraken(m, asset) : venue == Bitstamp ? bitstamp(m) : bitfinex(m);
     } catch (const Wrong&) {
-      return valid = false, Result::Bad;
+      return valid = false, next = 0, Result::Bad;  // It counts again from the next message.
     }
   }
 };

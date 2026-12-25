@@ -29,7 +29,7 @@ struct Plain {
 bool good(const std::string& f, size_t at, Rec& r) {
   if (at + sizeof r > f.size()) return false;
   memcpy(&r, f.data() + at, sizeof r);
-  return crc32(&r, 44) == r.head && r.len <= kMaxPayload;
+  return crc32(&r, 44) == r.head && r.len <= kMaxPayload && at + record_size(r.len) <= f.size();
 }
 u64 word(const std::string& f, size_t at) {
   u64 w = 0;
@@ -42,7 +42,7 @@ Plain read(const std::vector<std::string>& files) {
     size_t at = 0;
     Rec r;
     while (word(f, at) && word(f, at) != kNextFile) {
-      if (!good(f, at, r) || at + record_size(r.len) > f.size() || r.seq != p.records.size() + 1) return p.room = true, p;
+      if (!good(f, at, r) || r.seq != p.records.size() + 1) return p.room = true, p;
       if (crc32(f.data() + at + sizeof r, r.len, kSeed) != r.crc) return p.room = true, p;
       p.records.push_back(f.substr(at, sizeof r + r.len));
       at += record_size(r.len);
