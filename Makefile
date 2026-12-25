@@ -39,8 +39,9 @@ $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp src/day/*.hpp tests/*.hpp)
 $(OUT)/%: live/%.cpp $(wildcard src/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-TESTS := unit threads crashes match feed snapshot snapshot_files pair_node
+TESTS := unit threads crashes match feed snapshot snapshot_files pair_node day_judge
 HELPERS := pair_load pair_reader look
+$(OUT)/day_judge: src/day/judge.cpp
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
 	bad=0; for t in $(TESTS); do echo "== $$t"; $(OUT)/$$t || bad=1; done; exit $$bad
