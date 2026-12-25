@@ -8,6 +8,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
+#include <atomic>
 #include <csignal>
 #include <cstddef>
 #include <cstdlib>
@@ -81,10 +82,11 @@ inline void tune(int fd) {
   fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
 }
 
-inline volatile std::sig_atomic_t stopping = 0;
+inline std::atomic<bool> stopping = false;  // A signal may arrive on any thread.
+static_assert(std::atomic<bool>::is_always_lock_free);
 inline void stop_on_signals() {
-  signal(SIGTERM, [](int) { stopping = 1; });
-  signal(SIGINT, [](int) { stopping = 1; });
+  signal(SIGTERM, [](int) { stopping = true; });
+  signal(SIGINT, [](int) { stopping = true; });
   signal(SIGPIPE, SIG_IGN);
 }
 

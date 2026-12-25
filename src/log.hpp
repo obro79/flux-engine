@@ -146,8 +146,8 @@ class LogReader {
     while ((w = map_.word(at_)) == kNextFile) next_file();
     if (!w) return wait(), false;
     bool good = good_head(map_, at_, r) && at_ + record_size(r.len) <= map_.size();
-    bool ours = r.stream >= kStreams || (mine >> (r.stream % kAssets) & 1);
-    payload = good && ours ? map_.data() + at_ + sizeof r : nullptr;
+    bool ours = good && (r.stream >= kStreams || (mine >> (r.stream % kAssets) & 1));
+    payload = ours ? map_.data() + at_ + sizeof r : nullptr;
     if (payload) good = crc32(payload, r.len, kSeed) == r.crc;
     if (!good) return damaged("damaged after here"), next(r, payload, mine);
     if (r.seq != last_.seq + 1) wrong("numbers are not continuous");
@@ -249,7 +249,7 @@ class LogWriter {
     memcpy(&word, &r, 8);
     char* p = map_.data() + at_;
     memcpy(p + 8, reinterpret_cast<const char*>(&r) + 8, sizeof r - 8);
-    if (r.len) memcpy(p + sizeof r, payload, r.len);
+    if (payload) memcpy(p + sizeof r, payload, r.len);  // A mark has none.
     map_.commit(at_, word);
     at_ += size;
   }
@@ -371,8 +371,8 @@ class LogWriter {
     if (at_ + 8 > map_.size()) throw std::runtime_error("log file " + path(index_) + " is an imported recording, with no room to go on. Use another folder");
     if (stop != Stop::End || index_ < last)
       cut();
-    else
-      memset(map_.data() + at_, 0, map_.size() - at_);
+    else  // The first word is zero already, and readers are looking at it.
+      memset(map_.data() + at_ + 8, 0, map_.size() - at_ - 8);
     // Spare files are made again. Files in use after a cut are kept to one side.
     for (auto i = files.rbegin(); i != files.rend() && *i > index_; i++)
       *i > last ? void(std::filesystem::remove(path(*i))) : std::filesystem::rename(path(*i), damaged_name(path(*i)));

@@ -134,7 +134,7 @@ pid_t start(std::vector<std::string> args, rlim_t file_limit = 0, const std::str
     setrlimit(RLIMIT_FSIZE, &l);
     signal(SIGXFSZ, SIG_IGN);  // A full disk is an error from write, not a signal.
   }
-  if (!getenv("LOUD")) freopen(said.empty() ? "/dev/null" : said.c_str(), "w", stderr);
+  if (!getenv("LOUD") && !freopen(said.empty() ? "/dev/null" : said.c_str(), "w", stderr)) _exit(127);
   std::vector<char*> v;
   for (auto& a : args) v.push_back(a.data());
   v.push_back(nullptr);
@@ -317,6 +317,7 @@ int unreadable_file() {
     auto path = log_path(d.path, 'A', last_in_use(d.path, 'A'));
     if (how == 0) std::filesystem::remove(path);
     if (how == 1) std::filesystem::resize_file(path, 0);
+    if (how == 2 && !geteuid()) continue;  // Root may read it anyway, so nothing is wrong with it.
     if (how == 2) chmod(path.c_str(), 0);
     if (how == 3)  // The spare ones are gone too, as if the disk had never heard of any of them.
       for (u64 i = last_in_use(d.path, 'A'), end = log_files(d.path, 'A').back(); i <= end; i++) std::filesystem::remove(log_path(d.path, 'A', i));
@@ -1474,10 +1475,12 @@ int prune_says_why() {
     Lock other(x.d.path, "", "");
     CHECK(has(said(), "another prune"));
   }
-  chmod(x.d.path.c_str(), 0500);  // Nothing can be written here now.
-  auto why = said();
-  chmod(x.d.path.c_str(), 0700);
-  CHECK(has(why, "Permission denied") && !has(why, "another prune"));
+  if (geteuid()) {  // Root may write anywhere.
+    chmod(x.d.path.c_str(), 0500);  // Nothing can be written here now.
+    auto why = said();
+    chmod(x.d.path.c_str(), 0700);
+    CHECK(has(why, "Permission denied") && !has(why, "another prune"));
+  }
   CHECK(x.prune() > 0);
   return 0;
 }
@@ -1565,7 +1568,9 @@ int mend_of_a_growing_log() {
   std::thread writer([&] {
     for (int i = 1; !stop; i++) {
       live(w, 100, i);
-      if (i % 500 == 0) w.tidy(), usleep(500);
+      // Slower once it is long. mend reads all of it each time, and where a CRC is slow it hardly gains on a
+      // writer going flat out. The log then doubles again and again: it was seen to reach 8 GB.
+      if (i % 500 == 0) w.tidy(), usleep(i < 400'000 ? 500 : 20'000);
     }
   });
   std::string why;

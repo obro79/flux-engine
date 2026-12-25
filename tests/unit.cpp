@@ -1,4 +1,6 @@
 // Small tests with no processes: torn files, damaged messages, saved state.
+#include <sys/resource.h>
+
 #include <map>
 #include <random>
 #include <thread>
@@ -899,6 +901,21 @@ int work_is_really_put_aside() {
   return 0;
 }
 
+// The first write to each page of a new file was paid for when it was made. macOS counts such things differently.
+int a_new_file_is_ready_to_write() {
+#if !defined(__APPLE__)
+  Dir d;
+  const size_t pages = 1024;
+  Map m = make_file(d.path + "/file", pages * 4096);
+  rusage before, after;
+  getrusage(RUSAGE_SELF, &before);
+  for (size_t i = 0; i < pages; i++) m.commit(i * 4096, 1);
+  getrusage(RUSAGE_SELF, &after);
+  CHECK(after.ru_minflt - before.ru_minflt < 100);
+#endif
+  return 0;
+}
+
 int delays() {
   Histogram h;
   for (i64 i = 1; i <= 100000; i++) h.add(i);
@@ -919,7 +936,7 @@ int main() {
            {"no half written answers", no_half_written_answers},
            {"saved state", saved_state}, {"impossible checkpoints", impossible_checkpoints}, {"lost between two files", lost_between_two_files}, {"split is the same", split_is_the_same},
            {"damage stops its owner", damage_stops_its_owner}, {"damaged headers stop everyone", damaged_headers},
-           {"rebuild while growing", rebuild_while_growing}, {"work is really put aside", work_is_really_put_aside}, {"delays", delays}}) {
+           {"rebuild while growing", rebuild_while_growing}, {"work is really put aside", work_is_really_put_aside}, {"a new file is ready to write", a_new_file_is_ready_to_write}, {"delays", delays}}) {
     int r = 1;
     try {
       r = test();
