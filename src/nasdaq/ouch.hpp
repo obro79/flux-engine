@@ -13,7 +13,8 @@
 //
 // read() checks the shape of a message and not what it asks for. A side of 'Q' or an order for
 // no shares comes through as it is, because the exchange has to answer it with a reason.
-// known() and the functions beside it tell what the document allows.
+// known() and the functions beside it tell what the document allows. unlisted() and
+// inconsistent() ask all of them about a whole message.
 //
 // https://www.nasdaqtrader.com/content/technicalsupport/specifications/TradingProducts/OUCH5.0.pdf
 // Revision 1.05 of October 7, 2025. Where it is silent or says two things, NASDAQ-ORDERS.md
@@ -203,7 +204,7 @@ template <> struct OptionOf<Tag::GroupId> : HasDefault<u16, 0> {};
 template <> struct OptionOf<Tag::SharesLocated> : HasDefault<YesNo, YesNo::No> {};
 template <> struct OptionOf<Tag::LocateBroker> : Has<Text<4>> {};
 template <> struct OptionOf<Tag::Side> : Has<Side> {};
-template <> struct OptionOf<Tag::UserRefIdx> : Has<u8> {};
+template <> struct OptionOf<Tag::UserRefIdx> : HasDefault<u8, 0> {};  // The answers treat 0 like no channel.
 template <> struct OptionOf<Tag::AiqStrategy> : HasDefault<AiqStrategy, AiqStrategy::PortDefault> {};
 template <> struct OptionOf<Tag::AiqGroupId> { using type = Text<2>; static constexpr type missing{"**"}; };
 template <Tag T>
@@ -711,5 +712,95 @@ void write(std::string& out, const M& m) {
 template <class... M>
 void write(std::string& out, const std::variant<M...>& any) {
   std::visit([&](const auto& m) { write(out, m); }, any);
+}
+
+// ---- What the document allows ----
+
+constexpr bool known_price(u64 p) { return p <= kMaxPrice || is_market(p); }
+template <size_t N>
+constexpr bool tidy(const Text<N>& t) {  // Printable ASCII from the left, then spaces.
+  return (t.c[0] != ' ' || t.view().empty()) && std::all_of(t.c.begin(), t.c.end(), [](char c) { return c >= ' ' && c <= '~'; });
+}
+constexpr bool known_firm(const Firm& f) { return tidy(f) && std::none_of(f.c.begin(), f.c.end(), [](char c) { return c >= 'a' && c <= 'z'; }); }
+
+inline const char* unlisted(const Options& o) {
+  auto fine = [](const auto& v, auto ok) { return !v || ok(*v); };
+  auto listed = [](auto c) { return known(c); };
+  auto text = [](const auto& t) { return tidy(t); };
+  auto price = [](u64 p) { return p <= kMaxPrice; };
+  if (!fine(o.get<Tag::Firm>(), known_firm)) return "Firm";
+  if (!fine(o.get<Tag::CustomerType>(), listed)) return "CustomerType";
+  if (!fine(o.get<Tag::PriceType>(), listed)) return "PriceType";
+  if (!fine(o.get<Tag::DiscretionPrice>(), price)) return "DiscretionPrice";
+  if (!fine(o.get<Tag::DiscretionPriceType>(), known_discretion)) return "DiscretionPriceType";
+  if (!fine(o.get<Tag::PostOnly>(), listed)) return "PostOnly";
+  if (!fine(o.get<Tag::Route>(), text)) return "Route";
+  if (!fine(o.get<Tag::ExpireTime>(), [](u32 s) { return s <= kMaxExpireTime; })) return "ExpireTime";
+  if (!fine(o.get<Tag::TradeNow>(), known_trade_now)) return "TradeNow";
+  if (!fine(o.get<Tag::HandleInst>(), listed)) return "HandleInst";
+  if (!fine(o.get<Tag::BboWeight>(), listed)) return "BBO weight";
+  if (!fine(o.get<Tag::DisplayPrice>(), price)) return "DisplayPrice";
+  if (!fine(o.get<Tag::SharesLocated>(), listed)) return "SharesLocated";
+  if (!fine(o.get<Tag::LocateBroker>(), text)) return "LocateBroker";
+  if (!fine(o.get<Tag::Side>(), listed)) return "Side";
+  if (!fine(o.get<Tag::AiqStrategy>(), listed)) return "AIQ strategy";
+  return fine(o.get<Tag::AiqGroupId>(), text) ? nullptr : "AIQ group";
+}
+// The first field with a value that the document does not allow there, or nullptr. For a message that read() took.
+template <class M>
+  requires requires { M::kType; }
+const char* unlisted(const M& m) {
+  constexpr bool enter = std::is_same_v<M, EnterOrder>, replace = std::is_same_v<M, ReplaceOrder>;
+  if constexpr (requires { m.orig_user_ref_num; }) if (!m.orig_user_ref_num) return "old UserRefNum";
+  if constexpr (requires { m.user_ref_num; }) if (!m.user_ref_num) return "UserRefNum";
+  if constexpr (requires { m.next_user_ref_num; }) if (!m.next_user_ref_num) return "next UserRefNum";
+  if constexpr (requires { m.side; }) if (!known(m.side)) return "side";
+  if constexpr (enter || replace) if (!m.quantity || m.quantity > kMaxShares) return "quantity";
+  if constexpr (requires { m.firm; }) if (!known_firm(m.firm)) return "firm";
+  if constexpr (requires { m.symbol; }) if (!tidy(m.symbol)) return "symbol";
+  if constexpr (std::is_same_v<M, Executed>) { if (m.price > kMaxPrice) return "price"; }
+  else if constexpr (requires { m.price; }) if (!known_price(m.price)) return "price";
+  if constexpr (requires { m.execution_price; }) if (m.execution_price > kMaxPrice) return "execution price";
+  if constexpr (requires { m.time_in_force; }) if (replace ? !may_replace(m.time_in_force) : !may_enter(m.time_in_force)) return "time in force";
+  if constexpr (std::is_same_v<M, PriorityUpdate>) { if (m.display != Display::Visible) return "display"; }  // The only one that is listed there.
+  else if constexpr (requires { m.display; }) if (enter || replace ? !may_enter(m.display) : !known(m.display)) return "display";
+  if constexpr (requires { m.capacity; }) if (!known(m.capacity)) return "capacity";
+  if constexpr (requires { m.inter_market_sweep; }) if (!known(m.inter_market_sweep)) return "sweep";
+  if constexpr (requires { m.cross_type; }) if (!known(m.cross_type)) return "cross type";
+  if constexpr (requires { m.state; }) if (!known(m.state)) return "order state";
+  if constexpr (requires { m.event; }) if (!known(m.event)) return "event";
+  if constexpr (std::is_same_v<M, AiqCanceled>) { if (m.reason != CancelReason::SelfMatchPrevention) return "reason"; }
+  else if constexpr (requires { m.reason; }) if (!known(m.reason)) return "reason";
+  if constexpr (requires { m.liquidity; }) if (!known(m.liquidity)) return "liquidity";
+  if constexpr (requires { m.strategy; }) if (!known(m.strategy)) return "AIQ strategy";
+  if constexpr (requires { m.cl_ord_id; }) if (!known(m.cl_ord_id)) return "ClOrdID";
+  if constexpr (requires { m.options; }) return unlisted(m.options);
+  else return nullptr;
+}
+// The special handling belongs to certain crosses. None goes with all of them.
+constexpr bool fits(HandleInst h, CrossType c) {
+  switch (h) {
+    case HandleInst::ImbalanceOnly: return c == CrossType::Opening || c == CrossType::Closing;
+    case HandleInst::RetailType1:
+    case HandleInst::RetailType2:
+    case HandleInst::RetailPriceImprovement: return c == CrossType::Retail;
+    case HandleInst::ExtendedLifeAndContinuous: return c == CrossType::ExtendedLife;
+    case HandleInst::DirectListingCapitalRaise: return c == CrossType::HaltIpo;
+    default: return true;
+  }
+}
+// Fields that are fine by themselves and do not go together, by the text around the tables. Or nullptr.
+template <class M>
+  requires requires { M::kType; }
+const char* inconsistent(const M& m) {
+  if constexpr (requires { m.timestamp; }) if (m.timestamp >= 86'400'000'000'000) return "a time after midnight";
+  if constexpr (std::is_same_v<M, EnterOrder> || std::is_same_v<M, ReplaceOrder>)
+    if (m.time_in_force == TimeInForce::Gtt && !m.options.template value<Tag::ExpireTime>()) return "until a time, but no ExpireTime";
+  if constexpr (requires { m.cross_type; }) if (!fits(m.options.template value<Tag::HandleInst>(), m.cross_type)) return "HandleInst for another cross type";
+  // Where the exchange may leave the options out, it does so unless the request had a channel.
+  if constexpr (!kFromClient<M> && M::kAppendage == Appendage::MayBeLeftOut)
+    if ((m.options.count() || m.options.zero_length) && !m.options.template value<Tag::UserRefIdx>() && !(std::is_same_v<M, Modified> && m.options.count()))
+      return "options without a UserRefIdx";
+  return nullptr;
 }
 }  // namespace flux::ouch

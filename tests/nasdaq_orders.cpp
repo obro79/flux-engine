@@ -312,6 +312,23 @@ int codes() {
   CHECK(u16(RejectReason::RiskIpoMarketBuyNotAllowed) == 0x33 && u16(RejectReason::InvalidPrice) == 0x1D && u16(RejectReason::RiskMarketOrderNotAllowed) == 0x2C);
   CHECK(known(ClOrdId("Ab 09")) && !known(ClOrdId("a-b")) && !known(ClOrdId(std::string_view("\0", 1))));
   CHECK(may_modify(Side::Sell, Side::SellShort) && may_modify(Side::SellShortExempt, Side::Sell) && !may_modify(Side::Buy, Side::Sell) && !may_modify(Side::Sell, Side::Buy) && !may_modify(Side('x'), Side('x')));
+  // What goes together, on whole messages. tests/nasdaq_mirror.py tries every code of every message.
+  EnterOrder o{1, Side::Buy, 100, "AAPL", 1'500'000, TimeInForce::Day, Display::Visible, Capacity::Agency, YesNo::No, CrossType::Continuous, "a", {}};
+  auto but = [&](auto change) { EnterOrder other = o; change(other); return other; };
+  CHECK(!unlisted(o) && !inconsistent(o));
+  CHECK(unlisted(but([](auto& m) { m.user_ref_num = 0; })) && unlisted(but([](auto& m) { m.quantity = 1'000'000; })) && unlisted(but([](auto& m) { m.quantity = 0; })));
+  CHECK(unlisted(but([](auto& m) { m.price = kMaxPrice + 1; })) && !unlisted(but([](auto& m) { m.price = kMarketPrice; })) && unlisted(but([](auto& m) { m.symbol = " AAPL"; })));
+  CHECK(unlisted(but([](auto& m) { m.options.template set<Tag::Firm>("nsdq"); })) && unlisted(but([](auto& m) { m.options.template set<Tag::ExpireTime>(86'400); })));
+  CHECK(inconsistent(but([](auto& m) { m.time_in_force = TimeInForce::Gtt; })) && inconsistent(but([](auto& m) { m.time_in_force = TimeInForce::Gtt, m.options.template set<Tag::ExpireTime>(0); })));
+  CHECK(!inconsistent(but([](auto& m) { m.time_in_force = TimeInForce::Gtt, m.options.template set<Tag::ExpireTime>(60); })));
+  for (char h : std::string_view(" IOTQBD"))
+    for (char c : std::string_view("NOCHSREA")) {
+      const std::string_view right = h == 'I' ? "OC" : h == 'B' ? "E" : h == 'D' ? "H" : h == ' ' ? "NOCHSREA" : "R";
+      CHECK(!inconsistent(but([&](auto& m) { m.cross_type = CrossType(c), m.options.template set<Tag::HandleInst>(HandleInst(h)); })) == (right.find(c) != right.npos));
+    }
+  // A channel of 0 is none, and then the answer has no options.
+  CHECK(!inconsistent(CancelPending{1, 1, with<Tag::UserRefIdx>(1)}) && inconsistent(CancelPending{1, 1, with<Tag::UserRefIdx>(0)}) && !inconsistent(CancelPending{1, 1, {}}));
+  CHECK(inconsistent(CancelPending{86'400'000'000'000, 1, {}}) && !unlisted(CancelPending{86'400'000'000'000, 1, {}}));
   CHECK(is_market(2'000'000'000) && is_market(0x7FFFFFFF) && !is_market(kMaxPrice) && kMaxPrice == 0x7735939C);
   return 0;
 }
@@ -419,9 +436,11 @@ int logins() {
   CHECK(answer(login("trader", "Secret1", any, "                   9"), 3) == accept("4"));  // More than there is: told the truth.
   CHECK(answer(login("trader", "Secret1", any, "                   0"), 3) == accept("3"));  // The newest one there is.
   CHECK(answer(login("trader", "Secret1", any, "                   0"), 0) == accept("1"));
-  for (const char* bad : {"                    ", "                  -1", "                 1 1", "                 0x1", "99999999999999999999", "18446744073709551617", " 9223372036854775808"})
+  for (const char* bad : {"                    ", "                  -1", "                 1 1", "                 0x1", "9999999999999999999x"})
     CHECK(answer(login("trader", "Secret1", any, bad), 3) == no_session);
-  CHECK(answer(login("trader", "Secret1", any, " 9223372036854775807"), 3) == accept("4"));
+  // The field has room for more than we can count. That is past the end like any other.
+  for (const char* big : {" 9223372036854775807", " 9223372036854775808", "18446744073709551617", "99999999999999999999"})
+    CHECK(answer(login("trader", "Secret1", any, big), 3) == accept("4"));
   // Not a login at all.
   for (auto bad : {"0000", "0001 'L'", "0001 'R'", "0002 'U' 'x'", "0001 'O'", "0001 'S'", "0001 'x'", "0002 'L' 'x'"}) CHECK(answer(bytes(bad)) == "|");
   for (auto bad : {"0002 'R' 'x'", "0002 'O' 'x'", "0001 'S'", "0001 'H'", "0001 'Z'", "0001 'A'", "0001 'q'", "0000"}) CHECK(answer(kLogin + bytes(bad)) == "|");
@@ -440,8 +459,10 @@ int logins() {
   CHECK(client(accept("7"), 0).next() == 7 && client(accept("7"), 7).logged_in());
   CHECK(client(accept("7"), 8).why() == soup::Closed::OtherStart && client(accept("9"), 8).why() == soup::Closed::OtherStart);
   for (auto bad : {"0000", "0001 'S'", "0001 'H'", "0001 'Z'", "0001 'A'", "0001 'J'", "0002 'U' 'x'", "001F 'A' '          ' '                   1'", "001F 'A' '      DAY1' '                   0'",
-                   "001F 'A' '      DAY1' '                   x'"})
+                   "001F 'A' '      DAY1' '                   x'", "001F 'A' 'DAY1      ' '                   1'", "001F 'A' '      DAY1' '1                   '",
+                   "001F 'A' '      DAY1' '00000000000000000001'", "001F 'A' '     DAY1' 07 '                   1'", "0002 'J' 'B'", "0002 'J' 00"})
     CHECK(client(bytes(bad)).why() == soup::Closed::BadPacket);
+  CHECK(client(accept("18446744073709551617"), 0).why() == soup::Closed::BadPacket);  // Nobody can count on from there.
   for (auto bad : {"0000", "0002 'H' 'x'", "0002 'Z' 'x'", "0001 'L'", "0001 'R'", "0001 'U'", "0001 'O'", "0002 'J' 'A'", "0001 'q'"})
     CHECK(client(kAccept + bytes(bad)).why() == soup::Closed::BadPacket);
   CHECK(client(kAccept + kAccept).why() == soup::Closed::BadPacket);

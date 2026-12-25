@@ -8,10 +8,12 @@
 //   - IPO Quoting Period Update, price: called a 4-byte Price (4), and then described as
 //     ten digits of text. Ten digits do not fit in 4 bytes. It is a number here.
 //   - The same message, stock locate: "always 0", though it names a stock and only
-//     messages about no stock have a 0 elsewhere. 0 is written. itch_day.hpp also takes the stock's own.
+//     messages about no stock have a 0 elsewhere. It is meant: the revision log of August 2, 2013
+//     says that the symbol took the locate's place. 0 is written, and itch_day.hpp calls another number odd.
+//   - Times: "since midnight", and no highest one. A time of 24 hours or more is read and called odd.
 //   - Direct Listing, near execution time: 8 bytes and no unit. Taken for
 //     nanoseconds since midnight, like the 6-byte times. Only the number is kept.
-//   - Stock Trading Action, reserved byte: no value is given. A space is written.
+//   - Stock Trading Action, reserved byte: no value is given. A space is written, any byte is read.
 //   - Retail Interest is printed in grey, as the program ended in 2014. It is kept.
 //   - Time messages are mentioned once. They belong to older versions: there are none.
 #pragma once
@@ -366,6 +368,25 @@ inline const char* unlisted(const DirectListing& m) {
   if (!m.stock.tidy()) return "stock";
   if (!one_of(m.eligible, "NY")) return "open eligibility";
   return fine(m.lowest) && fine(m.highest) && fine(m.near) && fine(m.lower_collar) && fine(m.upper_collar) ? nullptr : "price";
+}
+
+// Stocks are numbered from 1. Messages about no stock have 0, and by its own table so has the IPO's.
+template <class T>
+bool right_locate(const T& m) {
+  constexpr bool none = std::is_same_v<T, SystemEvent> || std::is_same_v<T, BreakerLevels> || std::is_same_v<T, BreakerStatus> || std::is_same_v<T, IpoQuotingPeriod>;
+  return (m.head.locate == 0) == none;
+}
+// Fields that are fine by themselves and do not go together, by the text around the tables. Or nullptr.
+inline const char* inconsistent(const auto&) { return nullptr; }
+inline const char* inconsistent(const HiddenTrade& m) { return m.order || m.side != 'B' ? "an order number or a side" : nullptr; }
+inline const char* inconsistent(const IpoQuotingPeriod& m) {
+  if (m.release >= 86'400) return "a release after midnight";
+  return m.qualifier == 'C' && (m.release || m.price) ? "a time or a price, but it is canceled" : nullptr;
+}
+inline const char* inconsistent(const StockDirectory& m) {  // Two fields are only for stocks that are listed on Nasdaq.
+  const bool ours = one_of(m.category, "QGS"), other = one_of(m.category, "NAPZV");
+  if ((ours && m.financial == ' ') || (other && m.financial != ' ')) return "a financial status that does not fit its market";
+  return (ours && m.ipo == ' ') || (other && m.ipo != ' ') ? "an IPO flag that does not fit its market" : nullptr;
 }
 
 // Nasdaq's public day files: before each message its length in two bytes, highest

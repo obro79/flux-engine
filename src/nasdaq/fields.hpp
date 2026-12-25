@@ -23,6 +23,10 @@ struct Big {
   }
 };
 
+inline bool printable(std::string_view s) {
+  return std::all_of(s.begin(), s.end(), [](char x) { return x >= ' ' && x <= '~'; });
+}
+
 // Text of N bytes, filled up with spaces on the right.
 template <int N>
 struct Alpha {
@@ -37,11 +41,8 @@ struct Alpha {
     std::string_view s(c, N);
     return s.substr(0, s.find_last_not_of(' ') + 1);
   }
-  // Visible ASCII, then only spaces.
-  bool tidy() const {
-    const std::string_view s = text();
-    return std::all_of(s.begin(), s.end(), [](char x) { return x > ' ' && x <= '~'; });
-  }
+  // Printable ASCII from the left, then only spaces. A space inside is not forbidden anywhere.
+  bool tidy() const { return printable({c, N}) && (c[0] != ' ' || text().empty()); }
   // For a person to read. Bytes from outside must not reach a terminal as they are.
   std::string shown() const {
     std::string s(text());

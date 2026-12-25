@@ -22,6 +22,7 @@
 // https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/soupbintcp.pdf
 // Where that document is silent or says two things, NASDAQ-ORDERS.md has what was chosen.
 #pragma once
+#include <algorithm>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -40,7 +41,7 @@ enum class Reject : char { None = 0, NotAuthorized = 'A', SessionNotAvailable = 
 
 inline constexpr size_t kUser = 6, kPassword = 10, kSession = 10, kNumber = 20;  // Field sizes.
 inline constexpr size_t kMaxMessage = 65'534;  // The length is 16 bits and counts the type too.
-// Numbers above this are refused. So a counter can not wrap round, whatever the other side says.
+// We count no further than this, so a counter can not wrap round. The field has room for more.
 inline constexpr u64 kMaxNumber = std::numeric_limits<i64>::max();
 
 inline constexpr i64 kSecond = 1'000'000'000;
@@ -63,22 +64,23 @@ inline std::string pad_left(std::string_view s, size_t size) {
   if (s.size() > size) throw std::length_error("too long for its field: " + std::string(s));
   return std::string(size - s.size(), ' ').append(s);
 }
-inline std::string_view trim(std::string_view s) {
+inline std::string_view trim_left(std::string_view s) {
   while (s.starts_with(' ')) s.remove_prefix(1);
+  return s;
+}
+inline std::string_view trim(std::string_view s) {
+  s = trim_left(s);
   while (s.ends_with(' ')) s.remove_suffix(1);
   return s;
 }
-// Digits with spaces on either side. The document pads the server's number on the left and
-// does not say where the client's goes.
+// Digits. All numbers above kMaxNumber are read as kMaxNumber: they are past the end of any session.
 inline std::optional<u64> read_number(std::string_view s) {
-  s = trim(s);
   u64 n = 0;
   if (s.empty()) return {};
   for (char c : s) {
     if (c < '0' || c > '9') return {};
     const u64 digit = u64(c - '0');
-    if (n > (kMaxNumber - digit) / 10) return {};
-    n = n * 10 + digit;
+    n = n > (kMaxNumber - digit) / 10 ? kMaxNumber : n * 10 + digit;
   }
   return n;
 }
@@ -218,8 +220,9 @@ class Server : public Connection {
   }
   void login(std::string_view p) {
     if (p.size() != kUser + kPassword + kSession + kNumber) return close(Closed::BadPacket, false);
+    // The document does not say on which side these two have their spaces, so both are right.
     const std::string_view session = trim(p.substr(kUser + kPassword, kSession));
-    const std::optional<u64> number = read_number(p.substr(kUser + kPassword + kSession));
+    const std::optional<u64> number = read_number(trim(p.substr(kUser + kPassword + kSession)));
     if (!same_word(p.substr(0, kUser), account_.user) || !same_word(p.substr(kUser, kPassword), account_.password)) return refuse(Reject::NotAuthorized);
     if (stream_.over() || (!session.empty() && session != stream_.name()) || !number) return refuse(Reject::SessionNotAvailable);
     // Somebody who has more than there is gets told the true next number, and can see that something was lost.
@@ -271,9 +274,11 @@ class Client : public Connection {
 
   void accepted(std::string_view p) {
     if (p.size() != kSession + kNumber) return close(Closed::BadPacket, false);
-    const std::string_view session = trim(p.substr(0, kSession));
-    const std::optional<u64> number = read_number(p.substr(kSession));
-    if (session.empty() || !number || !*number) return close(Closed::BadPacket, false);
+    // Here it does: on the left, and with spaces, not with zeros. The first number of a session is 1.
+    const std::string_view session = trim_left(p.substr(0, kSession)), digits = trim_left(p.substr(kSession));
+    const std::optional<u64> number = read_number(digits);
+    const bool text = std::all_of(session.begin(), session.end(), [](char c) { return c >= ' ' && c <= '~'; });
+    if (session.empty() || session.ends_with(' ') || !text || !number || digits[0] == '0' || *number == kMaxNumber) return close(Closed::BadPacket, false);
     if ((!session_.empty() && session != session_) || (next_ && *number != next_)) return close(Closed::OtherStart, false);
     session_ = session, next_ = *number, in_ = true;
   }
@@ -316,7 +321,7 @@ class Client : public Connection {
     packets(now, bytes, [&](Type type, std::string_view p) {
       if (type == Type::Debug) return;
       if (!in_ && type == Type::LoginAccepted) return accepted(p);
-      if (!in_ && type == Type::LoginRejected && p.size() == 1) return reject_ = Reject(p[0]), close(Closed::Refused, false);
+      if (!in_ && type == Type::LoginRejected && (p == "A" || p == "S")) return reject_ = Reject(p[0]), close(Closed::Refused, false);
       if (in_ && type == Type::SequencedData) return f(next_, p), void(next_++);
       if (in_ && type == Type::ServerHeartbeat && p.empty()) return;
       if (in_ && type == Type::EndOfSession && p.empty()) return close(Closed::SessionOver, false);

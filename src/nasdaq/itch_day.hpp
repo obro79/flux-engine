@@ -5,8 +5,8 @@
 // trade that is not there, if it takes more shares from an order than are left, or if
 // the day's events are out of order. After that nothing can be trusted.
 //
-// Other things only look odd: a code that the document does not list, a time
-// before the last one, a match number used twice. They are counted, with the first
+// Other things only look odd: a code that the document does not list, fields that do not
+// go together, a time before the last one, a match number used twice. They are counted, with the first
 // place of each, and the day goes on. The document does not say that times never go
 // back, and codes were added over the years.
 //
@@ -17,8 +17,10 @@
 // document's list of what can be broken leaves it out.
 //
 // Not looked at: whether an order number is used again after the order is gone (all
-// numbers of a day would have to be kept), whether bids stay below asks, and whether
-// a stock was halted when it traded.
+// numbers of a day would have to be kept), whether bids stay below asks, whether a stock
+// was halted when it traded (one that the morning's trading actions leave out counts as
+// halted), whether only stocks listed on Nasdaq are paused, and whether an execution "with
+// price" really has another price than its order.
 #pragma once
 #include <array>
 #include <map>
@@ -65,6 +67,8 @@ class Day {
       if (t >= kDay) odd("time after midnight");
       time_ = std::max(time_, t);
       if (const char* field = unlisted(x)) odd(name + " with an unlisted " + field);
+      if (const char* what = inconsistent(x)) odd(name + " with " + what);
+      if (!right_locate(x)) odd(name + " with a stock number, which should be 0");  // Any other wrong number ended the day above.
     });
     return wrong_.empty() ? "" : name + " " + wrong_;
   }
@@ -132,6 +136,7 @@ class Day {
   }
   void match(u64 number, u16 locate, u64 shares) {
     if (!matches_.try_emplace(number, Match{shares, locate, false}).second) odd("match number used before");
+    if (closed()) odd("trade outside system hours");  // After them only broken trades and deletes are announced.
   }
   template <class T>
   void add(const T& m) {
@@ -143,8 +148,9 @@ class Day {
     if (!o.left) return wrong("adds an order for no shares");
     if (!orders_.try_emplace(ref, o).second) return wrong("adds order " + std::to_string(ref) + ", which is already on the book");
     shares_.added += o.left;
-    if (event_ < kEvents.find('S') || event_ >= kEvents.find('E')) odd("new order outside system hours");
+    if (closed()) odd("new order outside system hours");
   }
+  bool closed() const { return event_ < kEvents.find('S') || event_ >= kEvents.find('E'); }
 
   void on(const SystemEvent& m) {
     if (!no_stock(u16(m.head.locate))) return;

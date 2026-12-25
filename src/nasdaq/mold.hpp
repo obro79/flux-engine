@@ -10,7 +10,8 @@
 //
 // Where the document says nothing, this is what is done here:
 //   - The first message of a session is number 1. (A listener can be told otherwise.)
-//   - A session name is compared as all its ten bytes, spaces included.
+//   - A session name is compared as all its ten bytes, spaces included. It is called "ANUM",
+//     so it has to be printable. (So are the messages, which are plainly not. Those can be any bytes.)
 //   - A packet with bytes left over after its last message is damaged. So is a
 //     heartbeat with anything behind it. A damaged packet is not used at all.
 //   - A question that can not be answered gets no answer: another session, a count of
@@ -73,6 +74,7 @@ inline bool read_header(std::string_view p, Header& h) {
   if (p.size() < sizeof h) return false;
   memcpy(&h, p.data(), sizeof h);
   p.remove_prefix(sizeof h);
+  if (!nasdaq::printable({h.session.c, sizeof h.session.c})) return false;
   const u64 n = h.count == kEnd ? 0 : u64(h.count);
   if (h.first > ~u64(0) - n) return false;  // There are no such numbers.
   for (u64 i = 0; i < n; i++) {

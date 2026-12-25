@@ -9,6 +9,7 @@
 
 This was written from Nasdaq's documents alone, without looking at the C++ code, so
 that a mistake in reading them has to be made twice before nobody notices it.
+nasdaq_mirror.py compares the two. What it found is settled in NASDAQ-ORDERS.md.
 
     OUCH 5.0 (October 2025)   www.nasdaqtrader.com/content/technicalsupport/specifications/TradingProducts/OUCH5.0.pdf
     SoupBinTCP 3.00           www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/soupbintcp.pdf
@@ -61,29 +62,33 @@ OUCH
 18. "Atomically Replaced and Canceled" is no message of its own. Taken as Order Replaced with state D.
 SoupBinTCP
 19. The session is padded on the left in Login Accepted. For Login Request nothing is said, for the sequence
-    number neither. Written in the same way there: the client repeats what it was told. "bad" leaves both alone.
+    number neither. Written in the same way there: the client repeats what it was told. Read with spaces on
+    either side, and with zeros in front.
+    The first message is number 1, so Login Accepted can not name 0, and it has to name a session.
 20. The history says there is text for a client that asks for a number past the end. There is none.
 21. No maximum payload, but the length has 2 bytes and counts the type: at most 65,534 bytes.
 22. A length of zero has no type byte. Refused.
 MoldUDP64
 23. How a session is padded is not said. All ten characters are kept.
 24. Whether an End of Session packet can carry messages is not said. It comes "in place of heartbeats", so: none.
-25. The first number of a session is not said. SoupBinTCP says 1, so 1.
+25. The first number of a session is not said. SoupBinTCP says 1, so 1. The numbers end at 2^64 - 1.
 26. What a server does with a request it cannot fill is not said.
 27. Bytes after the last message are not mentioned. Refused.
 ITCH
 28. No total lengths are stated. They follow from the last field.
 29. A price is binary, but the IPO price still has a text about digits and spaces from an older version. Binary.
-30. The IPO message (K) has a stock, but its locate code is "always 0". Kept.
+30. The IPO message (K) has a stock, but its locate code is "always 0". The revision log of August 2, 2013
+    says that it is meant. All other messages about a stock have a locate code of 1 or more.
 31. Trade (P): the table allows B and S and any order number, the text says always B and zero. Both are
     read, and anything else than B and zero is called odd. "random" makes only B and zero.
 32. The cross trade text speaks of an EMC cross. There is no code for it.
-33. Near Execution Time has 8 bytes and no unit. Every other time is in nanoseconds since midnight. Taken as that.
+33. Near Execution Time has 8 bytes and no unit. Probably nanoseconds since midnight. Any number is read.
 34. The ETP flag can be blank, the inverse indicator can not. Kept.
-35. Reserved can hold any character.
+35. Reserved can hold any byte.
 All four
 36. "Alpha", "alphanumeric" and "ANUM" are not told apart. Read as printable ASCII. Text that is left-justified
     must not start with a space. A firm "should" be in capitals: read as must.
+37. Times are "since midnight", and no highest one is given. A time of 24 hours or more is read and called odd.
 """
 
 import json
@@ -107,14 +112,14 @@ class Bad(Exception):
 
 # What a field may hold is None for anything, or a tuple of values and ranges.
 DAY = 24 * 60 * 60
-NANOS = (range(DAY * 10**9),)
+NANOS, SECONDS = range(DAY * 10**9), range(DAY)  # What is usual. See 37.
 REF = (range(1, 2**32),)  # UserRefNum begins at 1.
 SIZE = (range(1, 1_000_000),)
 LIMIT = range(0x7735939C + 1)  # Up to $199,999.99.
 PRICE = (LIMIT, 0x77359400, 0x7FFFFFFF)  # The last two mean a market order.
 PLAIN = (LIMIT,)
 PRICE4 = (range(0x77359400 + 1),)  # ITCH goes up to $200,000.
-ZERO = (0,)
+ZERO, FROM_ONE = (0,), (range(1, 2**16),)
 
 SIDE, YES_NO, STATE = tuple("BSTE"), tuple("YN"), tuple("LD")
 TIF, CAPACITY, CROSS = tuple("0356E"), tuple("APRO"), tuple("NOCHSREA")
@@ -124,13 +129,14 @@ REJECT_REASON = (range(0x01, 0x33 + 1), 0x40)
 LIQUIDITY = tuple("ACeHiJjkKLMmNnOpqRrtu078" "12359")
 
 # The kinds of field:
-#   int, signed    big-endian numbers
-#   char           one character
+#   int, signed    big-endian numbers. nanos, seconds: times
+#   char           one character. any: one byte that means nothing
 #   alpha          text from the left, spaces after it. alpha_or_blank: all spaces has a meaning of its own
 #   caps           the same, without small letters, and may be blank
 #   clordid        letters, digits and spaces, anywhere
-#   right          text at the right end, spaces before it
+#   right          text at the right end, spaces before it, and never blank
 #   digits         a decimal number at the right end, spaces before it
+#   right_or_left, digits_or_left   written the same way, read with spaces on either side
 #   fixed          every character counts
 #   text, bytes    the rest of the message
 #   length         how many bytes follow this field
@@ -188,7 +194,7 @@ def inbound(name, code, *fields, **more):
 
 
 def outbound(name, code, *fields, **more):
-    message("ouch_out", name, code, ("type", 0, 1, "type"), ("timestamp", 1, 8, "int", NANOS), *fields, **more)
+    message("ouch_out", name, code, ("type", 0, 1, "type"), ("timestamp", 1, 8, "nanos"), *fields, **more)
 
 
 inbound(
@@ -386,7 +392,7 @@ def soup(name, code, *fields):
 
 
 soup("Debug Packet", "+", ("text", 3, None, "text"))
-soup("Login Accepted Packet", "A", ("session", 3, 10, "right"), ("sequence_number", 13, 20, "digits"))
+soup("Login Accepted Packet", "A", ("session", 3, 10, "right"), ("sequence_number", 13, 20, "digits", (range(1, 10**20),)))
 soup("Login Rejected Packet", "J", ("reject_reason_code", 3, 1, "char", tuple("AS")))
 soup("Sequenced Data Packet", "S", ("message", 3, None, "bytes"))
 soup("Server Heartbeat Packet", "H")
@@ -395,8 +401,8 @@ soup(
     "Login Request Packet", "L",
     ("username", 3, 6, "alpha"),
     ("password", 9, 10, "alpha"),
-    ("requested_session", 19, 10, "right"),
-    ("requested_sequence_number", 29, 20, "digits"),
+    ("requested_session", 19, 10, "right_or_left"),
+    ("requested_sequence_number", 29, 20, "digits_or_left"),
 )  # fmt: skip
 soup("Unsequenced Data Packet", "U", ("message", 3, None, "bytes"))
 soup("Client Heartbeat Packet", "R")
@@ -417,8 +423,8 @@ HALT_REASONS = ("", *(
 ))  # fmt: skip
 
 
-def itch(name, code, *fields, locate=None):
-    head = ("stock_locate", 1, 2, "int", locate), ("tracking_number", 3, 2, "int"), ("timestamp", 5, 6, "int", NANOS)
+def itch(name, code, *fields, locate=FROM_ONE):
+    head = ("stock_locate", 1, 2, "int", locate), ("tracking_number", 3, 2, "int"), ("timestamp", 5, 6, "nanos")
     message("itch", name, code, ("type", 0, 1, "type"), *head, *fields)
 
 
@@ -444,7 +450,7 @@ itch(
     "Stock Trading Action", "H",
     ("stock", 11, 8, "alpha"),
     ("trading_state", 19, 1, "char", tuple("HPQT")),
-    ("reserved", 20, 1, "char"),
+    ("reserved", 20, 1, "any"),
     ("reason", 21, 4, "alpha", HALT_REASONS),
 )  # fmt: skip
 itch("Reg SHO Restriction", "Y", ("stock", 11, 8, "alpha"), ("reg_sho_action", 19, 1, "char", tuple("012")))
@@ -467,7 +473,7 @@ itch("MWCB Status", "W", ("breached_level", 11, 1, "char", tuple("123")), locate
 itch(
     "IPO Quoting Period Update", "K",
     ("stock", 11, 8, "alpha"),
-    ("ipo_quotation_release_time", 19, 4, "int", (range(DAY),)),
+    ("ipo_quotation_release_time", 19, 4, "seconds"),
     ("ipo_quotation_release_qualifier", 23, 1, "char", tuple("AC")),
     ("ipo_price", 24, 4, "int", PRICE4),
     locate=ZERO,
@@ -543,14 +549,14 @@ itch(
     ("minimum_allowable_price", 20, 4, "int", PRICE4),
     ("maximum_allowable_price", 24, 4, "int", PRICE4),
     ("near_execution_price", 28, 4, "int", PRICE4),
-    ("near_execution_time", 32, 8, "int", NANOS),
+    ("near_execution_time", 32, 8, "int"),
     ("lower_price_range_collar", 40, 4, "int", PRICE4),
     ("upper_price_range_collar", 44, 4, "int", PRICE4),
 )  # fmt: skip
 
 BY_CODE = {f: {m.code: m for m in table.values()} for f, table in FORMATS.items() if f != "mold"}
 ALL = [m for table in FORMATS.values() for m in table.values()]
-NUMBERS = ("int", "signed")
+NUMBERS, DECIMAL = ("int", "signed", "nanos", "seconds"), ("digits", "digits_or_left")
 PADDED_AFTER = ("alpha", "alpha_or_blank", "caps")
 
 
@@ -575,10 +581,10 @@ def check(f, value):
         low, high = (-half, half) if f.kind == "signed" else (0, 2 * half)
         if not low <= value < high:
             raise Bad("value", f"{f.name}: {value} does not fit in {f.length} bytes")
-    elif f.kind == "digits":
+    elif f.kind in DECIMAL:
         if type(value) is not int or not 0 <= value < 10**f.length:
             raise Bad("value", f"{f.name} is a number of at most {f.length} digits, not {value!r}")
-    else:
+    elif f.kind != "any":
         if type(value) is not str:
             raise Bad("value", f"{f.name} is text, not {value!r}")
         if not all(" " <= c <= "~" for c in value):
@@ -587,8 +593,8 @@ def check(f, value):
             raise Bad("value", f"{f.name} has room for {f.length} characters: {value!r}")
         if f.kind in PADDED_AFTER and value != value.strip(" "):
             raise Bad("value", f"{f.name} has a space at an end that must not have one: {value!r}")
-        if f.kind == "right" and value != value.strip(" "):
-            raise Bad("value", f"{f.name} is padded on the left only: {value!r}")
+        if f.kind == "right" and (not value or value != value.strip(" ")):
+            raise Bad("value", f"{f.name} is padded on the left only, and not blank: {value!r}")
         if f.kind == "caps" and value != value.upper():
             raise Bad("value", f"{f.name} must be in capitals: {value!r}")
         if f.kind == "clordid" and not all(c == " " or c.isalnum() for c in value):
@@ -602,6 +608,10 @@ def read_field(f, raw):
     if f.kind in NUMBERS:
         return check(f, int.from_bytes(raw, "big", signed=f.kind == "signed"))
     text = raw.decode("latin-1")
+    if f.kind == "digits_or_left":
+        if not re.fullmatch(" *[0-9]+ *", text):
+            raise Bad("value", f"{f.name} is a number, not {text!r}")
+        return check(f, int(text))
     if f.kind == "digits":
         digits = text.lstrip(" ")
         # One value has one spelling here, so no zeros in front.
@@ -612,6 +622,8 @@ def read_field(f, raw):
         text = text.rstrip(" ")
     if f.kind == "right":
         text = text.lstrip(" ")
+    if f.kind == "right_or_left":
+        text = text.strip(" ")
     return check(f, text)
 
 
@@ -619,11 +631,13 @@ def write_field(f, value):
     check(f, value)
     if f.kind in NUMBERS:
         return value.to_bytes(f.length, "big", signed=f.kind == "signed")
-    if f.kind == "digits":
+    if f.kind == "any":
+        return value.encode("latin-1")
+    if f.kind in DECIMAL:
         return str(value).rjust(f.length).encode("ascii")
     if f.kind == "clordid":
         value = value.rstrip(" ")
-    return (value.rjust(f.length) if f.kind == "right" else value.ljust(f.length)).encode("ascii")
+    return (value.rjust(f.length) if f.kind.startswith("right") else value.ljust(f.length)).encode("ascii")
 
 
 def write_option(name, value):
@@ -655,7 +669,7 @@ def read_options(m, raw):
     return out
 
 
-def read_blocks(count, raw):
+def read_blocks(first, count, raw):
     """The messages of a MoldUDP64 packet. Every step moves on by two bytes or more, whatever the count says."""
     out, at = [], 0
     for i in range(0 if count == END_OF_SESSION else count):
@@ -668,6 +682,8 @@ def read_blocks(count, raw):
         at += 2 + size
     if at != len(raw):
         raise Bad("shape", f"{len(raw) - at} bytes after the last message")
+    if first + len(out) > 2**64 - 1:
+        raise Bad("shape", f"there are no numbers for {len(out)} messages from {first} on")
     return out
 
 
@@ -715,7 +731,7 @@ def decode(format, data, name=None):
         elif f.kind == "options":
             out[f.name] = read_options(m, raw)
         elif f.kind == "blocks":
-            out[f.name] = read_blocks(out["message_count"], raw)
+            out[f.name] = read_blocks(out["sequence_number"], out["message_count"], raw)
         elif f.kind == "bytes":
             out[f.name] = raw.hex()
         elif f.kind == "text":
@@ -786,12 +802,20 @@ def odd(format, name, f):
     """What the text around the tables says about fields that belong together. Every single field may still be fine."""
     m, out = find(format, name), []
     options = dict(f.get("appendage") or [])
+    for field in m.fields:
+        if field.kind in ("nanos", "seconds") and f[field.name] not in (NANOS if field.kind == "nanos" else SECONDS):
+            out.append(f"{field.name} is after midnight")
+    if name == "Stock Directory":
+        ours, other = f["market_category"] in "QGS", f["market_category"] in "NAPZV"
+        for field in "financial_status_indicator", "ipo_flag":
+            if ours and f[field] == " " or other and f[field] != " ":
+                out.append(f"{field} is for stocks listed on Nasdaq, and only for them")
     if format == "itch" and name == "Trade" and (f["buy_sell_indicator"], f["order_reference_number"]) != ("B", 0):
         out.append("a trade always says B and order number zero")
     if name == "IPO Quoting Period Update" and f["ipo_quotation_release_qualifier"] == "C":
         if f["ipo_quotation_release_time"] or f["ipo_price"]:
             out.append("a canceled IPO has the time zero and the price zero")
-    if name in ("Enter Order", "Replace Order Request") and f["time_in_force"] == "6" and "ExpireTime" not in options:
+    if name in ("Enter Order", "Replace Order Request") and f["time_in_force"] == "6" and not options.get("ExpireTime"):
         out.append("time in force 6 needs an ExpireTime")
     if "cross_type" in f and f["cross_type"] not in CROSS_FOR.get(options.get("HandleInst"), "".join(CROSS)):
         out.append("this HandleInst belongs to another cross type")
@@ -813,10 +837,11 @@ def some(rng, letters, low, high):
 
 def random_value(rng, f):
     """Often a value at an edge: that is where mistakes are."""
-    if f.kind in NUMBERS or f.kind == "digits":
-        top = 10**f.length if f.kind == "digits" else 256**f.length
+    if f.kind in NUMBERS + DECIMAL:
+        top = 10**f.length if f.kind in DECIMAL else 256**f.length
         shift = top // 2 if f.kind == "signed" else 0
-        part = rng.choice(f.allowed or (range(-shift, top - shift),))
+        usual = {"nanos": (NANOS,), "seconds": (SECONDS,)}.get(f.kind)
+        part = rng.choice(f.allowed or usual or (range(-shift, top - shift),))
         if not isinstance(part, range):
             return part
         low, high = part[0], part[-1]
@@ -824,8 +849,8 @@ def random_value(rng, f):
         return rng.choice([low, high, small, small, rng.randint(low, high)])
     if f.allowed:
         return rng.choice(f.allowed)
-    if f.kind == "char":
-        return rng.choice(PRINTABLE)
+    if f.kind == "any":
+        return chr(rng.randrange(256))
     if f.kind == "fixed":
         return some(rng, UPPER + DIGIT, f.length, f.length)
     if f.kind == "text":
@@ -836,7 +861,7 @@ def random_value(rng, f):
         return [rng.randbytes(rng.choice([0, 1, rng.randrange(50)])).hex() for _ in range(rng.choice([0, 1, 2, 9]))]
     if f.kind == "clordid":
         return some(rng, UPPER + UPPER.lower() + DIGIT + " ", 0, f.length).rstrip(" ")
-    blank_too = f.kind in ("alpha_or_blank", "caps", "right")
+    blank_too = f.kind in ("alpha_or_blank", "caps", "right_or_left")
     return some(rng, UPPER + DIGIT, 0 if blank_too and rng.random() < 0.3 else 1, f.length)
 
 
@@ -847,6 +872,7 @@ def random_fields(rng, m):
             chosen = rng.sample(m.options, rng.choice([0, 1, rng.randint(0, len(m.options)), len(m.options)]))
             values["appendage"] = [[name, random_value(rng, OPTIONS[name][1])] for name in chosen]
         if "messages" in values:
+            values["sequence_number"] = min(values["sequence_number"], 2**64 - 1 - len(values["messages"]))
             last = not values["messages"] and rng.random() < 0.5
             values["message_count"] = END_OF_SESSION if last else len(values["messages"])
         if not odd(m.format, m.name, values):
@@ -884,10 +910,10 @@ def damages(rng, m, data, values):
             if edges:
                 wrong = rng.choice(edges)
                 yield "value", f"{what} is {wrong}", put(f.offset, wrong.to_bytes(f.length, "big"))
-        elif f.kind == "digits":
+        elif f.kind in DECIMAL:
             wrong = rng.choice([b"x", b"-", b"\0", b"."])
             yield "value", f"{what} ends in {wrong!r}", put(f.offset + f.length - 1, wrong)
-        elif f.kind in ("char", "alpha", "alpha_or_blank", "caps", "clordid", "right", "fixed") and f.name != "reserved":
+        elif f.kind in ("char", "alpha", "alpha_or_blank", "caps", "clordid", "right", "right_or_left", "fixed"):
             wrong = rng.choice([0, 9, 127, 128, 255])
             yield "value", f"{what} has the byte {wrong:#04x}", put(f.offset + rng.randrange(f.length), bytes([wrong]))
             if f.allowed and f.length == 1:
@@ -1080,7 +1106,9 @@ def check_noise(seed, count):
         except Bad:
             continue
         read += 1
-        assert encode(m.format, name, fields) == data, (name, data.hex())
+        again = encode(m.format, name, fields)
+        # A login has more than one spelling. See 19.
+        assert again == data or name == "Login Request Packet" and decode(m.format, again)[1] == fields, (name, data.hex())
     return read
 
 

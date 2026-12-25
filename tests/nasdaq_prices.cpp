@@ -175,7 +175,7 @@ int fields() {
   no([] { Alpha<4>("ABCDE"); });
   CHECK(refused == 4);
   CHECK(raw(Alpha<4>("AB")) == "AB  " && Alpha<4>("").text().empty() && Alpha<4>("ABCD").text() == "ABCD");
-  CHECK(Alpha<4>("A B").text() == "A B" && !Alpha<4>("A B").tidy() && !Alpha<4>(" AB").tidy() && Alpha<4>("AB").tidy());
+  CHECK(Alpha<4>("A B").text() == "A B" && Alpha<4>("A B").tidy() && !Alpha<4>(" AB").tidy() && Alpha<4>("AB").tidy() && Alpha<4>("").tidy());
   CHECK(!Alpha<4>(std::string_view("A\0", 2)).tidy() && !Alpha<4>("\xc3\xa9").tidy());
   SAME(Alpha<4>("a\x1b\xff").shown(), "a??");
   SAME(text(Price4(0)), "0.0000");
@@ -211,6 +211,33 @@ int codes() {
   CHECK(!unlisted(a));
   a.price = 2'000'000'001;
   SAME(unlisted(a), "price");
+  // What goes together. m is a stock of our own market, so it has to say if it is a new issue.
+  m.category = 'Q';
+  SAME(inconsistent(m), "an IPO flag that does not fit its market");
+  m.ipo = 'N';
+  CHECK(!inconsistent(m));
+  m.financial = ' ';
+  SAME(inconsistent(m), "a financial status that does not fit its market");
+  m.category = 'N';
+  SAME(inconsistent(m), "an IPO flag that does not fit its market");
+  m.ipo = ' ';
+  CHECK(!inconsistent(m));
+  auto p = make<HiddenTrade>(1, 0);
+  p.side = 'B';
+  CHECK(!inconsistent(p));
+  p.side = 'S';
+  CHECK(inconsistent(p));
+  p.side = 'B', p.order = 1;
+  CHECK(inconsistent(p));
+  auto k = make<IpoQuotingPeriod>(0, 0);
+  k.qualifier = 'C';
+  CHECK(!inconsistent(k) && right_locate(k) && !right_locate(make<IpoQuotingPeriod>(1, 0)) && !right_locate(p = make<HiddenTrade>(0, 0)));
+  k.price = 1;
+  CHECK(inconsistent(k));
+  k.qualifier = 'A', k.release = 86'399;
+  CHECK(!inconsistent(k));
+  k.release = 86'400;
+  CHECK(inconsistent(k));
   return 0;
 }
 
@@ -256,7 +283,7 @@ int books() {
   const Day::Shares& s = d.shares();
   CHECK(s.added == 550 && s.executed == 55 && s.not_printed == 5 && s.cancelled == 115 && s.deleted == 50 && s.replaced == 30 && s.crossed == 1000 && s.broken == 30);
   CHECK(d.orders().size() == 1 && d.orders().at(9).left == 300 && d.orders().at(9).price == 20000 && !d.orders().at(9).sell && d.left() == 300);
-  CHECK(d.odd().empty() || d.odd().size() == 1);  // The directory here leaves most codes out.
+  CHECK(d.odd().size() == 2 && d.odd().contains("type K with a stock number, which should be 0"));  // The other is the directory, which leaves most codes out here.
   SAME(d.finish(), "the day ends without its last event");
   // The last share takes the order off, whichever way it goes.
   CHECK(Small(executed(1, 7, 100, 1)).orders().size() == 1 && Small(cancelled(1, 7, 100)).orders().size() == 1);
@@ -309,11 +336,11 @@ int books() {
   // Odd, but no reason to stop.
   auto later = added(1, "ACME", 9, 'B', 1);
   later.head.time = 86'400'000'000'000;
-  Small odd(executed(1, 7, 1, 1), executed(1, 7, 1, 1), broken(1, 1), broken(1, 1), later, deleted(1, 9), event('E'), added(1, "ACME", 10, 'B', 1));
+  Small odd(executed(1, 7, 1, 1), executed(1, 7, 1, 1), broken(1, 1), broken(1, 1), later, deleted(1, 9), event('E'), added(1, "ACME", 10, 'B', 1), executed(1, 10, 1, 2));
   SAME(odd.first, "");
-  for (const char* what : {"match number used before", "trade broken twice", "time after midnight", "time before that of an earlier message", "new order outside system hours"})
+  for (const char* what : {"match number used before", "trade broken twice", "time after midnight", "time before that of an earlier message", "new order outside system hours", "trade outside system hours"})
     CHECK(odd.odd().contains(what));
-  CHECK(odd.odd().at("match number used before").first == 9 && odd.odd().at("time after midnight").first == 12 && odd.odd().at("time before that of an earlier message").count == 3);
+  CHECK(odd.odd().at("match number used before").first == 9 && odd.odd().at("time after midnight").first == 12 && odd.odd().at("time before that of an earlier message").count == 4);
   return 0;
 }
 
@@ -493,6 +520,7 @@ int packets() {
     CHECK(read_header(p, h) == (count == 2));
   }
   // Numbers that do not exist.
+  CHECK(!read_header(heartbeat(std::string_view("SESSION\0\0\0", 10), 1), h) && read_header(heartbeat("A b", 1), h));
   CHECK(read_header(heartbeat(s, ~0ull), h) && !read_header(hex("'  20261225' ffffffffffffffff 0001 0000"), h));
 
   // Only what fits whole. 20 bytes, then 2 and the message each.

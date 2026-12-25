@@ -36,9 +36,11 @@ $(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
 TESTS := unit threads crashes match feed snapshot snapshot_files pair_node nasdaq_orders nasdaq_prices
-HELPERS := pair_load pair_reader look
+HELPERS := pair_load pair_reader look nasdaq_mirror
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
+	bad=0; $(MAKE) check-cpp || bad=1; $(MAKE) nasdaq || bad=1; exit $$bad
+check-cpp: all tests
 	bad=0; for t in $(TESTS); do echo "== $$t"; $(OUT)/$$t || bad=1; done; exit $$bad
 # What programs share, shared by threads, under ThreadSanitizer. Needs clang: gcc refuses the fences in shared.hpp there.
 tsan:
@@ -53,10 +55,10 @@ every-order: $(OUT)/every_order
 # Breaks the simulator one line at a time. Its own test has to notice each time.
 sim-planted:
 	python3 tests/sim_planted.py
-# Nasdaq's formats, read from the documents a second time, and a client written from nothing else.
-nasdaq:
-	python3 tests/nasdaq_reference.py
-	python3 tests/nasdaq_client.py
+# Nasdaq's formats, read from the documents a second time, a client written from nothing else, and
+# the two readings against each other: 100,000 messages. About a minute.
+nasdaq: $(OUT)/nasdaq_mirror
+	bad=0; for t in reference.py client.py "mirror.py $(OUT)/nasdaq_mirror"; do echo "== nasdaq_$$t"; python3 tests/nasdaq_$$t || bad=1; done; exit $$bad
 demo: all
 	python3 demo/server.py
 # The engine and the exchange at work, on a page. RECORDING=DIR plays a recorder's log A instead of made up prices.
@@ -64,4 +66,4 @@ live: all $(OUT)/look
 	python3 live/show.py $(if $(RECORDING),--recording "$(RECORDING)")
 clean:
 	rm -rf build build-asan build-tsan
-.PHONY: all tests check tsan clean sim every-order sim-planted nasdaq demo live fuzz
+.PHONY: all tests check check-cpp tsan clean sim every-order sim-planted nasdaq demo live fuzz

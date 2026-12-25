@@ -7,7 +7,7 @@ OUCH messages travel inside [SoupBinTCP 3.00](https://www.nasdaqtrader.com/conte
 **That is only the format. The column "Ours" is for what our exchange does with each one, and it is empty because nothing is connected yet.**
 Nothing here has talked to Nasdaq. The documents were the only thing to compare with.
 
-[Rules](#rules) · [Messages in](#messages-from-the-client) · [Messages out](#messages-from-the-exchange) · [Options](#options) · [Codes](#codes) · [Where the documents are unclear, and what we chose](#where-the-documents-are-unclear-and-what-we-chose)
+[Rules](#rules) · [Messages in](#messages-from-the-client) · [Messages out](#messages-from-the-exchange) · [Options](#options) · [Codes](#codes) · [Where the documents are unclear, and what we chose](#where-the-documents-are-unclear-and-what-we-chose) · [Two readings compared](#two-readings-compared)
 
 ## Rules
 
@@ -18,8 +18,10 @@ Nothing here has talked to Nasdaq. The documents were the only thing to compare 
 | Price | 8 bytes, in ten-thousandths of a dollar. At most $199,999.99 | |
 | Market order | A price of $214,748.3647 (`7FFFFFFF`) or of exactly $200,000 | |
 | Order quantity | From 1 to 999,999 | |
-| UserRefNum | Starts at 1, new for each order, and always rising during the day. A lower one than the last is taken for a repeat and ignored | |
-| UserRefIdx | If it is there, each value is a channel with a UserRefNum count of its own | |
+| UserRefNum | Starts at 1, and always rises during the day. Each order, replacement, mass cancel, and disabling or enabling of order entry needs a new one. A lower one than the last is taken for a repeat and ignored | |
+| UserRefIdx | If it is there, each value is a channel with a UserRefNum count of its own. A replace has to name the channel of its order. 0 counts as no channel when the exchange answers | |
+| Time in force `6` | Needs option 15, the time to live | |
+| Handling, option 17 | Each code belongs to certain cross types, see [there](#handling-option-17) | |
 | ClOrdID | 14 letters, digits or spaces. Not checked for repeats | |
 | Repeats | Every message from the client can be sent again without harm | |
 | Order of work | Messages of one connection are handled in the order they came | |
@@ -107,7 +109,7 @@ One byte with the length of what follows, one with the number of the option, the
 | 25 | Shares Located | 1 | `Y` or `N`: for a short sale, the shares have been found | `N` | |
 | 26 | Locate Broker | 4 | The broker they were found at | not said | |
 | 27 | Side | 1 | [Codes](#side) | not said | |
-| 28 | UserRefIdx | 1 | The channel that the UserRefNum belongs to | not said | |
+| 28 | UserRefIdx | 1 | The channel that the UserRefNum belongs to | not said. 0 counts as left out | |
 | 29 | AIQ Strategy | 1 | [Codes](#self-match-prevention-aiq-option-29) | `*`: as set for the port | |
 | 30 | AIQ Group ID | 2 | Narrows self match prevention to one group | `**`: as set for the port | |
 
@@ -136,7 +138,7 @@ One byte with the length of what follows, one with the number of the option, the
 
 | Code | What the document demands | Ours |
 |---|---|---|
-| `Y` | Shown. On a priority update the document words it as anonymous, price to comply | |
+| `Y` | Shown. On a priority update it is the only code, and called anonymous, price to comply | |
 | `N` | Hidden | |
 | `A` | Shown with the firm's name | |
 | `Z` | Conformant. Only from the exchange | |
@@ -433,13 +435,15 @@ OUCH 5.0. The first rows are about the format and are in the code. The last are 
 | Price type `m` is only "midpoint", beside `M`, "midpoint peg", and stands on the line of another code | A code of its own. What the difference is, it does not say |
 | Customer type and trade now: the list says `N` is the default, the column beside it says a space, as set for the port | A space. That is what `value()` gives |
 | BBO weight: a space is called the default, and the column beside it says not applicable | A space, if it is left out |
-| Display on a priority update lists only `Y`, with another meaning | The same codes as elsewhere are let through |
+| Display on a priority update lists only `Y`, with another meaning | Only `Y` is right there |
+| No highest time is given for "nanoseconds since midnight" | 24 hours or more is read, and `inconsistent()` calls it odd |
+| `UserRefIdx` 0: the options say nothing about it, ten of the answers speak of a "non zero" one | The same as none |
 | The table of Restated has the title of another message | Went by the section and by the type `R` |
 | Liquidity `8`: the end of its text stands in the column of the market | Nasdaq and BX |
-| "The max integer value" is a market order too, but a price has 8 bytes | `7FFFFFFF`. Not `FFFFFFFF`, nor eight bytes of `FF` |
+| "The max integer value" is a market order too, but a price has 8 bytes | `7FFFFFFF`, which the line before names. Section 1.2 calls 4 bytes an integer and 8 a long, so it is not eight bytes of `FF` |
 | Prices between $199,999.99 and $200,000, and above | Left to the next step. Rejecting them as an invalid price would fit |
-| A UserRefNum equal to the last one. The text says that lower ones are ignored, and that each may be used once | Left to the next step. It can only be a repeat too |
-| Replace has two rules for a new number that was used before: strictly rising, or just not used | Left to the next step |
+| A UserRefNum equal to the last one. The text says that lower ones are ignored, and that each may be used once | Ignore it too. Section 2 says that every message can be sent again without harm, and a repeat of the newest one has just this number |
+| Replace has two rules for a new number that was used before: strictly rising, or just not used | Both at once: ignore it unless it is higher than the last. A number that was skipped is lower, and section 1.2 says that those are ignored |
 | A good replace is answered by Replaced "or an Atomically Replaced and Canceled message", which does not exist | Probably Replaced with order state `D` |
 | Modify with the side it already has, only to lower the quantity. The list has only changes from one kind of selling to another | `may_modify()` allows it, for buying too. The side has to be sent, so there is no other way |
 | Modify keeps the order's place, "exception noted", and no exception is noted | Left to the next step |
@@ -454,13 +458,47 @@ SoupBinTCP 3.00. All of these are in the code.
 | A heartbeat after "more than 1 second", or "at least once per second" | When 1 second has passed |
 | Whether heartbeats begin before the login | No. The server's first packet has to be the answer to the login, and the client's rule says "once logged in" |
 | How long a client waits for a silent server | 15 seconds, as the server does for the client. All times can be set |
-| Session and number in the login: on which side the spaces go. In the answer they are on the left | Written on the left, read on both |
+| Session and number in the login: on which side the spaces go. In the answer they are on the left | In the login: written on the left, read on both, also with zeros in front. In the answer: only as the document says |
 | Number 0, "the most recently generated message" | The newest message there is comes first, and then the new ones |
 | A number higher than the next message. The history says that a rule for this was added in 2014, but it is not in the document | The login is accepted, and the answer has the true next number. Our client then stops, because messages are missing |
-| A number that is none, or above 9,223,372,036,854,775,807 | Rejected with `S`. There are only two codes, and the other one is about the password |
+| A number above 9,223,372,036,854,775,807. The field has room for 20 digits, and we count no further than that | In a login it is past the end like any other. In the answer to a login our client closes: it could not count on from there |
+| A number that is none | Rejected with `S`. There are only two codes, and the other one is about the password |
+| "Alphanumeric" and "standard ASCII" are not told apart | Printable ASCII |
 | A login that has the wrong size | The connection is closed without an answer |
 | Packets that the other side can not send at that point, unknown ones, and a heartbeat with something in it | The connection is closed. One wrong length, and everything after it would be misread |
 | The longest message. None is defined | 65,534 bytes, because the length has 16 bits and counts the type |
 | A client that was cut off just before the end of the session can not log in to it again, so it can not get the last messages | As the document says. So end a session only when everyone has had time to come back |
 | The client's messages after its logout, or in the same piece as its login | The first are not read. The second are |
 | Two connections of one user at once | Not said, and not checked here. It is up to whoever holds the sockets |
+
+## Two readings compared
+
+The four documents were read twice, by two authors who did not see each other's work: the C++ in [`src/nasdaq`](src/nasdaq), and [`tests/nasdaq_reference.py`](tests/nasdaq_reference.py).
+`make nasdaq` holds them against each other: 100,000 messages of all 60 types, 20,000 broken ones, every value of every one-byte field, the edges of every number, and 20,000 messages changed at random.
+**No field, offset, size, type, option number or list of codes differed.** What differed were rules about values. Each was settled on the page of the PDF, and the wrong side was changed.
+
+| What differed | Who was right | What settled it |
+|---|---|---|
+| Priority update with a display other than `Y`: C++ let it through | Python | OUCH 3.11, the table lists only `Y` |
+| A time of 24 hours or more: Python refused it | C++ | OUCH section 3 and ITCH, Data Types: "since midnight", and no limit. Both read it now and call it odd |
+| ITCH, near execution time: Python refused 24 hours of nanoseconds | C++ | ITCH 1.8 does not even give a unit. Any number is read |
+| ITCH, stock number other than 0 in the system event, the two breaker messages and the IPO message: C++ did not look | Python | ITCH 1.1, 1.2.5 and 1.2.6: always 0. For the IPO it is meant: Appendix A, August 2, 2013 |
+| ITCH, a stock symbol with a space inside: C++ called it wrong | Python | ITCH, Data Types: left-justified, spaces on the right. Nothing forbids one inside |
+| ITCH, the reserved byte: Python wanted printable text | C++ | ITCH 1.2.2 gives it no value |
+| SoupBinTCP, login accepted with number 0 or without a session: Python read it | C++ | 1.2: the first number is 1. 2.2.1: it names the session that is logged into |
+| SoupBinTCP, login accepted with spaces on the right, or with bytes that are no text: C++ read it | Python | 2.2.1: padded on the left. 1.5: ASCII |
+| SoupBinTCP, login rejected with a code other than `A` and `S`: C++ took it | Python | 2.2.2 lists two |
+| SoupBinTCP, a login with spaces on the other side or zeros in front: Python refused it | C++ | 2.3.1 does not say where they go. Both are read |
+| SoupBinTCP, a login with a number above 2^63 - 1: C++ rejected it | Python | 2.3.1: the field has 20 digits. It is now treated as past the end |
+| MoldUDP64, a session that is no text: C++ took it | Python | Header table: "ANUM". Not certain, as the messages are called that too, and they can be anything |
+| MoldUDP64, more messages than there are numbers left: Python read it | C++ | Header, Sequence Number: they are numbered one by one, in 8 bytes |
+
+One difference is left on purpose: a login accepted with a number above 2^63 - 1 is right by the document, and our client closes the connection.
+
+Then the documents were read once more for rules that were missing. Some were only in the Python, and some in neither: all stock numbers start at 1, the two fields of the stock directory, trades outside system hours.
+The C++ now has them, in `unlisted()`, `inconsistent()` and [`itch_day.hpp`](src/nasdaq/itch_day.hpp). The fields that do not go together are:
+time in force `6` without a time, handling for another cross type, options in an answer without a channel, an IPO that is canceled but has a time or a price, a hidden trade that does not say `B` and order 0,
+and a financial status or IPO flag on a stock that is not listed on Nasdaq, or none on one that is.
+None of these makes a message unreadable. The exchange or the day file reader decides what to do.
+
+Not done, because the documents do not hold what is needed: the compressed form of SoupBinTCP that ITCH mentions. Not done here: a sender for MoldUDP64 with a clock, for the heartbeat each second and the end of session that is repeated for a while.
