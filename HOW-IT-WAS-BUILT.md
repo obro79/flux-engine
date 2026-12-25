@@ -3,7 +3,7 @@
 **AI agents wrote nearly all of the code, the tests and the documents here, this page included.**
 The student asked for all the parts to be built and chose the direction. The agents made the designs, wrote the code and reviewed it.
 
-Most commits carry the student's name because the agents worked on the student's laptop. That does not mean that the student wrote them.
+The commits carry the student's name because the agents worked on the student's laptop. That does not mean that the student wrote them.
 Nothing here shows what the student can explain, and this page makes no claim about it.
 What was asked and decided was said in a chat that is not in the repository, so a reader cannot check it.
 

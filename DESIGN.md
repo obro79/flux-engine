@@ -92,9 +92,9 @@ What broke the promise was mostly about disks.
 
 *An empty disk.* A machine with a new disk has forgotten its votes. If it is let in like a slow follower, it can win and lose everything. So what an empty disk stores does not count until the witness has confirmed that leader again, and it may not vote or lead until a leader has filled it (`76f9161`).
 
-*A late word from a disk that is gone.* A confirmation sent before the disk was replaced could arrive after the leader had learned that the new disk is empty. Then the leader took the old disk for back, and an order that was final could be replaced by another. Hundreds of thousands of random runs had not found it. `make every-order` runs the real code through every order of events within small limits, and found it in 7 seconds (`31ba069`, fixed in `7d779a8`).
+*A late word from a disk that is gone.* A confirmation sent before the disk was replaced could arrive after the leader had learned that the new disk is empty. Then the leader took the old disk for back, and an order that was final could be replaced by another. Hundreds of thousands of random runs had not found it. `make every-order` runs the real code through every order of events within small limits, and found it in 7 seconds (`b0faabb`, fixed in `1711783`).
 
-*A clock that was looked at twice.* A repair for a leader that hears nobody read the time twice in one step. On Linux the second time is always a little later, and the leader never went on alone. The pretend clock stood still within a step, so no simulation could see it. Now one of them moves at every look (`51a24f0`).
+*A clock that was looked at twice.* A repair for a leader that hears nobody read the time twice in one step. On Linux the second time is always a little later, and the leader never went on alone. The pretend clock stood still within a step, so no simulation could see it. Now one of them moves at every look (`cc6a6e7`).
 
 ## 9. A takeover is a new session, and an old leader cannot pass old prices for good
 

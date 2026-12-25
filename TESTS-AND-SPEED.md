@@ -41,7 +41,7 @@ CI runs these tests on Linux (Intel and ARM) and macOS, except the two marked "b
 ## Speed
 
 One Apple M4 laptop, December 24, 2026, load 3 to 7 on 10 cores. **Both copies and the witness were on this laptop with one disk**, so the time on a cable is missing.
-"Half" and "99%" mean that half, or 99 in 100, were at least that fast. The raw output was not kept, so these numbers can be measured again, but not checked. They were measured on commit `371f7aa` in the afternoon, or shortly before it. The code has changed since. In the evening that commit and `7d779a8` ran in turns, five times each, on battery: matching, replay, one exchange's order to report and its full speed showed no slowdown. The rows with two copies, the takeover and the live delays were not compared again.
+"Half" and "99%" mean that half, or 99 in 100, were at least that fast. The raw output was not kept, so these numbers can be measured again, but not checked. They were measured on commit `371f7aa` in the afternoon, or shortly before it. The code has changed since. In the evening that commit and `1711783` ran in turns, five times each, on battery: matching, replay, one exchange's order to report and its full speed showed no slowdown. The rows with two copies, the takeover and the live delays were not compared again.
 
 | What | Result | Conditions |
 |---|---|---|
