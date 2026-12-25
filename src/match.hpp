@@ -125,24 +125,17 @@ class OrderIndex {
     while (at_[i].key) i = (i + 1) & mask_;
     at_[i] = {key, slot};
   }
-  // find() stops at a hole, so a hole must not cut an entry off from its home.
-  // Say A and B both belong at place 2, and C at 4:   2:A  3:B  4:C
-  // Erase A. B is 1 past its home and the hole is 1 behind it, so B may move
-  // back into it. The hole is now 3. C is at home, 0 past it. Moved to 3 it would
-  // sit before its home, where nobody looks, so it stays:   2:B  3:-  4:C
-  // The rule: move back when the hole is no further behind than home is.
+  // find() stops at a hole, so a hole must not cut an entry off from its home. So
+  // whatever follows without a hole is taken out, one by one, and put in again.
   void erase(u64 key) {
-    size_t hole = home(key);
-    while (at_[hole].key != key) hole = (hole + 1) & mask_;
-    for (size_t i = (hole + 1) & mask_; at_[i].key; i = (i + 1) & mask_) {
-      size_t past_home = (i - home(at_[i].key)) & mask_;  // The mask makes both right when they wrap
-      size_t past_hole = (i - hole) & mask_;              // around the end of the table.
-      if (past_hole <= past_home) {
-        at_[hole] = at_[i];
-        hole = i;
-      }
+    size_t i = home(key);
+    while (at_[i].key != key) i = (i + 1) & mask_;
+    at_[i].key = 0;
+    for (i = (i + 1) & mask_; at_[i].key; i = (i + 1) & mask_) {
+      const Entry e = at_[i];
+      at_[i].key = 0;
+      insert(e.key, e.slot);
     }
-    at_[hole].key = 0;
   }
 };
 
