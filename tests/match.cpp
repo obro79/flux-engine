@@ -379,9 +379,9 @@ void chosen_ids() {
 }
 
 void speed() {
-  for (int run = 0; run < 4; run++) {
-    const u32 depth = run % 2 ? 500'000 : 10'000, width = run % 2 ? 20'000 : 200;
-    const bool quoting = run >= 2;
+  for (int mix = 0; mix < 4; mix++) {
+    const u32 depth = mix % 2 ? 500'000 : 10'000, width = mix % 2 ? 20'000 : 200;
+    const bool quoting = mix >= 2;
     std::vector<Command> commands;
     Random rnd{99};
     // Fill the book first, away from the middle, so it has a realistic size.
