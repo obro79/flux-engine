@@ -13,6 +13,7 @@ int main(int argc, char** argv) try {
   const char name = args.str("name")[0];
   const bool spin = args.yes("spin");  // Costs a whole core, and removes the wait to be woken.
   if (!spin && args.num("cpu") >= 0) fprintf(stderr, "--cpu is only used with --spin yes\n");
+  if (args.num("file-mb") < 1) errno = 0, fail("--file-mb is at least 1");
   const i64 sync_ns = args.num("sync-ms") * 1'000'000;
   const i64 boot = boot_number(args.str("dir"));  // Before there is a log, so that a log without a number means it was lost.
   LogWriter log(args.str("dir"), name, u64(args.num("file-mb")) << 20);
