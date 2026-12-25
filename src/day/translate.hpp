@@ -60,13 +60,18 @@ inline constexpr std::array<const char*, kBoxes> kBoxName{
     "halts, and trading again",
     "other notices"};
 
-enum Cause : u8 { None, BetterPrice, Older, BetterPriceOther, OlderOther, Crossed, Ours, kCauses };
+// Why an order that was not first in line may have traded. The file itself says so in
+// two cases, and they are different all the same: our exchange has neither rule.
+//  - ShownLate. Nasdaq numbers orders when it gets them. This one has a lower number
+//    than all that were before it, so it was in the house earlier and shown later.
+//  - BetterHidden. It traded at a better price than it showed, so that is where it stood.
+enum Cause : u8 { None, BetterPrice, Older, ShownLate, BetterHidden, Crossed, Ours, kCauses };
 inline constexpr std::array<const char*, kCauses> kCauseName{
     "",
     "another order had a better price",
     "an older order waited at the same price",
-    "another had a better price, and the trade was at a price not shown",
-    "an older one waited there, and the trade was at a price not shown",
+    "an older one waited there, but this one has a lower number than all before it",
+    "others were first, but this one's real price was better than it showed",
     "bids met asks, so our exchange did not have the order yet",
     "NASDAQ KEPT THE RULE AND OUR CORE DID NOT"};
 
@@ -321,12 +326,14 @@ class Translator {
     const bool other = traded_at != o.price;
     const auto& side = book_.side(o.stock, o.side);
     const u32 best = book_.best(o.stock, o.side), front = side.at(best).first;
-    Cause cause = !o.line ? Crossed : i == front ? None : o.price == best ? (other ? OlderOther : Older) : (other ? BetterPriceOther : BetterPrice);
+    Cause cause = !o.line ? Crossed : i == front ? None : o.price == best ? Older : BetterPrice;
     Difference d{messages_, o.ref, o.born, book_[front].ref, book_[front].born, t_, o.price, shares, best, traded_at, 0, 0, o.stock, o.side, type, cause};
     if (cause != None) {
       for (auto& [price, level] : side)
         if (o.side ? price < o.price : price > o.price) d.ahead += level.count;
       for (u32 b = o.before; b; b = book_[b].before) d.ahead++, d.ahead_lower += book_[b].ref < o.ref;
+      if (cause == Older && !d.ahead_lower) d.cause = cause = ShownLate;
+      if (cause != Crossed && (o.side ? traded_at < o.price : traded_at > o.price)) d.cause = cause = BetterHidden;
     }
     // Executions in a row with one time are one order that came in, as far as anybody
     // can tell. If that is wrong it changes nothing: three orders for 100 trade with
