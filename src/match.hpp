@@ -12,8 +12,8 @@
 //
 // Room for everything is set aside once, up front, but the system hands out memory
 // only when it is first used. So memory follows the fullest the books have been. It
-// is used again and never given back. At worst, with every waiting order at a price
-// of its own and those as awkward as can be, that is about 340 bytes for each.
+// is used again and never given back. Nobody can make it more than 352 bytes for each
+// order: 32 for itself, 32 for a price of its own, 272 for a page and 16 for lists.
 #pragma once
 #include <algorithm>
 #include <bit>

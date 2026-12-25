@@ -486,7 +486,7 @@ void full_house() {
          (long long)full >> 20, (long long)full / kMaxOrders, (long long)empty >> 20, (long long)after >> 20);
   // What is given back is noted in three lists of 4 bytes each. Nothing else may have grown.
   // An address sanitizer keeps notes of its own about all memory, so there it is not measured.
-  if (!kWatched) CHECK(after < full + i64(kMaxOrders) * 13 && after < i64(kMaxOrders) * 345 && empty < i64(32) << 20);
+  if (!kWatched) CHECK(after < full + i64(kMaxOrders) * 13 && after < i64(kMaxOrders) * 352 && empty < i64(32) << 20);
 }
 
 // A core that is written out and read back is the same to everybody.

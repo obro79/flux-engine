@@ -1,4 +1,4 @@
-// How much memory this program really has, not how much address space it asked for.
+// What this program really used. For memory: what it has, not how much address space it asked for.
 // What was freed may still count, and is used again without a trace. So only trust the
 // growth in a program that has freed nothing large yet.
 #pragma once
@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #if defined(__APPLE__)
+#include <libproc.h>
 #include <mach/mach.h>
 #endif
 
@@ -26,5 +27,14 @@ inline i64 memory_used() {
   }
   return i64(here) * sysconf(_SC_PAGESIZE);
 #endif
+}
+// Processor cycles so far, where the system tells: other programs disturb them far less
+// than they disturb the time. Zero elsewhere.
+inline u64 cycles_used() {
+#if defined(__APPLE__)
+  rusage_info_v4 info{};
+  if (!proc_pid_rusage(getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&info))) return info.ri_cycles;
+#endif
+  return 0;
 }
 }  // namespace flux

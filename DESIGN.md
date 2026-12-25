@@ -5,7 +5,7 @@ Ten decisions worth arguing about, with what broke where something did, and then
 File names are in `src/`. AI agents made these designs and reviewed them: [how it was built](HOW-IT-WAS-BUILT.md).
 
 **The log:** [1](#1-the-log-is-the-truth-and-a-record-appears-all-at-once) · [2](#2-a-file-is-whole-and-on-the-disk-before-it-has-a-name) · [3](#3-the-disk-is-asked-once-a-second) · [4](#4-damage-is-never-stepped-over)
-**The exchange:** [5](#5-one-thread-matches-and-a-price-is-an-index) · [6](#6-log-first-answer-second-and-every-start-is-a-new-session)
+**The exchange:** [5](#5-one-thread-matches-and-a-price-is-found-in-at-most-five-steps) · [6](#6-log-first-answer-second-and-every-start-is-a-new-session)
 **Market data:** [7](#7-readers-never-hold-up-the-engine)
 **Two copies:** [8](#8-two-copies-and-a-witness-not-plain-raft) · [9](#9-a-takeover-is-a-new-session-and-an-old-leader-cannot-pass-old-prices-for-good)
 **Testing:** [10](#10-decisions-run-in-a-pretend-world-and-the-tests-are-tested)
@@ -44,13 +44,19 @@ What broke: each worker skips the contents of messages that belong to others, an
 
 The price: if both logs are damaged, the engine stops. And a harmless change in an exchange's format makes its books disappear. A checksum finds accidents, not somebody who edits the file.
 
-## 5. One thread matches, and a price is an index
+## 5. One thread matches, and a price is found in at most five steps
 
-`match.hpp`. Who came first must have one answer, so there is one thread: one command in, events out. A price is a whole number of ticks and an index into an array. Three levels of bits find the next price that has orders. Orders at one price are linked in time order. The core takes all its memory at the start. The exchange around it does not: it keeps every report in a list that grows.
+`match.hpp`. Who came first must have one answer, so there is one thread: one command in, events out. It serves many stocks, up to 16,383. No order depends on another stock, so more cores means more programs, each with its own stocks and its own log.
 
-A tree of prices is right for a wide range that is mostly empty. It was not built or timed here, so this page cannot say how much faster the array is. Locks and several threads would mostly wait for each other, because nearly every new order has to look at the best price.
+It used to be one stock, and each price had its own place in an array. That was 110 MB for each stock, whether anybody traded it or not. Now the orders of all stocks share one array and one table. Prices with orders hang on pages of 64 places, and a page exists only where prices part. A stock with one price on a side needs no page, and an empty one takes 8 bytes. Orders at one price are linked in time order.
 
-The price: one instrument for each program, prices from 1 to 262,143 ticks, and about 110 MB for each copy of the book. The program holds two, because the repair service has its own. About 64 MB of each is the table that finds an order by its number. Its size is rounded up to a power of two, and the room for one order more doubled it, so it is never more than a quarter full. That is waste, and nobody has measured a smaller one.
+Prices run from 1 to 2^30 - 1 ticks. Steps where there is nothing to choose are left out, so the wide range costs nothing until somebody uses it. The core sets aside all its room at the start, but the system hands out memory only when it is first used. So memory follows the fullest the books have been, and it is not given back.
+
+A hostile trader can make every order take 352 bytes and no more, which is 1.4 GB with all 4,194,304 orders. All stocks share that room, so one trader can fill it for everybody. Nothing in the core stops that, and nothing did before. The slowest command trades with 1,000 orders at 1,000 prices (`build/book_speed worst`).
+
+Tried: keeping each side's best price next to the stock, so that most orders need no page of the other side. On a busy laptop no difference could be seen, so it went. Locks and several threads would mostly wait for each other, because nearly every new order has to look at the best price.
+
+The table that finds an order by its number chains orders in the same place. The place comes from a secret, odd factor, so nobody can choose numbers that all meet. Before, it was a flat table of 64 MB that was never more than a quarter full. Now it is 16 MB for four times as many orders.
 
 ## 6. Log first, answer second, and every start is a new session
 
