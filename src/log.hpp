@@ -55,8 +55,10 @@ inline std::string log_path(const std::string& dir, char name, u64 index) {
 inline std::vector<u64> log_files(const std::string& dir, char name) {
   std::vector<u64> all;
   for (auto& e : std::filesystem::directory_iterator(dir)) {
-    auto f = e.path().filename().string();
-    if (f.size() == 14 && f[0] == name && f[1] == '-' && f.ends_with(".log")) all.push_back(std::stoull(f.substr(2, 8)));
+    const auto file = "/" + e.path().filename().string();
+    unsigned long long index = 0;
+    sscanf(file.c_str(), "/%*c-%llu", &index);
+    if (file == log_path("", name, index)) all.push_back(index);
   }
   std::sort(all.begin(), all.end());
   return all;
