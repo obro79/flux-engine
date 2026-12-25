@@ -31,6 +31,10 @@ Each script has more tests than are listed here.
 | Power is lost everywhere (imitated) | With `--store disk` it goes on, and nothing told is lost. **With `--store memory` it stays down for good**, and says so | `safe.py power` (macOS), `safe.py no_power` |
 | The witness is gone, and then the leader too | Trading goes on without the witness. With the second one gone it stops until one is back | `safe.py witness` |
 | Only one copy has the newest records, and it is gone | The other refuses to lead, rather than forget them | `pair.py halt`, on the shared log alone |
+| **A Nasdaq day, made up** | | |
+| Executions that skip the first order in line are hidden in 8 days, 228 of them | `day check` finds those and no others, and every message is counted once | `day.py` |
+| Eight bugs are put into the matching core and the translator | Each one is noticed | `day.py bugs`, by hand |
+| Minutes are cut out as a tape, whole or in parts, and played by the rules in Python | The same trades, and the same book at the end | `day.py` |
 | **The exchange's decisions, in the simulator** | | |
 | Lost, late and repeated messages, kills, power cuts, freezes and slow clocks, from a seed | No promise is broken. A failure is cut down to a short list of faults | `make sim` |
 

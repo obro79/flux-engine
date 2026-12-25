@@ -179,7 +179,7 @@ int run_cut(const Args& args) {
   const TapeHead head = tape.finish();
   print_boxes(*day);
   printf("%s: %u stocks, %u orders wait at the start, %" PRIu64 " lines after that, %" PRIu64 " expected trades\n", args.str("out").c_str(), stocks, standing, head.lines - standing, head.trades);
-  if (u64 n = day->count(Different)) printf("An exchange that does everything right trades otherwise than this tape expects %" PRIu64 " times\n", n);
+  if (day->count(Different)) printf("An exchange that does everything right trades otherwise than this tape expects %" PRIu64 " times\n", day->count(Different));
   return 0;
 }
 }  // namespace
