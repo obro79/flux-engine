@@ -6,7 +6,8 @@
 // "check" sends the whole day straight through our matching core, without a network
 // or a log, and says how many executions came out as at Nasdaq, how many did not and
 // why, and how many can not be compared. It returns 1 if the file is not whole, if our
-// book is not Nasdaq's at some point, or if our core broke its own rule.
+// book is not Nasdaq's at some point, if our core broke its own rule, or if there was
+// nothing to judge.
 //
 // "cut" writes a tape of some minutes. It begins with the orders that wait at the
 // start. --stocks takes "all" or a list like AAPL,MSFT. --part 2/3 takes the second of
@@ -78,10 +79,11 @@ void print_boxes(const Translator& day) {
   lines("The rest:", Halts, Notices);
   printf("%-54s %12" PRIu64 "\n", "All boxes together", all);
   // Never one half without the other. The second alone looks perfect whatever Nasdaq did.
-  const u64 same = day.count(Same) + day.count(SameParts) + day.count(SameOther), ours = day.count(Ours), judged = same + day.count(Different);
+  const u64 same = day.count(Same) + day.count(SameParts) + day.count(SameOther), first = same + day.count(Ours) + day.count(Crossed), judged = same + day.count(Different);
   auto percent = [](u64 part, u64 of) { return double(part * 10'000 / of) / 100; };  // Rounded down: 100.00 only if it is so.
-  if (judged) printf("Of %" PRIu64 " visible executions, %.2f%% went to the order that is first by price and then by age\n", judged, percent(same + ours, judged));
-  if (same + ours) printf("On those %" PRIu64 ", our core picked the same order for the same shares in %.2f%%\n", same + ours, percent(same, same + ours));
+  if (judged) printf("Of %" PRIu64 " visible executions, %.2f%% went to the order that is first by price and then by age\n", judged, percent(first, judged));
+  if (first) printf("On those %" PRIu64 ", our core picked the same order for the same shares in %.2f%%\n", first, percent(same, first));
+  if (const u64 left = day.count(WhileHalted) + day.count(FarTrade)) printf("Not in these numbers: %" PRIu64 " executions in a halted stock or at a price out of our range\n", left);
   printf("Our exchange got %u lines. %" PRIu64 " of these orders had been held back at first\n", day.lines(), day.sent_later);
 }
 void print_difference(FILE* f, const Translator& day, const Difference& d) {
@@ -99,7 +101,8 @@ void print_stocks(const std::string& path, const Translator& day) {
   if (!f) fail(path);
   fprintf(f, "stock,messages,same,different,halts\n");
   for (auto* s : all) fprintf(f, "%s,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n", s->name.c_str(), s->messages, s->same, s->different, s->halts);
-  if (fclose(f)) fail(path);
+  const bool bad = ferror(f);
+  if (fclose(f) || bad) fail(path);
 }
 
 int run_check(const Args& args) {
@@ -114,7 +117,8 @@ int run_check(const Args& args) {
     if (list) print_difference(list.get(), *day, d);
   };
   day->start();
-  const i64 step = args.num("compare-every") * kMinute;
+  const i64 minutes = args.num("compare-every"), step = minutes * kMinute;
+  if (minutes < 0 || minutes > 1440) throw std::runtime_error("--compare-every is from 0 to 1440 minutes, and 0 is only at the end");
   i64 next = step;
   std::string_view m;
   std::string end, wrong;
@@ -122,6 +126,10 @@ int run_check(const Args& args) {
   char last = 0;
   u64 compared = 0;
   while (wrong.empty() && (end = in.next(m)).empty()) {
+    if (last == 'C') {
+      wrong = "there are messages after the day's last event";
+      break;
+    }
     if (m[0] == 'S' && m.size() == sizeof(itch::SystemEvent)) last = m.back();
     day->take(m);
     most = std::max(most, day->waiting());
@@ -141,7 +149,9 @@ int run_check(const Args& args) {
   printf("Messages %" PRIu64 ". Most orders waiting at once %zu, at the end %zu. Books compared %" PRIu64 " times, order by order\n", day->messages(), most, day->waiting(), compared);
   if (wrong.empty() && boxes != day->messages()) wrong = "the boxes do not add up to all messages";
   if (wrong.empty() && day->count(Ours)) wrong = "our core broke its own rule";
-  if (wrong.empty() && day->count(MovedWrong)) wrong = "our core did not do as told";
+  if (wrong.empty() && (day->count(MovedWrong) || day->not_done)) wrong = "our core did not do as told";
+  if (wrong.empty() && !(day->count(Same) + day->count(SameParts) + day->count(SameOther) + day->count(Different))) wrong = "there was no execution to judge";
+  if (list && (fflush(list.get()) || ferror(list.get()))) wrong = "the list of differences could not be written";
   if (wrong.empty()) return 0;
   fflush(stdout);
   fprintf(stderr, "day: %s\n", wrong.c_str());
@@ -195,7 +205,8 @@ int run_cut(const Args& args) {
   }
   if (std::string wrong = day->compare(); !wrong.empty()) throw std::runtime_error(wrong);
   if (!missing.empty()) throw std::runtime_error("no stock is called " + *missing.begin());
-  if (day->count(Ours) || day->count(MovedWrong)) throw std::runtime_error("our core broke its own rule. Try day check");
+  if (day->count(Ours) || day->count(MovedWrong) || day->not_done) throw std::runtime_error("our core broke its own rule. Try day check");
+  if (!day->lines()) throw std::runtime_error(std::to_string(stocks) + " stocks are in this part, and they give no orders in these minutes");
   const TapeHead head = tape.finish();
   print_boxes(*day);
   printf("%s: %u stocks, %u orders wait at the start, %" PRIu64 " lines after that, %" PRIu64 " expected trades\n", args.str("out").c_str(), stocks, standing, head.lines - standing, head.trades);

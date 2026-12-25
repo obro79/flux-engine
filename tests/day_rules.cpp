@@ -22,63 +22,73 @@ struct Tape {
   std::vector<TapeTrade> trades;
 };
 
-// Writes messages for one stock, and takes them through a translator with a tape.
+// Writes messages for one stock, and takes them through a translator with a tape. `stock`
+// is the number of the one they are about, for a test with more than one.
 struct Small {
   std::string path = std::filesystem::temp_directory_path() / ("day_rules." + std::to_string(getpid()));
   TapeWriter writer{path, From::MadeUp, kTicks};
   Translator day{&writer};
   std::vector<Difference> found;
-  u64 now = 1000;
+  u64 now = 1000, stock = 1;
 
   explicit Small(bool start = true, char state = 'T') {
     day.different = [this](const Difference& d) { found.push_back(d); };
-    auto r = itch::make<itch::StockDirectory>(1, now);
-    r.stock = "ABC";
-    give(r);
+    list("ABC");
     if (start) day.start();
     trading(state);
   }
   template <class T>
   void give(const T& m) { day.take(nasdaq::raw(m)); }
+  const char* name() const { return stock == 1 ? "ABC" : "DEF"; }
+  void list(const char* name) {
+    auto r = itch::make<itch::StockDirectory>(stock, now);
+    r.stock = name;
+    give(r);
+  }
+  void market(char which, char action) {  // An operational halt.
+    auto h = itch::make<itch::OperationalHalt>(stock, now);
+    h.stock = name(), h.market = which, h.action = action;
+    give(h);
+  }
   void trading(char state) {
-    auto h = itch::make<itch::TradingAction>(1, now);
-    h.stock = "ABC", h.state = state, h.reason = "";
+    auto h = itch::make<itch::TradingAction>(stock, now);
+    h.stock = name(), h.state = state, h.reason = "";
     give(h);
   }
   void add(u64 ref, char side, u32 shares, u32 price) {
-    auto a = itch::make<itch::AddOrder>(1, ++now);
-    a.order = ref, a.side = side, a.shares = shares, a.stock = "ABC", a.price = price;
+    auto a = itch::make<itch::AddOrder>(stock, ++now);
+    a.order = ref, a.side = side, a.shares = shares, a.stock = name(), a.price = price;
     give(a);
   }
   void trade(u64 ref, u32 shares, bool same_time = false) {
-    auto e = itch::make<itch::Executed>(1, now += !same_time);
+    auto e = itch::make<itch::Executed>(stock, now += !same_time);
     e.order = ref, e.shares = shares, e.match = 1;
     give(e);
   }
   void trade_at(u64 ref, u32 shares, u32 price, char printable = 'Y') {
-    auto c = itch::make<itch::ExecutedAtPrice>(1, ++now);
+    auto c = itch::make<itch::ExecutedAtPrice>(stock, ++now);
     c.order = ref, c.shares = shares, c.match = 1, c.printable = printable, c.price = price;
     give(c);
   }
   void less(u64 ref, u32 shares) {
-    auto x = itch::make<itch::Cancelled>(1, ++now);
+    auto x = itch::make<itch::Cancelled>(stock, ++now);
     x.order = ref, x.shares = shares;
     give(x);
   }
   void remove(u64 ref) {
-    auto d = itch::make<itch::Deleted>(1, ++now);
+    auto d = itch::make<itch::Deleted>(stock, ++now);
     d.order = ref;
     give(d);
   }
   void replace(u64 ref, u64 with, u32 shares, u32 price) {
-    auto u = itch::make<itch::Replaced>(1, ++now);
+    auto u = itch::make<itch::Replaced>(stock, ++now);
     u.order = ref, u.new_order = with, u.shares = shares, u.price = price;
     give(u);
   }
   // Ends the day. Everything has to fit, whatever happened.
   Tape end() {
     CHECK(day.compare() == "");
-    CHECK(day.count(Ours) == 0 && day.count(MovedWrong) == 0);
+    CHECK(day.count(Ours) == 0 && day.count(MovedWrong) == 0 && day.not_done == 0);
     writer.finish();
     Tape t;
     FILE* f = fopen(path.c_str(), "rb");
@@ -121,6 +131,13 @@ void one_order_that_takes_many() {
   CHECK(t.lines[4].wants == 1 && t.lines[5].wants == 1);
   for (int i = 0; i < 3; i++) CHECK(t.lines[size_t(i)].trader <= s.day.makers);
   for (int i = 3; i < 6; i++) CHECK(t.lines[size_t(i)].trader > s.day.makers);
+}
+void one_order_traded_twice_at_one_time() {  // One that came in would have taken all of it at once.
+  Small s;
+  s.add(1, 'S', 100, 10 * kDollar), s.add(2, 'S', 100, 10 * kDollar);
+  s.trade(1, 40), s.trade(1, 60, true), s.trade(2, 10, true);
+  Tape t = s.end();
+  CHECK(s.day.count(Same) == 3 && s.found.empty() && t.lines.size() == 4 && t.lines[2].wants == 1 && t.lines[3].wants == 2);
 }
 void no_more_than_one_command_may() {
   Small s;
@@ -218,13 +235,15 @@ void executions_in_a_halt_are_not_compared() {
 void bids_that_meet_asks_wait() {
   Small s;
   s.add(1, 'S', 100, 5 * kDollar), s.add(2, 'B', 100, 5 * kDollar), s.add(3, 'B', 100, 4 * kDollar);
-  CHECK(s.day.resting() == 1 && s.day.count(HeldCrossed) == 2);
-  s.trade(2, 10);  // Our exchange never had it. That does count.
-  s.remove(1);
+  CHECK(s.day.resting() == 1 && s.day.count(HeldCrossed) == 2 && s.day.compare() == "");
+  s.add(4, 'B', 100, 5 * kDollar);
+  s.trade(2, 10);  // It was first, but our exchange did not have it. That does count.
+  s.trade(4, 10);  // Not even first. Then that is the reason, and not our waiting.
+  s.remove(4), s.remove(1);
   CHECK(s.day.resting() == 2);
   s.trade(2, 90), s.trade(3, 100);
   s.end();
-  CHECK(s.found.size() == 1 && s.found[0].cause == Crossed && s.day.count(Same) == 2);
+  CHECK(s.found.size() == 2 && s.found[0].cause == Crossed && s.found[1].cause == Older && s.day.count(Same) == 2);
 }
 void prices_we_do_not_take_and_parts_of_a_cent() {
   Small s;
@@ -236,6 +255,130 @@ void prices_we_do_not_take_and_parts_of_a_cent() {
   u.add(1, 'S', 100, 1'999'999'900), u.replace(1, 2, 100, 9 * kDollar), u.trade(2, 10), u.replace(2, 3, 90, 1'999'999'900);
   u.end();
   CHECK(u.day.count(Far) == 2 && u.day.count(Same) == 1 && u.day.resting() == 0);
+}
+void all_who_were_first_are_counted() {  // In both columns, whatever the reason.
+  Small s;
+  s.add(1, 'S', 10, 5 * kDollar), s.add(7, 'S', 10, 5 * kDollar), s.add(3, 'S', 10, 6 * kDollar), s.add(5, 'S', 10, 6 * kDollar);
+  s.trade(5, 10);  // Before it: 1, 3 and 7.
+  s.end();
+  CHECK(s.found.size() == 1 && s.found[0].cause == BetterPrice && s.found[0].ahead == 3 && s.found[0].ahead_lower == 2);
+}
+void a_halt_of_this_market_holds_back_too() {
+  Small s;
+  s.market('X', 'H'), s.add(1, 'S', 100, 5 * kDollar), s.trade(1, 10);  // Another market. Not ours.
+  s.market('Q', 'H'), s.add(2, 'B', 100, 5 * kDollar), s.trade(1, 10);
+  CHECK(s.day.count(Same) == 1 && s.day.count(HeldHalt) == 1 && s.day.count(WhileHalted) == 1 && s.day.resting() == 1);
+  s.trading('T'), s.remove(1);  // Only the end of this halt ends it.
+  CHECK(s.day.resting() == 0);
+  s.market('Q', 'T');
+  CHECK(s.day.resting() == 1);
+  s.trading('H'), s.trading('P'), s.trading('T');
+  CHECK(s.day.stocks()[1].halts == 1);
+  s.end();
+}
+void whatever_ends_a_crossed_book_ends_the_wait() {
+  auto meet = [](auto f) {
+    Small s;
+    s.add(1, 'S', 100, 5 * kDollar), s.add(2, 'B', 100, 5 * kDollar);
+    f(s);
+    CHECK(s.day.resting() == s.day.waiting());
+    s.end();
+  };
+  meet([](Small& s) { s.trade(1, 100); });
+  meet([](Small& s) { s.trade_at(1, 100, 5 * kDollar, 'N'); });
+  meet([](Small& s) { s.replace(1, 3, 100, 6 * kDollar); });
+  meet([](Small& s) { s.less(1, 100); });
+  meet([](Small& s) { s.remove(2); });
+}
+void stocks_and_sides_do_not_mix() {
+  Small s;
+  s.stock = 2, s.list("DEF"), s.trading('T');
+  s.add(3, 'S', 100, 5 * kDollar), s.add(4, 'B', 100, 4 * kDollar);
+  s.stock = 1, s.add(1, 'S', 100, 5 * kDollar), s.add(2, 'B', 100, 4 * kDollar);
+  s.trade(1, 10), s.trade(2, 10, true);  // One time, and still four orders came in.
+  s.stock = 2, s.trade(3, 10, true), s.trade(4, 10, true);
+  Tape t = s.end();
+  CHECK(s.day.count(Same) == 4 && t.lines.size() == 8 && s.found.empty());
+  const std::pair<int, int> want[] = {{1, 0}, {1, 1}, {2, 0}, {2, 1}};
+  for (size_t i = 0; i < 4; i++) CHECK(t.lines[4 + i].stock == want[i].first && t.lines[4 + i].side == want[i].second && t.lines[4 + i].wants == 1);
+}
+void more_shares_than_one_order_may_have() {
+  Small s;
+  s.add(1, 'S', 600'000'000, kDollar), s.add(2, 'S', 600'000'000, kDollar);
+  s.trade(1, 600'000'000), s.trade(2, 600'000'000, true);
+  Tape t = s.end();
+  CHECK(s.day.count(Same) == 2 && t.lines.size() == 4);
+}
+void each_trade_has_its_box() {
+  Small s;
+  auto p = itch::make<itch::HiddenTrade>(1, ++s.now);
+  p.side = 'B', p.shares = 10, p.stock = "ABC", p.price = kDollar;
+  auto q = itch::make<itch::CrossTrade>(1, s.now);
+  q.shares = 10, q.stock = "ABC", q.price = kDollar, q.cross = 'O';
+  s.give(p), s.give(q), s.give(q), s.give(itch::make<itch::BrokenTrade>(1, s.now));
+  s.end();
+  CHECK(s.day.count(Hidden, 'P') == 1 && s.day.count(CrossTotal, 'Q') == 2 && s.day.count(Broken, 'B') == 1);
+}
+void a_tape_never_goes_back_in_time() {
+  Small s;
+  s.add(1, 'S', 100, 5 * kDollar);
+  const u64 then = s.now;
+  s.now -= 500, s.add(2, 'S', 100, 5 * kDollar);
+  Tape t = s.end();
+  CHECK(t.lines[1].due == i64(then));
+}
+// What if our core does something wrong? The tests above never see that, so they do not
+// show that anybody would notice.
+void a_spoiled_core_is_noticed() {
+  std::vector<Event> said;
+  auto tell = [&](Small& s, Act act, u64 id, u64 target, u32 qty, u16 trader) {
+    said.clear();
+    s.day.core().apply({0, id, target, 0, 5 * kDollar, qty, trader, act, 1, 1, kCommandMagic}, said);
+    CHECK(said[0].what != What::Rejected);
+  };
+  auto three = [](Small& s) {  // Lines 1 to 3, traders 2 to 4.
+    for (u64 i = 1; i <= 3; i++) s.add(i, 'S', 100, 5 * kDollar);
+    CHECK(s.day.compare() == "");
+  };
+  {  // One order is gone. Our core takes the next one, for the same shares.
+    Small s;
+    three(s), tell(s, Act::Cancel, 1000, 1, 0, 2);
+    CHECK(s.day.compare() != "");
+    s.trade(1, 100), s.trade(2, 100, true), s.day.flush();
+    CHECK(s.day.count(Same) == 0 && s.day.count(Different) == 2 && s.day.count(Ours) == 2 && s.found[0].cause == Ours);
+  }
+  {  // One has too few shares. It is the right order, but the wrong number.
+    Small s;
+    three(s), tell(s, Act::Replace, 1, 1, 60, 2);
+    CHECK(s.day.compare() != "");
+    s.trade(1, 100), s.day.flush();
+    CHECK(s.day.count(Same) == 0 && s.day.count(Ours) == 1);
+  }
+  {  // Nasdaq skips an order, and our core has lost the one that traded. Both are wrong, and both are told.
+    Small s;
+    three(s), tell(s, Act::Cancel, 1000, 2, 0, 3);
+    s.trade(2, 50);
+    CHECK(s.found.size() == 1 && s.found[0].cause == Older && s.day.count(Ours) == 0 && s.day.not_done == 1);
+  }
+  {  // One too many, in front of a new order. That one may only wait, so it is refused.
+    Small s;
+    three(s), tell(s, Act::Limit, 1000, 0, 100, 9);
+    CHECK(s.day.compare() != "");
+    s.remove(1), s.remove(2), s.remove(3);
+    CHECK(s.day.count(MovedWrong) == 0);
+    s.add(4, 'B', 100, 5 * kDollar);
+    CHECK(s.day.count(MovedWrong, 'A') == 1 && s.day.compare() != "");
+    s.trade(4, 100);  // It was first and nothing held it back. So that is our fault too.
+    CHECK(s.day.count(Ours) == 1);
+  }
+  {  // The same while orders are sent that were held back. No message is there to blame.
+    Small s;
+    tell(s, Act::Limit, 1000, 0, 100, 9);
+    s.trading('H'), s.add(4, 'B', 100, 5 * kDollar), tell(s, Act::Cancel, 1001, 1000, 0, 9), tell(s, Act::Limit, 1002, 0, 100, 9);
+    CHECK(s.day.count(MovedWrong) == 0);
+    s.trading('T'), tell(s, Act::Cancel, 1003, 1002, 0, 9);
+    CHECK(s.day.resting() == 0 && s.day.compare() != "");  // Nobody has too much. Our core has too little.
+  }
 }
 void a_tape_begins_with_who_waits() {
   Small s(false);
@@ -269,11 +412,31 @@ void a_wrong_file_is_refused() {
   CHECK(refused([](Small& s) { s.day.take("Q"); }));
   CHECK(refused([](Small& s) { s.day.take(std::string(40, 'z')); }));
   CHECK(!refused([](Small& s) { s.trade(1, 100); }));
+  // Nothing may end up with the wrong stock, or be dropped because nobody knows the stock.
+  auto two = [](Small& s) { s.stock = 2, s.list("DEF"), s.trading('T'); };
+  CHECK(!refused([&](Small& s) { two(s), s.add(2, 'B', 100, kDollar), s.trade(2, 1); }));
+  CHECK(refused([&](Small& s) { two(s), s.trade(1, 1); }));
+  CHECK(refused([&](Small& s) { two(s), s.remove(1); }));
+  CHECK(refused([&](Small& s) { two(s), s.replace(1, 2, 100, kDollar); }));
+  CHECK(refused([&](Small& s) {
+    two(s);
+    auto a = itch::make<itch::AddOrder>(1, s.now);
+    a.order = 2, a.side = 'B', a.shares = 100, a.stock = "DEF", a.price = kDollar;
+    s.give(a);
+  }));
+  CHECK(!refused([](Small& s) { s.list("ABC"); }));
+  CHECK(refused([](Small& s) { s.list("DEF"); }));
+  CHECK(refused([](Small& s) { s.stock = 2, s.list("ABC"); }));
+  CHECK(refused([](Small& s) { s.stock = kStocks, s.list("DEF"); }));
+  CHECK(refused([](Small& s) { s.stock = 2, s.add(2, 'B', 100, kDollar); }));
+  CHECK(refused([](Small& s) { s.stock = 0, s.trade(1, 1); }));
+  CHECK(refused([](Small& s) { s.trade_at(1, 1, kDollar, '?'); }));
 }
 }  // namespace
 
 int main() {
   one_order_that_takes_many();
+  one_order_traded_twice_at_one_time();
   no_more_than_one_command_may();
   a_replaced_order_goes_to_the_back();
   fewer_shares_keep_the_place();
@@ -285,6 +448,14 @@ int main() {
   executions_in_a_halt_are_not_compared();
   bids_that_meet_asks_wait();
   prices_we_do_not_take_and_parts_of_a_cent();
+  all_who_were_first_are_counted();
+  a_halt_of_this_market_holds_back_too();
+  whatever_ends_a_crossed_book_ends_the_wait();
+  stocks_and_sides_do_not_mix();
+  more_shares_than_one_order_may_have();
+  each_trade_has_its_box();
+  a_tape_never_goes_back_in_time();
+  a_spoiled_core_is_noticed();
   a_tape_begins_with_who_waits();
   a_wrong_file_is_refused();
   puts("day_rules: ok");

@@ -33,7 +33,10 @@ Each script has more tests than are listed here.
 | Only one copy has the newest records, and it is gone | The other refuses to lead, rather than forget them | `pair.py halt`, on the shared log alone |
 | **A Nasdaq day, made up** | | |
 | Executions that skip the first order in line are hidden in 8 days, 228 of them | `day check` finds those and no others, and every message is counted once | `day.py` |
-| Nine bugs are put into the matching core and the translator | Each one is noticed | `day.py bugs`, by hand |
+| 20 more days like no market: any order may trade at any moment, bids meet asks, stocks halt, many things have one time | Each of 82,000 messages is in the box where a slow, simple book in Python puts it, and each difference has the same reason | `day.py` |
+| The core takes the newest order first | `day check` says itself that the fault is ours, and does not call it Nasdaq's. `day cut` writes no tape | `day.py` |
+| A message has the number of one stock and the name of another, or a stock that nobody listed | The file is refused, and no order gets into another book | `build/day_rules` |
+| 35 bugs are put into the matching core, the translator and the program, one at a time | Each one is noticed | `day.py bugs`, by hand |
 | Minutes are cut out as a tape, whole or in parts, and played by the rules in Python | The same trades, and the same book at the end | `day.py` |
 | **The exchange's decisions, in the simulator** | | |
 | Lost, late and repeated messages, kills, power cuts, freezes and slow clocks, from a seed | No promise is broken. A failure is cut down to a short list of faults | `make sim` |
