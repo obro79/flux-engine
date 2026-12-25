@@ -78,7 +78,7 @@ class Edge {
       case Act::OpenDay: return open_day();
       default: break;
     }
-    if (open_) tell(c, text);
+    if (open_ || over_) tell(c, text);
     if (c.act == Act::EndDay && open_) end_ends();
   }
 
@@ -185,8 +185,11 @@ class Edge {
   }
 
   // ---- The public stream.
+  void say(std::string_view m) {
+    if (!over_) itch_->add(m);  // After the end of messages there are none, also if somebody trades on in our own format.
+  }
   template <class M>
-  void say(const M& m) { itch_->add(raw(m)); }
+  void say(const M& m) { say(raw(m)); }
   void event(char code) {
     auto m = itch::make<itch::SystemEvent>(0, time_);
     m.event = code;
@@ -197,7 +200,7 @@ class Edge {
     m.order = l.ref, m.side = l.side == ouch::Side::Buy ? 'B' : 'S', m.shares = l.open, m.stock = Alpha<8>(name_[stock]), m.price = l.price;
     if (l.named) return m.mpid = Alpha<4>(accounts_.at(trader).firm), say(m);
     m.head.type = itch::AddOrder::kType;
-    itch_->add(raw(m).substr(0, sizeof(itch::AddOrder)));
+    say(raw(m).substr(0, sizeof(itch::AddOrder)));
   }
   void gone(u16 stock, u64 ref) {
     auto m = itch::make<itch::Deleted>(stock, time_);
@@ -354,6 +357,7 @@ class Edge {
     ouch::ClOrdId name;
     if (const auto* m = std::get_if<ouch::EnterOrder>(&asked)) name = m->cl_ord_id;
     if (const auto* m = std::get_if<ouch::ReplaceOrder>(&asked)) name = m->cl_ord_id;
+    if (!known(name)) name = {};  // That may be the reason. We send nothing that the document does not allow.
     const auto why = e.why == Why::Blocked && c.act == Act::Swap ? ouch::RejectReason::ReplaceNotAllowed : reject_reason(e.why, e.qty);
     answer(e.trader, e.request, ouch::Rejected{time_, u32(e.request), why, name, {}});
   }

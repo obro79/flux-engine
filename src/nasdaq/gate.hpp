@@ -79,6 +79,7 @@ struct Setup {
         must(plain(w[4], 4), "a firm has up to 4 letters, none of them small");
         std::string low = w[1];
         for (char& c : low) c = c >= 'A' && c <= 'Z' ? char(c + 32) : c;
+        must(names.insert("firm " + w[4]).second, "a firm has one account");  // Or its orders could trade with each other. See AIQ in rules.hpp.
         must(s.users.emplace(number(w[3], kTraders), User{{w[1], w[2]}, w[4]}).second && names.insert("user " + low).second, "this trader or user is there twice");
       } else if (w[0] == "end-of-day" && w.size() == 1) {
         s.end = true;
