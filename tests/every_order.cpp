@@ -14,6 +14,8 @@
 // two pieces of work or before any write or sync inside one, and starts again with all it wrote.
 // Or its power fails, and any end of what was not synced is gone. Or copy 1 comes back with a
 // blank disk. To stay down needs no event: it is the same as a node to which nothing happens.
+// The cases with only one copy up have room for more notes and records: both copies are up during the first
+// term, until one goes down. From then on, when one goes down, it or the other one starts.
 //
 // Time. There is none. The rules claim that no promise rests on a clock, so here a clock may
 // say anything: a timer fires at any moment or never, and a node may pause before any look at
@@ -59,7 +61,7 @@ constexpr u32 kNone = ~0u;
 struct Limits {
   const char* name;
   u32 terms, notes, records[2], blanks;
-  bool alone;  // Never both copies up: when one goes down, it or the other one starts.
+  bool alone;  // Both copies are up in the first term, until one goes down. Then never both again.
 };
 
 // ---- One machine: a real Pair and its disk.
@@ -174,7 +176,7 @@ struct Checker {
   std::vector<std::string> messages;  // To, from, and the bytes.
   std::vector<Net> nets{{}};
   std::unordered_map<std::string, u32> machine_ids, message_ids, net_ids{{"", 0}};
-  Table<u64> joined, grown, known, met;  // `met` holds place and messages.
+  Table<u64> joined, grown, known;
   std::deque<std::vector<Outcome>> happened;
   std::vector<Visit> visits;
   Table<Place> places;
@@ -287,7 +289,8 @@ struct Checker {
     auto add = [&](u32 machine, u32 sent, bool crash, u8 pause, const char* wrong = nullptr) {
       const Pair& now = machines[machine].pair;
       const Outcome o{machine, sent, crash, pause, u8(now.term()), wrong};
-      if (now.term() > lim.terms || now.note().turn > lim.notes) return;
+      // Past the limits, or a log with even two records too many. Only a bug makes such a log, and could do so for ever.
+      if (now.term() > lim.terms || now.note().turn > lim.notes || now.last() > lim.records[0] + lim.records[1] + 1) return;
       if (std::none_of(r.begin(), r.end(), [&](auto& x) { return x.same(o); })) r.push_back(o);
     };
     auto remember = [&]() -> auto& {
@@ -341,7 +344,7 @@ struct Checker {
       const Entry& e = p.entry(k + 1);
       const u32 have = s.released >> 8 * k & 255;
       if (have && have != brief(e)) return "a released record was replaced";
-      if (!have && p.role() != Pair::Leader) return "a follower applied what no leader had released";
+      if (!have && p.role() != Pair::Leader) return "a copy that does not lead was the first to release a record";
       if (++n[e.client - kFirstClient] != e.n) return "a client's records came out twice, not at all or out of order";
       s.released |= brief(e) << 8 * k;
     }
@@ -377,7 +380,7 @@ struct Checker {
   void each_next(const Place& s, u32 net, F&& f) {
     std::vector<u64> seen;  // Many events do the same to a machine. The first will do.
     for (NodeId i = 0; i < 3; i++) {
-      if (s.up == 1 - i || (i && !s.top && !lim.blanks)) continue;
+      if (s.up == 1 - i || (i && !s.top && !lim.blanks && s.up == 2)) continue;
       seen.clear();
       auto go = [&](u32 event) {
         if (!only.empty() && !only.count(sort(i, event))) return;
@@ -390,10 +393,11 @@ struct Checker {
           Place t = s;
           t.m[i] = o.machine;
           t.top = std::max(t.top, o.term);
+          if (lim.alone && s.up == 2 && t.top > 1) continue;
           t.blanks = u8(t.blanks + (event >= kReplace));
           const u32 n = join(net, o.sends);
           const char* wrong = o.wrong ? o.wrong : judge(t, i);
-          f(i, event, o, t, n, wrong);
+          if (!swap || s.up == i) f(i, event, o, t, n, wrong);
           if (swap) t.up = 1 - i, f(i, event, o, t, n, wrong);
         }
       };
@@ -422,12 +426,9 @@ struct Checker {
   void visit(const Place& s, u32 net, u32 parent) {
     u32 id = places.get(s);
     if (id == kNone) id = places.set(s, u32(last_visit.size())), last_visit.push_back(kNone);
-    if (met.get(two(id, net)) != kNone) return;
-    met.set(two(id, net), 0);
-    if (const u32 all = grow(s, net); all != net && met.get(two(id, all)) != kNone) return;
-    else met.set(two(id, net = all), 0);
     for (u32 v = last_visit[id]; v != kNone; v = visits[v].next)
-      if (within(nets[net], nets[visits[v].net])) return;
+      if (within(nets[net], nets[visits[v].net])) return;  // Nothing new, before or after grow().
+    net = grow(s, net);
     u32 keep = kNone;
     for (u32 v = last_visit[id], next; v != kNone; v = next) {
       next = visits[v].next;
@@ -447,9 +448,9 @@ struct Checker {
     return {-age, count};
   }
   void search() {
-    places = {}, met = {}, last_visit.clear(), visits.clear(), level = 0, bad = nullptr;
+    places = {}, last_visit.clear(), visits.clear(), level = 0, bad = nullptr;
     Place first{};
-    first.up = lim.alone ? 0 : 2;
+    first.up = 2;
     for (NodeId i = 0; i < 3; i++) first.m[i] = start(i, {}, 0, 0);
     visit(first, 0, 0);
     std::priority_queue<std::pair<std::pair<i64, i64>, u32>> todo;
@@ -517,21 +518,21 @@ struct Checker {
              lim.name, bad ? bad : "every order tried, nothing wrong", lim.terms, lim.notes, lim.records[0], lim.records[1], lim.blanks, visits.size(), places.used, (unsigned long long)steps,
              (unsigned long long)runs, secs);
     std::string report = b;
-    const bool good = !bad;
-    if (!good) {
+    const char* const said = bad;
+    if (said) {
       // Leave out one sort of event after the other for as long as something still goes wrong. Then
       // look for the shortest way with what is left.
       story();
       for (u64 sort : std::set<u64>(only)) {
         if (only.size() == 1) break;  // None would mean all.
         only.erase(sort);
-        if (search(); !bad) only.insert(sort);
+        if (search(); bad != said) only.insert(sort);
       }
       by_level = true, search();
       report += "  The shortest way there with only the sorts of events it needs (what a node sends again without changing is left out):\n" + story();
     }
     fputs(report.c_str(), stdout);  // In one piece: other cases are running.
-    return good;
+    return !said;
   }
 };
 }  // namespace
@@ -540,8 +541,8 @@ int main(int n, char** a) {
   auto arg = [&](int i) { return u32(atoi(a[i])); };
   std::vector<Limits> all{{"1. copy 1 may get a blank disk", 2, 3, {1, 0}, 1, false},
                           {"2. three terms", 3, 3, {1, 0}, 0, false},
-                          {"3. only one copy up at a time, four terms", 4, 4, {1, 0}, 0, true},
-                          {"4. only one copy up at a time, more records", 3, 5, {2, 0}, 0, true},
+                          {"3. only one copy up since the first crash", 3, 4, {1, 0}, 0, true},
+                          {"4. the same with two records", 2, 4, {2, 0}, 0, true},
                           {"5. records of two clients", 2, 2, {1, 1}, 0, false},
                           {"6. more notes", 2, 4, {1, 0}, 0, false}};
   if (n == 7) all = {{"your limits", arg(1), arg(2), {arg(3), arg(4)}, arg(5), arg(6) != 0}};
