@@ -1,0 +1,671 @@
+"""Plays one day against the exchange, breaks things while it runs, and gives the verdict.
+
+    make && python3 day/run.py day/scenarios/two-kills.txt
+
+What happens, in this order:
+  1. The scenario is read, with "random" written out. The tape is made, or opened.
+  2. Is there room? If less than 2 GB would stay free, nothing starts.
+  3. Two copies of the exchange and the witness start, then the price followers, then the player.
+  4. Each fault is done for real when it is due: a kill is signal 9, a freeze is SIGSTOP. For
+     each one there is proof from outside the program that was hit.
+  5. When every order is answered, everything stops, and the judge compares the notes, the
+     tape and both logs.
+  6. The last line is KEPT, STOPPED, BROKEN or NOT KNOWN, and the exit code is 0, 2, 1 or 3.
+
+The judge looks at what was said and stored. This program adds what only it can see: whether
+each fault really came, whether anybody was trading when it did, and whether the player itself
+was late. If one of those is not certain, the word is NOT KNOWN, whatever the judge says.
+
+The run is written to build/day/last.txt as it was, so it can be played again. Everything
+else is in a temporary folder that goes away, unless --keep names a place for it.
+"""
+
+import argparse
+import bisect
+import contextlib
+import heapq
+import itertools
+import json
+import os
+import shutil
+import signal
+
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "tests")]
+import notes  # noqa: E402
+import safe_rig  # noqa: E402
+import scenario  # noqa: E402
+import tape as tapes  # noqa: E402
+import venue  # noqa: E402
+
+KILL, STOP, CONT, TERM = signal.SIGKILL, signal.SIGSTOP, signal.SIGCONT, signal.SIGTERM
+MS, SECOND = 10**6, 10**9
+KEPT, STOPPED, BROKEN, NOT_KNOWN = "KEPT", "STOPPED", "BROKEN", "NOT KNOWN"
+CODES = {KEPT: 0, STOPPED: 2, BROKEN: 1, NOT_KNOWN: 3}
+KEEP_FREE = 2 << 30  # Bytes that stay free on this disk, whatever happens.
+PATIENCE = 20 * SECOND  # So long a fault waits for both copies to hold the same log.
+HEALED = 10  # Seconds after the last fault in which everything has to be answered.
+LATE, LATE_PART = 5 * MS, 0.01  # The player's own lateness that spoils a run: more than this, in more than this part.
+PROGRAMS = ("safe", "pair", "player", "judge")
+NAMES = ("copy 0", "copy 1", "the witness")
+WITNESS = 2
+
+
+class Refused(Exception):
+    """Nothing was started. Says why."""
+
+
+class Cannot(Exception):
+    """The run cannot go on, so nobody can say how it went."""
+
+
+def now_ns():
+    """The clock of the exchange and the player, so that all notes can be compared."""
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW if sys.platform == "darwin" else time.CLOCK_BOOTTIME)
+
+
+def free(path):
+    return shutil.disk_usage(path).free
+
+
+class Machines(safe_rig.Rig):
+    """The two copies and the witness, as tests/safe_rig.py starts them. But all programs of a
+    run are in one group, which a helper ends if this program dies, even by kill -9."""
+
+    HELPER = 'cat; kill -s KILL -- "-$1"; sleep 0.3; test -z "$2" || rm -rf -- "$2"'
+
+    def __init__(self, build, folder, plan, keep):
+        # Not super().__init__: that one makes its own folder, and a price follower in Python.
+        self.dir, self.build, self.store = folder, build, plan.store
+        self.quiet = plan.silence or 200 * MS
+        self.waits = ["--quiet-ms", str(self.quiet // MS), "--beat-ms", str(max(1, self.quiet // MS // 10))]
+        self.proxy, self.more, self.up, self.others = {}, (), {}, []
+        ports = venue.free_ports(9)  # In one go. Two calls could give the same one.
+        self.peers, self.ports, self.repair, self.lines = ports[:3], ports[3:5], ports[5:7], ports[7:]
+        self.errors = [open(folder / f"stderr{i}", "a") for i in range(4)]
+        self.woken = 0  # When one that stood still or was dead went on last.
+        quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        self.anchor = subprocess.Popen(["cat"], stdin=subprocess.PIPE, process_group=0, **quiet)
+        self.helper = subprocess.Popen(
+            ["/bin/sh", "-c", self.HELPER, "helper", str(self.anchor.pid), "" if keep else str(folder)],
+            stdin=subprocess.PIPE, start_new_session=True, **quiet,
+        )  # fmt: skip
+        self.others += [self.anchor]
+
+    def spawn(self, command, **pipes):
+        return subprocess.Popen([str(x) for x in command], process_group=self.anchor.pid, **pipes)
+
+    def command(self, i, *options):
+        return super().command(i, *self.waits, *options)
+
+    def begin(self):
+        for i in range(3):
+            self.start(i, "--new", "yes")
+        self.whole()
+
+    def say(self, i, words):
+        self.errors[i].write(f"pair {i}: term 0 {words}\n")  # What it said in its last life is over.
+        self.errors[i].flush()
+
+    def start(self, i, *options):
+        self.say(i, "starts")
+        self.up[i] = self.spawn(self.command(i, *options), stdin=subprocess.DEVNULL, stderr=self.errors[i])
+        self.woken = now_ns()
+
+    def alive(self, i):
+        return self.up[i].poll() is None
+
+    def kill(self, i):
+        """What the system says about its end."""
+        self.up[i].send_signal(KILL)
+        code = self.up[i].wait(10)
+        self.say(i, "is dead")
+        return code
+
+    def stands_still(self, i):
+        """Has the system told us, its parent, that it was stopped? It says so once for each stop."""
+        p = self.up[i]
+        pid, status = os.waitpid(p.pid, os.WNOHANG | os.WUNTRACED)
+        if pid and not os.WIFSTOPPED(status):
+            p.returncode = os.waitstatus_to_exitcode(status)
+        return bool(pid) and os.WIFSTOPPED(status) and os.WSTOPSIG(status) == STOP
+
+    def wake(self, i):
+        self.up[i].send_signal(CONT)
+        self.woken = now_ns()
+
+    def the_same(self):
+        """Do both copies hold the same log? The leader says so. Not to be trusted for a moment after
+        something came back, because it may not have noticed yet."""
+        return now_ns() - self.woken > 2 * self.quiet and all(map(self.alive, (0, 1))) and not self.alone()
+
+    def close(self):
+        for p in [*self.up.values(), *self.others]:
+            p.kill()
+        for p in [*self.up.values(), *self.others]:
+            p.wait()
+            for pipe in (p.stdin, p.stdout):
+                if pipe:
+                    pipe.close()
+        self.helper.kill()
+        self.helper.wait()
+        self.helper.stdin.close()
+        for f in self.errors:
+            f.close()
+
+
+class Follower:
+    """A price follower. It can be told to lose packets, and says how many it threw away."""
+
+    def __init__(self, machines, seen, seed):
+        client = [machines.build / "venue_client", "--role", "watch", "--seen", seen, "--told", "yes"]
+        self.p = machines.spawn(
+            [*client, "--seed", seed, *machines.client_ports()],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=machines.errors[3], text=True,
+        )  # fmt: skip
+        machines.others.append(self.p)
+        self.losing = {"A": 0, "B": 0}
+
+    def lose(self, lines, percent):
+        """Returns how many packets of each line it has thrown away so far."""
+        for line in lines:
+            self.losing[line] = percent * 10
+        try:
+            self.p.stdin.write(f"lose {self.losing['A']} {self.losing['B']}\n")
+            self.p.stdin.flush()
+            thrown = json.loads(self.p.stdout.readline())["thrown"]
+        except (OSError, ValueError, KeyError):
+            return None
+        return dict(zip("AB", thrown, strict=True))
+
+
+class Breaker(threading.Thread):
+    """Does the faults, one after another, and collects the proof for each."""
+
+    def __init__(self, run, groups):
+        super().__init__(daemon=True)
+        self.run_, self.machines, self.follower = run, run.machines, run.followers[0]
+        self.news = threading.Condition()
+        self.count = itertools.count()
+        self.todo = []  # A heap of (when, number, what to do).
+        self.waiting = 0  # Groups that have not begun.
+        self.open = []  # What is broken now, and what hangs on it. Prices do not count.
+        self.done = []  # A dict for each fault that was tried, in order.
+        self.over, self.error = False, None
+        for group in groups:
+            self.add(group, run.due(group[0].at))
+        self.start()
+
+    def add(self, group, at):
+        with self.news:
+            self.waiting += 1
+            self.at(at, self.begin, group, at)
+
+    def at(self, when, job, *about):
+        with self.news:
+            heapq.heappush(self.todo, (when, next(self.count), job, about))
+            self.news.notify()
+
+    def run(self):
+        try:
+            while True:
+                with self.news:
+                    while not self.over and (not self.todo or self.todo[0][0] > now_ns()):
+                        left = (self.todo[0][0] - now_ns()) / SECOND if self.todo else 1
+                        self.news.wait(min(max(left, 0.0001), 1))
+                    if self.over:
+                        return
+                    _, _, job, about = heapq.heappop(self.todo)
+                job(*about)
+        except Exception as e:  # The main thread looks at this.
+            self.error = e
+
+    def busy(self):
+        with self.news:
+            return bool(self.waiting or self.open or any(f["end"] is None for f in self.done))
+
+    def begin(self, group, asked):
+        now = now_ns()
+        if any(f.what != "lose" for f in group):
+            if self.open or not self.machines.the_same():
+                if now - asked < PATIENCE:
+                    return self.at(now + 2 * MS, self.begin, group, asked)
+                for f in group:
+                    self.note(f, asked, "nobody", end=now, why="the two copies never held the same log again")
+                self.waiting -= 1
+                return
+            self.open += group
+        at = now
+        for f in group:
+            at += f.after or 0
+            self.at(at, self.do, f, asked + (at - now))
+        self.waiting -= 1
+
+    def note(self, f, asked, whom, **more):
+        said = {"line": f.text(), "what": f.what, "to": whom, "planned": f.planned, "begin": now_ns(), "end": None}
+        said |= {"waited_ms": 0, "proof": None} | more
+        said["waited_ms"] = round((said["begin"] - asked) / MS, 1)
+        self.done.append(said)
+        self.run_.changed()
+        return said
+
+    def end(self, f, *notes):
+        for note in notes:
+            note["end"] = now_ns()
+        self.open = [o for o in self.open if o is not f]
+        self.run_.changed()
+
+    def do(self, f, asked):
+        if f.what == "lose":
+            return self.lose(f, asked)
+        leader = self.machines.leader()
+        who = {scenario.LEADER: [leader], scenario.FOLLOWER: [1 - leader if leader is not None else None]}
+        who = who.get(f.to, [WITNESS] if f.to == scenario.WITNESS else [leader, WITNESS])
+        if None in who:
+            self.note(f, asked, "nobody", end=now_ns(), why="nobody was leading")
+            return self.end(f)
+        (self.kill if f.what == "kill" else self.freeze)(f, asked, who)
+
+    def kill(self, f, asked, who):
+        notes = []
+        for i in who:
+            alive = self.machines.alive(i)
+            notes.append(self.note(f, asked, NAMES[i]))
+            code = self.machines.kill(i)
+            if alive and code == -KILL:
+                notes[-1]["proof"] = "ended by signal 9"
+            else:
+                notes[-1]["why"] = f"it ended with {code}" if alive else "it was dead already"
+        if f.lasts is None:
+            self.open = [o for o in self.open if o is not f]  # It stays dead, and that holds up nobody.
+        else:
+            self.at(notes[0]["begin"] + f.lasts, self.back, f, who, notes)
+
+    def back(self, f, who, notes):
+        for i in who:
+            self.machines.start(i)
+        self.end(f, *notes)
+
+    def freeze(self, f, asked, who):
+        notes = []
+        for i in who:
+            notes.append(self.note(f, asked, NAMES[i]))
+            if self.machines.alive(i):
+                self.machines.up[i].send_signal(STOP)
+        self.look(f, who, notes)
+
+    def look(self, f, who, notes):
+        """Asks until the system says that they stand still, and lets them go when it is time."""
+        now, begin = now_ns(), notes[0]["begin"]
+        for i, note in zip(who, notes, strict=True):
+            if not note["proof"] and self.machines.alive(i) and self.machines.stands_still(i):
+                note["proof"] = "stands still, says the system"
+        if all(n["proof"] for n in notes) or now > begin + f.lasts:
+            return self.at(begin + f.lasts, self.wake, f, who, notes)
+        self.at(now + MS, self.look, f, who, notes)
+
+    def wake(self, f, who, notes):
+        for i, note in zip(who, notes, strict=True):
+            if self.machines.alive(i):
+                self.machines.wake(i)
+            else:
+                note["proof"], note["why"] = None, "it died"
+        self.end(f, *notes)
+
+    def lose(self, f, asked):
+        lines = scenario.LINES[f.to]
+        note = self.note(f, asked, f"prices on {f.to}")
+        before = self.follower.lose(lines, f.percent)
+        self.at(note["begin"] + f.lasts, self.found, f, note, lines, before)
+
+    def found(self, f, note, lines, before):
+        after = self.follower.lose(lines, 0)
+        if before and after:
+            note["packets"] = sum(after[line] - before[line] for line in lines)
+        if note.get("packets"):
+            note["proof"] = f"{note['packets']} packets thrown away"
+        else:
+            note["why"] = "no packet was thrown away"
+        self.end(f, note)
+
+    def stop(self):
+        with self.news:
+            self.over = True
+            self.news.notify()
+        self.join()
+
+
+class Run:
+    """One run, from the scenario to the verdict. The page (stage.py) looks in while it goes on."""
+
+    def __init__(self, plan, build, keep=None, say=print, changed=lambda: None):
+        self.plan, self.build, self.say, self.changed = plan, Path(build).resolve(), say, changed
+        self.keep = keep
+        self.machines = self.breaker = self.player = self.tape = None
+        self.followers, self.start_, self.trouble = [], None, []
+        self.stopping = threading.Event()  # Set it from anywhere, and go() ends early.
+        self.phase = "starting"
+        missing = [p for p in PROGRAMS if not (self.build / p).exists()]
+        if missing:
+            raise Refused(f"run make first, {', '.join(missing)} not built")
+        if keep:
+            self.dir = Path(keep).resolve()
+            try:
+                self.dir.mkdir(parents=True)
+            except FileExistsError:
+                raise Refused(f"{keep} is there already") from None
+        else:
+            self.dir = Path(tempfile.mkdtemp(prefix="flux-day-"))
+        try:
+            self.prepare()
+        except BaseException:
+            self.close()
+            raise
+
+    def prepare(self):
+        try:
+            if self.plan.seed is not None:
+                self.tape = tapes.made_up(self.dir / "tape", self.plan.seed)
+            else:
+                self.tape = tapes.read(self.plan.tape)
+        except tapes.BadTape as e:
+            raise Refused(str(e)) from None
+        self.plan.check_against(self.tape.first, self.tape.last)
+        need, there = room_for(self.tape), free(self.dir)
+        self.say(f"disk: this run may need {need / 1e9:.1f} GB, and {there / 1e9:.1f} GB are free")
+        if there - need < KEEP_FREE:
+            raise Refused("less than 2 GB would stay free on the disk, so nothing was started")
+        if self.tape.real:
+            self.say("Real Nasdaq orders. Do not publish.")
+        (self.dir / "scenario.txt").write_text(self.plan.text())
+
+    def due(self, at):
+        """Market time as our clock's. The plan is fixed when the player has begun."""
+        return self.start_ + round((at - self.tape.first) / self.plan.speed)
+
+    def market(self, now):
+        return self.tape.first + round((now - self.start_) * self.plan.speed)
+
+    def go(self):
+        """Plays the day. After this everything has stopped, and the notes are complete."""
+        try:
+            self.machines = Machines(self.build, self.dir, self.plan, self.keep)
+            self.machines.begin()
+            self.followers = [Follower(self.machines, self.dir / f"seen{i}", i + 1) for i in range(2)]
+            for follower in self.followers:
+                if not follower.lose("AB", 0):
+                    raise Cannot(f"a price follower did not start: {self.last_words(3)}")
+            self.begin_player()
+            self.breaker = Breaker(self, scenario.groups(self.plan.faults))
+            self.phase = "playing"
+            self.changed()
+            self.watch()
+        except AssertionError as e:  # From the rig.
+            raise Cannot(str(e)) from None
+        finally:
+            self.phase = "ending"
+            self.changed()
+            if self.breaker:
+                self.breaker.stop()
+        self.finish()
+
+    def begin_player(self):
+        command = [self.build / "player", "--tape", self.tape.path, "--ports", ",".join(map(str, self.machines.ports))]
+        command += ["--speed", self.plan.speed, "--sent", self.dir / "sent", "--heard", self.dir / "heard"]
+        self.player = self.machines.spawn(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=self.machines.errors[3], text=True
+        )
+        self.machines.others.append(self.player)
+        try:
+            self.start_ = json.loads(self.player.stdout.readline())["start"]
+        except (ValueError, KeyError):
+            raise Cannot(f"the player did not start: {self.last_words(3)}") from None
+
+    def last_words(self, i):
+        return (self.dir / f"stderr{i}").read_text()[-300:].strip()
+
+    def press(self, *group):
+        """Somebody pressed a button. The fault gets a line of its own, so this run can be repeated."""
+        now = now_ns()
+        at = max(self.tape.first, self.market(now)) // MS * MS
+        first, *rest = group
+        group = [scenario.replace(first, at=at, planned=False), *(scenario.replace(f, planned=False) for f in rest)]
+        self.plan = self.plan.with_fault(*group)
+        (self.dir / "scenario.txt").write_text(self.plan.text())
+        self.breaker.add(group, now)
+
+    def watch(self):
+        """Until every order is answered. Sees to it that nothing goes wrong unseen."""
+        last_due = self.due(self.tape.last)
+        while self.player.poll() is None or self.breaker.busy():
+            time.sleep(0.02)
+            if self.stopping.is_set():
+                raise Cannot("the run was stopped before its end")
+            if self.breaker.error:
+                raise self.breaker.error
+            if free(self.dir) < KEEP_FREE:
+                raise Cannot("the disk was filling up, so the run was stopped")
+            broken = {n["to"] for n in list(self.breaker.done) if n["end"] is None}
+            for i, name in enumerate(NAMES):
+                if not self.machines.alive(i) and name not in broken and self.machines.up[i].returncode != -KILL:
+                    raise Cannot(f"{name} ended by itself: {self.last_words(i)}")
+            for follower in self.followers:
+                if follower.p.poll() is not None:
+                    raise Cannot(f"a price follower ended by itself: {self.last_words(3)}")
+            whole_at = max([last_due, *(n["end"] or now_ns() for n in list(self.breaker.done))])
+            if self.player.poll() is None and now_ns() > whole_at + (HEALED + 1) * SECOND:
+                self.trouble.append(f"the player still waits for answers {HEALED} s after the last fault")
+                return self.player.kill()
+
+    def finish(self):
+        """Everything stops, in an order that lets both logs become whole."""
+        if self.player.returncode not in (0, -KILL):
+            self.trouble.append(f"the player gave up: {self.last_words(3)}")
+        for i in range(3):
+            if not self.machines.alive(i):  # Killed, and not to come back while the day lasts.
+                self.machines.start(i)
+        with contextlib.suppress(AssertionError):  # If they never agree, the judge sees that they differ.
+            self.machines.wait("both copies to hold the same log", self.machines.the_same, HEALED)
+        time.sleep(0.3)  # For the last of the prices.
+        for follower in self.followers:
+            follower.p.send_signal(TERM)
+            if follower.p.wait(20):
+                self.trouble.append(f"a price follower failed: {self.last_words(3)}")
+        for i in range(3):  # All at one moment, or the last one would take over and write that down.
+            self.machines.up[i].send_signal(TERM)
+        for i in range(3):
+            if self.machines.up[i].wait(20):
+                self.trouble.append(f"{NAMES[i]} failed at the end: {self.last_words(i)}")
+
+    # What the judge gets, and what it said.
+
+    def fault_notes(self):
+        """The faults in the judge's words. One that did not come has no proof, and the judge asks for one."""
+        end, lines = now_ns(), []
+        for n in self.breaker.done if self.breaker else []:
+            proof = {"kill": "signal=9", "freeze": "state=T"}.get(n["what"], f"packets={n.get('packets', 0)}")
+            whom = n["to"].replace(" ", "-")
+            lines.append(f"{n['begin']} {n['end'] or end} {n['what']} {whom} {proof if n['proof'] else 'none'}")
+        return "\n".join(lines or ["none"]) + "\n"
+
+    def ask_judge(self, name="verdict", same_as=None):
+        """Also while the day goes on. Then it says NOT KNOWN at best, but what it compared counts."""
+        faults, said = self.dir / f"{name}.faults", self.dir / f"{name}.json"
+        faults.write_text(self.fault_notes())
+        command = [self.build / "judge", "--tape", self.tape.path, "--sent", self.dir / "sent", "--heard", self.dir / "heard"]
+        for i in range(len(self.followers)):
+            command += ["--seen", self.dir / f"seen{i}"]
+        command += ["--log", self.dir / "0", "--log", self.dir / "1", "--faults", faults, "--speed", self.plan.speed]
+        command += ["--allow-ms", self.plan.allow // MS, "--json", said]
+        command += ["--same-as", same_as] if same_as else []
+        ran = subprocess.run([str(x) for x in command], capture_output=True, text=True, timeout=600)
+        if ran.returncode not in (0, 1, 2, 3):
+            raise Cannot(f"the judge failed: {ran.stderr.strip()}")
+        return json.loads(said.read_text()), ran.stdout
+
+    def close(self):
+        if self.breaker and self.breaker.is_alive():
+            self.breaker.stop()
+        if self.machines:
+            self.machines.close()
+        if not self.keep:
+            shutil.rmtree(self.dir, ignore_errors=True)
+
+    def result(self, said=None, same_as=None):
+        """The judge's word, and what only this side can know. A broken promise stays one, but
+        nothing else counts if the faults or the player were not what the scenario says."""
+        judged, words = said or self.ask_judge(same_as=same_as)
+        names, heard = notes.Names(self.tape), notes.Heard(self.dir / "heard")
+        heard.read()
+        sent, answered = notes.sent_at(self.dir / "sent"), heard.answered_at(names)
+        self.about_faults(names, heard, sent, answered)
+        doubts = list(self.trouble)
+        for n in self.breaker.done:
+            if not n["proof"]:
+                doubts.append(f"nothing shows that this happened: {n['line']}. {n.get('why', '')}".strip(". "))
+            elif not n["orders_due"] and n["what"] != "lose":
+                doubts.append(f"no order was due while this lasted: {n['line']}")
+        if missing := len(self.plan.faults) - len({id(n) for n in self.breaker.done if n["first"]}):
+            doubts.append(f"{missing} of the planned faults did not come")
+        late = self.lateness(names, heard, sent)
+        if late["part"] > LATE_PART:
+            doubts.append(f"the player itself was over {LATE // MS} ms late with {late['part']:.1%} of its orders")
+        word = judged["word"]
+        if word != BROKEN and doubts:
+            word = NOT_KNOWN
+        return {
+            "word": word,
+            "why": [judged["why"]] if word == BROKEN else doubts + judged["unknown"] + judged["stopped"],
+            "judge": judged,
+            "words": words,
+            "faults": self.breaker.done,
+            "late": late,
+            "answered": len(heard.when),
+            "lost": notes.lost(heard.told, self.taken()),
+        }
+
+    def taken(self):
+        """What the log of the copy that led last has of each trader."""
+        leader = self.machines.leader()
+        log = notes.Log(self.dir / str(leader or 0))
+        log.read()
+        return log.taken
+
+    def about_faults(self, names, heard, sent, answered):
+        """How much was going on when it broke, and how long until somebody was answered again."""
+        due = [self.due(t) for t in names.due[names.standing :]]
+        for n in self.breaker.done:
+            begin, end = n["begin"], max(n["end"] or now_ns(), n["begin"] + self.machines.quiet)
+            n["orders_due"] = bisect.bisect_right(due, end) - bisect.bisect_left(due, begin)
+            n["orders_on_their_way"] = sum(1 for s, a in zip(sent, answered, strict=True) if 0 < s <= begin and not 0 < a <= begin)
+            again = heard.next_after(begin)
+            others = [o["begin"] for o in self.breaker.done if o["begin"] > begin and o["what"] == "kill"]
+            if n["what"] == "kill" and again and not any(o < again for o in others):
+                n["answers_again_ms"] = round((again - begin) / MS, 1)
+
+    def lateness(self, names, heard, sent):
+        """The player's own. While the exchange owed it an answer for long, or it had to log in again,
+        waiting was right. So only lines count that were due while answers came."""
+        late = count = 0
+        for n in range(names.standing + 1, len(sent)):
+            at = self.due(names.due[n - 1])
+            i = bisect.bisect_right(heard.when, at)
+            if not sent[n] or not i or i == len(heard.when) or heard.when[i] - heard.when[i - 1] > 50 * MS:
+                continue
+            count += 1
+            late += sent[n] - at > LATE
+        return {"orders": count, "late": late, "part": late / count if count else 1}
+
+
+def room_for(tape):
+    """Bytes. Worked out from the sizes of the records, and compared with real runs in tests/day_stage.py."""
+    copies = 2 * (96 + 80) * tape.lines + 2 * 5 * (16 << 20)  # Two logs each, and files made ahead of time.
+    heard = 88 * (tape.lines + 2 * tape.trades) * 1.1
+    seen = 2 * 48 * (tape.lines + 2 * tape.trades) * 1.1
+    return int(copies + heard + seen + 40 * tape.lines + (64 << 20))
+
+
+def tell(result, say):
+    """What a person reads. The word comes last."""
+    say(result["words"].rstrip())
+    for n in result["faults"]:
+        extra = [f"waited {n['waited_ms']} ms"] if n["waited_ms"] > 100 else []
+        extra += [f"{n['orders_on_their_way']} orders on their way"]
+        extra += [f"answers again after {n['answers_again_ms']} ms"] if "answers_again_ms" in n else []
+        say(f"  {n['line']}\n      {n['to']}: {n['proof'] or 'NO PROOF'}, {', '.join(extra)}")
+    late = result["late"]
+    say(f"  the player: {late['late']} of {late['orders']} orders over {LATE // MS} ms late by its own fault")
+    say(f"  confirmed orders lost: {result['lost']} of {result['answered']}")
+    for why in result["why"]:
+        say(f"  {why}")
+
+
+def once(plan, build, keep=None, say=print, same_as=None):
+    """A whole run. Always ends in a verdict, and always cleans up."""
+    run = Run(plan, build, keep, say)
+    try:
+        try:
+            run.go()
+        except Cannot as why:
+            return {"word": NOT_KNOWN, "why": [str(why)], "scenario": run.plan.text()}
+        result = run.result(same_as=same_as) | {"scenario": run.plan.text()}
+        tell(result, say)
+        return result
+    except Cannot as why:
+        return {"word": NOT_KNOWN, "why": [str(why)], "scenario": run.plan.text()}
+    finally:
+        run.close()
+
+
+class Stopped(BaseException):
+    """Ctrl-C, or somebody ended us. Goes through every finally on its way out."""
+
+
+def stop_on_signals():
+    def stop(*_):
+        for sign in signs:  # The cleanup is not to be disturbed by a second one.
+            signal.signal(sign, signal.SIG_IGN)
+        raise Stopped
+
+    signs = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+    for sign in signs:
+        signal.signal(sign, stop)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Plays a scenario and gives the verdict.")
+    parser.add_argument("scenario")
+    parser.add_argument("--build", type=Path, default=HERE.parent / "build")
+    parser.add_argument("--keep", help="a new folder for the notes, the logs and the verdict")
+    parser.add_argument("--same-as", help="the fingerprint of another run of the same day")
+    options = parser.parse_args()
+    stop_on_signals()
+    try:
+        plan = scenario.read(options.scenario)
+        result = once(plan, options.build, options.keep, same_as=options.same_as)
+    except (scenario.Wrong, Refused) as why:
+        print(f"not started: {why}", file=sys.stderr)
+        return 4
+    except Stopped:
+        print("stopped, and everything is cleaned up", file=sys.stderr)
+        return 130
+    last = HERE.parent / "build/day/last.txt"
+    last.parent.mkdir(parents=True, exist_ok=True)
+    last.write_text(result["scenario"])
+    if options.keep:
+        (Path(options.keep) / "result.json").write_text(json.dumps(result, indent=1))
+    if "words" not in result:
+        print("\n".join(result["why"]))
+    print(result["word"])
+    return CODES[result["word"]]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
