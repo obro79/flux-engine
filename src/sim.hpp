@@ -39,6 +39,7 @@
 #include <algorithm>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -70,6 +71,8 @@ class Sim : World {
     std::string name;
     std::unique_ptr<Node> node;  // Empty while it is down.
     std::string disk;
+    std::deque<size_t> parts{0};       // Where each part of it begins.
+    std::map<u64, std::string> apart;  // Snapshots. They are safe at once, and no fault spoils one.
     size_t flushed = 0, told = 0;  // Bytes that are safe, and that the program was told are safe.
     u32 liar = kNone;              // The fault that makes those two differ.
     u64 life = 0, lives = 0;
@@ -135,6 +138,7 @@ class Sim : World {
   template <class T = Node>
   T* node(NodeId id) const { return static_cast<T*>(m_[id].node.get()); }
   std::string_view disk(NodeId id) const { return m_[id].disk; }
+  std::map<u64, std::string>& snapshots(NodeId id) { return m_[id].apart; }  // A scenario may spoil one.
   u64 lives(NodeId id) const { return m_[id].lives; }  // Goes up each time it starts.
   // How many bytes the program was told are safe. At a start, `mend` can compare this with
   // what is there: if those are not all whole, the disk broke its word.
@@ -227,6 +231,37 @@ class Sim : World {
     if (u32 i = suffers(Lie, self_, cur_); i != kNone) return void(m.liar = i);
     m.flushed = m.told;
   }
+  void append_part(std::string_view first) override {
+    m_[self_].parts.push_back(m_[self_].disk.size());
+    append(first);
+  }
+  void keep_parts(size_t n) override {
+    Machine& m = m_[self_];
+    if (m.parts.size() <= n) return;
+    call();
+    const size_t gone = m.parts[m.parts.size() - n];
+    if (gone > m.told) return check(false, "dropped storage before what takes its place was safe");
+    m.disk.erase(0, gone), m.told -= gone, m.flushed -= std::min(gone, m.flushed);
+    m.parts.erase(m.parts.begin(), m.parts.end() - i64(n));
+    for (size_t& p : m.parts) p -= gone;
+    digest_ = mix(digest_, gone);
+  }
+  void keep(u64 number, std::string_view whole) override {
+    call(true);
+    if (u32 i = suffers(Full, self_, cur_); i != kNone) full(i);
+    cur_ += 100 * kUs;
+    m_[self_].apart[number] = whole;
+    digest_ = mix(digest_, number, crc32(whole.data(), whole.size()));
+  }
+  std::string kept(u64 number, size_t from, size_t most) override {
+    auto& all = m_[self_].apart;
+    const auto one = all.find(number);
+    return one == all.end() || from >= one->second.size() ? "" : one->second.substr(from, most);
+  }
+  void keep_only(const std::vector<u64>& numbers) override {
+    call();
+    std::erase_if(m_[self_].apart, [&](auto& x) { return std::find(numbers.begin(), numbers.end(), x.first) == numbers.end(); });
+  }
   [[noreturn]] void full(u32 fault) {
     hit_[fault] = true;
     note("finds the disk full", self_);
@@ -287,6 +322,8 @@ class Sim : World {
         if (m.node || m.up_at == kNever) return;
         if (t_ < m.up_at) return push(m.up_at, Restart, e.who);
         if (m.mend) m.disk.resize(m.mend(m.disk)), m.flushed = std::min(m.flushed, m.disk.size());
+        while (m.parts.size() > 1 && m.parts.back() >= m.disk.size()) m.parts.pop_back();
+        if (m.disk.empty()) m.apart.clear();  // It is another disk.
         m.told = m.flushed;
         m.node = m.make();
         m.life++, m.lives++;
@@ -448,6 +485,9 @@ class Sim : World {
       deaths_++;
       end(id), note("ends, for want of room", id);
       start_again(id, time() + 100 * kMs);
+    } catch (const StartAgain&) {
+      end(id), note("starts again by itself", id);
+      start_again(id, time() + kMs);
     } catch (const std::exception& e) {
       check(false, "a node threw: " + std::string(e.what()));
     }

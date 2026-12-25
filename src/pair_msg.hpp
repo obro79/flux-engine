@@ -1,6 +1,7 @@
 // What the pair says and what it stores: plain structs copied as bytes.
 #pragma once
 #include <string>
+#include <vector>
 
 #include "node.hpp"
 
@@ -32,6 +33,8 @@ enum class Say : u8 {
   Submit,    // Client to both copies: records.
   Follow,    // Client to both copies: send me what is released after `seq`.
   Release,   // Copy to client: released records.
+  Snapshot,  // Leader to a copy that lacks what the leader has forgotten: a piece of a snapshot.
+  Got,       // The answer: how much of it is here.
 };
 struct Msg {
   Say kind;
@@ -41,10 +44,10 @@ struct Msg {
   Note note;     // Poll, Ask: the asker's own. Append: the leader's. Confirm: the one now stored.
   u64 blank;     // Confirm: the sender's disk was replaced and is not refilled. Append: the blank disk this note lets back in.
   u64 seq;       // Poll to Vote: a term. Append: the record just before these. Confirm: the same as the leader up to here.
-                 // Follow: the last record it has. Release: the first record here.
-  u64 seq_term;  // Append, Confirm: the term of record `seq`.
-  u64 released;  // Append, Release: everything up to here is final.
-  u64 asked;     // Append: counts up. Confirm: the number of the one it answers.
+                 // Follow: the last record it has. Release: the first record here. Snapshot, Got: the last record in it.
+  u64 seq_term;  // Append, Confirm, Snapshot: the term of record `seq`.
+  u64 released;  // Append, Release: everything up to here is final. Got: this many bytes are here.
+  u64 asked;     // Append, Snapshot: counts up. Confirm, Got: the number of the one it answers.
 };
 static_assert(sizeof(Msg) == 80);
 
@@ -60,6 +63,21 @@ template <class T>
 std::string_view bytes_of(const T& t) {
   return {reinterpret_cast<const char*>(&t), sizeof t};
 }
+// Takes one T off the front, or throws: these bytes had a good checksum.
+template <class T>
+T take(std::string_view& from) {
+  T t;
+  if (from.size() < sizeof t) throw std::runtime_error("a piece is shorter than it says");
+  memcpy(&t, from.data(), sizeof t);
+  from.remove_prefix(sizeof t);
+  return t;
+}
+template <class T>
+std::vector<T> take_list(std::string_view& from, u32 n) {
+  std::vector<T> all;
+  while (n--) all.push_back(take<T>(from));
+  return all;
+}
 inline void add_entry(std::string& out, const EntryHead& h, std::string_view data) { out.append(bytes_of(h)).append(data); }
 template <class F>
 void each_entry(std::string_view body, F&& f) {
@@ -71,6 +89,25 @@ void each_entry(std::string_view body, F&& f) {
     body.remove_prefix(sizeof h + h.len);
   }
 }
+
+// ---- Snapshots. What is in one is for the program around the pair. The pair knows where it
+// ends, and what the start of the log said about each client.
+struct Seal {      // Says which snapshot is meant. Any other one, or a damaged one, has another sum.
+  u64 seq, term;   // The last record it includes. All up to there were released.
+  u64 size;        // Bytes.
+  u32 sum, clients;  // CRC of them. And how many Newest follow, wherever that is so.
+  bool operator==(const Seal&) const = default;
+};
+struct Newest {
+  u64 n;  // The client's last record up to there.
+  NodeId client;
+  u32 pad;
+};
+// A Snapshot message ends with a Seal, the Newest of each client, and bytes from this place on.
+struct Piece {
+  Seal seal;
+  u64 from;
+};
 
 // ---- On the line, each message has a head. TCP has a checksum of its own, but one of 16
 // bits, and it does not cover what a machine on the way does to a message.
@@ -98,10 +135,14 @@ inline bool take_frame(std::string_view in, std::string_view& m, std::string& wr
   return true;
 }
 
-// ---- Storage: only ever added to. Each piece has a head, and is one of three:
+// ---- Storage: only ever added to, except that old parts of it are dropped. Each piece has a head, and is one of these:
 //   record N     An EntryHead and the bytes. Replaces an earlier record N and all after it.
 //   State        Everything else a node must remember. The last one counts.
 //   synced mark  Everything before it was on the disk when it was written.
+//   seal         A Seal. That snapshot is on this disk too, and a start may begin with it.
+//   part         The first piece of a new part. It says all that the parts before it say, but
+//                for records up to number `seq`: a Part, a Newest for each client, the Seals, and
+//                then all records after `seq`. In one piece, so that half of it never counts.
 struct State {
   u64 term = 0;
   Note note;
@@ -113,7 +154,12 @@ struct StoredHead {
   u32 size, crc;  // Of everything after this head, and `what`.
   u64 what;       // A record's number, kState or kSynced.
 };
-inline constexpr u64 kState = 0, kSynced = ~u64(0);
+inline constexpr u64 kState = 0, kSynced = ~u64(0), kPart = kSynced - 1, kSeal = kSynced - 2;
+struct Part {
+  State state;
+  u64 seq, term;
+  u32 clients, seals;
+};
 
 inline std::string stored_form(u64 what, std::string_view body) {
   StoredHead h{u32(body.size()), crc32(body.data(), body.size(), crc32(&what, 8)), what};
@@ -127,7 +173,7 @@ size_t each_stored(std::string_view stored, F&& f) {
   while (stored.size() - at >= sizeof(StoredHead)) {
     StoredHead h;
     memcpy(&h, stored.data() + at, sizeof h);
-    size_t least = h.what == kState ? sizeof(State) : h.what == kSynced ? 0 : sizeof(EntryHead);
+    size_t least = h.what == kState ? sizeof(State) : h.what == kSynced ? 0 : h.what == kPart ? sizeof(Part) : h.what == kSeal ? sizeof(Seal) : sizeof(EntryHead);
     if (h.size < least || h.size > stored.size() - at - sizeof h) break;
     std::string_view body = stored.substr(at + sizeof h, h.size);
     if (crc32(body.data(), body.size(), crc32(&h.what, 8)) != h.crc) break;

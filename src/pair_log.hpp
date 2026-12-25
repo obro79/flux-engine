@@ -1,4 +1,5 @@
-// The log as one copy of the pair holds it in memory: records 1, 2, 3...
+// The log as one copy of the pair holds it in memory: records 1, 2, 3... Or, once a
+// snapshot covers the first of them, only those after that.
 #pragma once
 #include <algorithm>
 #include <deque>
@@ -13,44 +14,80 @@ struct Entry {
   std::string data;
   size_t upto;  // Bytes of memory that this record and all before it take.
 };
+inline constexpr u64 kForgotten = ~u64(0);
 
 class MemoryLog {
  public:
-  u64 last() const { return log_.size(); }
-  size_t bytes() const { return bytes(0, last()); }
-  size_t bytes(u64 after, u64 end) const { return (end ? at(end).upto : 0) - (after ? at(after).upto : 0); }
-  const Entry& at(u64 seq) const { return log_[seq - 1]; }
-  u64 term_at(u64 seq) const { return seq ? at(seq).term : 0; }
+  u64 begin() const { return begin_; }  // The last record that is forgotten, or 0. Its term is still known.
+  u64 last() const { return begin_ + log_.size(); }
+  size_t bytes() const { return bytes(begin_, last()); }
+  size_t bytes(u64 after, u64 end) const { return upto(end) - upto(after); }
+  const Entry& at(u64 seq) const { return log_[seq - begin_ - 1]; }
+  u64 term_at(u64 seq) const { return seq == begin_ ? begin_term_ : at(seq).term; }
+  bool has(u64 seq, u64 term) const { return seq >= begin_ && seq <= last() && term_at(seq) == term; }
   u64 newest_from(NodeId client) const {
     auto i = newest_.find(client);
     return i == newest_.end() ? 0 : i->second;
   }
   void add(const EntryHead& h, std::string_view data) {
-    log_.push_back({h.term, h.n, h.client, std::string(data), bytes() + sizeof(Entry) + data.size()});
+    log_.push_back({h.term, h.n, h.client, std::string(data), upto(last()) + sizeof(Entry) + data.size()});
     newest_[h.client] = h.n;
   }
   // Drops record `seq` and everything after it.
   void cut(u64 seq) {
+    if (seq <= begin_) throw std::logic_error("asked to cut a record that a snapshot covers");
     for (; last() >= seq; log_.pop_back()) newest_[log_.back().client] = log_.back().n - 1;  // It must be able to come again.
+  }
+  // Drops the records up to `seq` from the front.
+  void forget(u64 seq) {
+    for (; begin_ < seq; begin_++, log_.pop_front()) {
+      const Entry& e = log_.front();
+      begin_term_ = e.term, begin_upto_ = e.upto, begin_newest_[e.client] = e.n;
+    }
+  }
+  // Forgets everything, and goes on after record `seq`.
+  void begin_at(u64 seq, u64 term, const std::vector<Newest>& clients) {
+    log_.clear(), newest_.clear();
+    begin_ = seq, begin_term_ = term, begin_upto_ = 0;
+    for (auto& c : clients) newest_[c.client] = c.n;
+    begin_newest_ = newest_;
+  }
+  // The newest record of each client up to `seq`. Counted from the end of the log that is nearer.
+  std::vector<Newest> newest_at(u64 seq) const {
+    auto then = seq - begin_ < last() - seq ? begin_newest_ : newest_;
+    if (seq - begin_ < last() - seq)
+      for (u64 i = begin_ + 1; i <= seq; i++) then[at(i).client] = at(i).n;
+    else
+      for (u64 i = last(); i > seq; i--) then[at(i).client] = at(i).n - 1;
+    std::vector<Newest> all;
+    for (auto& [client, n] : then)
+      if (n) all.push_back({n, client, 0});
+    return all;
   }
   // The last record, up to `seq`, that is not newer than `term`. Terms never go
   // down along a log, so it can be searched for. Past it, two logs cannot agree.
+  // kForgotten if that is further back than this log goes.
   u64 last_at_most(u64 seq, u64 term) const {
-    auto end = log_.begin() + i64(std::min(seq, last()));
-    return u64(std::partition_point(log_.begin(), end, [&](const Entry& e) { return e.term <= term; }) - log_.begin());
+    if (seq < begin_ || term < begin_term_) return kForgotten;
+    auto end = log_.begin() + i64(std::min(seq, last()) - begin_);
+    return begin_ + u64(std::partition_point(log_.begin(), end, [&](const Entry& e) { return e.term <= term; }) - log_.begin());
   }
   // The records after `seq` up to `end`, as many as fit in one message. Moves `seq` past them.
   std::string batch(u64& seq, u64 end) const {
     std::string out;
-    while (seq < end && out.size() < kBatch) {
-      const Entry& e = at(++seq);
-      add_entry(out, {e.term, e.n, e.client, u32(e.data.size())}, e.data);
-    }
+    while (seq < end && out.size() < kBatch) add_to(out, ++seq);
     return out;
+  }
+  void add_to(std::string& out, u64 seq) const {
+    const Entry& e = at(seq);
+    add_entry(out, {e.term, e.n, e.client, u32(e.data.size())}, e.data);
   }
 
  private:
+  size_t upto(u64 seq) const { return seq == begin_ ? begin_upto_ : at(seq).upto; }
   std::deque<Entry> log_;
-  std::map<NodeId, u64> newest_;
+  std::map<NodeId, u64> newest_, begin_newest_;  // At the end of the log, and at its begin.
+  u64 begin_ = 0, begin_term_ = 0;
+  size_t begin_upto_ = 0;
 };
 }  // namespace flux::pair

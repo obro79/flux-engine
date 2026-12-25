@@ -58,6 +58,7 @@ Scenario scenario(std::string name, const Setting set) {
   s.plan.stays_dead = set.stays_dead;
   s.body = [set, end = set.heals ? s.plan.active + s.plan.calm : 2 * kSec](Sim& sim) {
     sim.describe = words;
+    sim.unpack = [](NodeId, NodeId, std::string&) { return false; };  // The connection has a checksum, so an altered message is lost.
     Truth truth(sim);
     u64 disks = 0;
     // With `memory` a machine never syncs. A killed program finds all it wrote. After

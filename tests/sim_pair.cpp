@@ -20,8 +20,51 @@ constexpr u64 kWrites = 60;
 constexpr NodeId kClients[]{pair::kFirstClient, pair::kFirstClient + 1};
 std::string text(NodeId who, u64 n) { return "client " + std::to_string(who) + " write " + std::to_string(n) + std::string(n % 7 * 9, '.'); }
 
+// How a copy forgets, in the scenarios where it does.
+struct Forgets {
+  u64 every = 0;  // A snapshot after so many records. 0: never, and then nothing is forgotten.
+  size_t keep = 0, part = 0, piece = 0;  // See pair::Config.
+};
+std::atomic<u64> given{0}, older{0};  // Proof that the hard paths were walked.
+
+// A copy and the program around it. What that works out from the records is simply all of them.
+struct Copy : Pair {
+  const u64 every, seed;
+  int& good;  // So many of the last snapshots on its disk can be used for a start.
+  u64 taken = 0;
+  std::vector<pair::Entry> past;
+  std::string wrong;
+  Copy(NodeId i, const pair::Config& c, u64 e, u64 s, int& g) : Pair(i, c), every(e), seed(s), good(g) {}
+  void start(World& w, std::string_view stored) override {
+    Pair::start(w, stored);
+    pair::each_entry(w.kept(taken = begin(), 0, ~size_t(0)), [&](const pair::EntryHead& h, std::string_view data) { past.push_back({h.term, h.n, h.client, std::string(data), 0}); });
+    if (past.size() != begin()) wrong = "a copy began with a snapshot of other records";
+  }
+  void receive(World& w, NodeId from, std::string_view m) override {
+    try {
+      Pair::receive(w, from, m);
+    } catch (const StartAgain&) {
+      ::given++, good = 1;
+      throw;
+    }
+    after(w);
+  }
+  void wake(World& w) override { Pair::wake(w), after(w); }
+  void after(World& w) {
+    while (past.size() < released()) past.push_back(entry(past.size() + 1));
+    const u64 next = taken + every;
+    if (!every || past.size() < next + mix(seed, next) % 6) return;  // Working it out takes a while.
+    std::string all;
+    for (u64 i = 0; i < next; i++) pair::add_entry(all, {past[i].term, past[i].n, past[i].client, u32(past[i].data.size())}, past[i].data);
+    w.keep(taken = next, all);
+    have_snapshot(w, next, all.size(), crc32(all.data(), all.size()));
+    good++;
+  }
+};
+
 struct Client : Node {
-  explicit Client(NodeId id) : me(id) {}
+  Client(NodeId id, const std::vector<pair::Entry>* f) : final(f), me(id) {}
+  const std::vector<pair::Entry>* final;  // Where to look up what the copies have forgotten. Empty if they never do.
   NodeId me;
   u64 asked = 0, mine = 0;  // Written so far, and seen released.
   u64 have = 0, before = 0;  // Records read in order.
@@ -34,6 +77,10 @@ struct Client : Node {
     memcpy(&h, m.data(), sizeof h);
     if (h.kind != Say::Release) return;
     u64 seq = h.seq;
+    if (final && seq > have + 1) {
+      if (seq > final->size() + 1) return void(wrong = "a reader was sent past what is final");
+      for (; have + 1 < seq; have++) mine += (*final)[have].client == me;
+    }
     pair::each_entry(m.substr(sizeof h), [&](const pair::EntryHead& e, std::string_view data) {
       if (seq++ != have + 1) return;
       have++;
@@ -92,8 +139,9 @@ struct Watch {
 
   void look(Sim& sim) {
     for (NodeId i : {0u, 1u}) {
-      auto* p = sim.node<Pair>(i);
+      auto* p = sim.node<Copy>(i);
       if (!p) continue;
+      if (!p->wrong.empty()) return sim.check(false, p->wrong);
       if (life[i] != sim.lives(i)) life[i] = sim.lives(i), seen[i] = 0;
       if (p->role() == Pair::Leader) {
         auto [won, fresh] = leader.try_emplace(p->term(), i);
@@ -102,7 +150,7 @@ struct Watch {
       }
       if (p->released() > p->last()) return sim.check(false, "released more than it has");
       for (; seen[i] < p->released(); seen[i]++) {
-        const auto& e = p->entry(seen[i] + 1);
+        const auto& e = seen[i] < p->past.size() ? p->past[seen[i]] : p->entry(seen[i] + 1);
         if (seen[i] == final.size()) {
           sim.check(e.n == ++newest[e.client], "a client's writes were lost, repeated or out of order");
           sim.check(e.data == text(e.client, e.n), "a record was changed");
@@ -132,7 +180,7 @@ std::string words(std::string_view t) {
   Msg m;
   if (t.size() < sizeof m) return "?";
   memcpy(&m, t.data(), sizeof m);
-  constexpr const char* name[]{"?", "poll", "would", "ask", "vote", "append", "confirm", "submit", "follow", "release"};
+  constexpr const char* name[]{"?", "poll", "would", "ask", "vote", "append", "confirm", "submit", "follow", "release", "snapshot", "got"};
   std::string s = name[std::min(size_t(m.kind), std::size(name) - 1)];
   if (m.kind == Say::Would || m.kind == Say::Vote || m.kind == Say::Confirm) s += m.yes ? " yes" : " no";
   s += " term " + std::to_string(m.term) + " seq " + std::to_string(m.seq);
@@ -149,7 +197,7 @@ bool copy_1_at_once(u64, NodeId i, u64 life) { return i == 1 && life == 1; }
 bool often(u64 seed, NodeId i, u64 life) { return mix(seed, 0xB1A + i, life) % 10 < 3; }
 bool mostly(u64 seed, NodeId i, u64 life) { return mix(seed, 0xB1A + i, life) % 10 < 7; }
 
-Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead = 0) {
+Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead = 0, bool forgets = false) {
   Scenario s{std::move(name), 5, {}, {}, {}};
   s.plan.active = 4 * kSec;
   s.plan.calm = 4 * kSec;
@@ -157,25 +205,38 @@ Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead
   s.plan.most = 20;
   s.plan.mortal = 0b111;
   s.plan.stays_dead = stays_dead;
-  s.body = [plan = s.plan, loses_disk](Sim& sim) {
+  s.body = [plan = s.plan, loses_disk, forgets](Sim& sim) {
     sim.describe = words;
+    sim.unpack = [](NodeId, NodeId, std::string&) { return false; };  // The connection has a checksum, so an altered message is lost.
     Watch watch;
     u64 disks = 0;
+    int good[2]{};
+    auto some = [&](u64 which, u64 most) { return mix(sim.seed(), 0xF0, which) % most; };
+    const Forgets f = forgets ? Forgets{3 + some(1, 10), some(2, 2) * some(3, 3000), 500 + some(4, 3000), 100 + some(5, 2000)} : Forgets{};
     // What pair.cpp does before the rules see the stored bytes.
     auto mend = [&](NodeId i, std::string_view stored) -> size_t {
       if (i < 2 && sim.lives(i) && loses_disk(sim.seed(), i, sim.lives(i))) return watch.replaced = true, 0;
       sim.check(!pair::damaged(stored), "a power cut was mistaken for damage");
+      // A snapshot can go bad. Then the one before it has to do, if there is one.
+      if (i < 2 && good[i] > 1 && some(6, 2) && mix(sim.seed(), 0xBAD + i, sim.lives(i)) % 4 == 0) {
+        std::string& bytes = sim.snapshots(i).rbegin()->second;
+        good[i] = 1;
+        bytes[mix(sim.seed(), 0xBAE + i, sim.lives(i)) % bytes.size()] ^= 1;
+        older++;
+      }
       return pair::whole(stored);
     };
     // --rejoin yes, on any empty disk but the very first. Each gets a name of its own.
     auto make = [&](NodeId i) {
       pair::Config c;
       if (i < 2 && sim.lives(i) && sim.disk(i).empty()) c.blank = ++disks, watch.replaced = true;
-      return std::make_unique<Pair>(i, c);
+      if (f.every) c.keep_bytes = f.keep, c.part_bytes = f.part, c.piece = f.piece;
+      if (i < 2 && sim.disk(i).empty()) good[i] = 0;
+      return std::make_unique<Copy>(i, c, i < 2 ? f.every : 0, sim.seed() + i, good[i % 2]);
     };
     constexpr const char* node[]{"copy 0", "copy 1", "witness"};
     for (NodeId i = 0; i < 3; i++) sim.add(node[i], [&make, i] { return make(i); }, [&mend, i](std::string_view stored) { return mend(i, stored); });
-    for (NodeId c : kClients) sim.add("client " + std::to_string(c), [c] { return std::make_unique<Client>(c); });
+    for (NodeId c : kClients) sim.add("client " + std::to_string(c), [&watch, c, forgets] { return std::make_unique<Client>(c, forgets ? &watch.final : nullptr); });
     while (sim.step(plan.active + plan.calm)) watch.look(sim);
     if (sim.failure().empty()) watch.look(sim), watch.finish(sim);
   };
@@ -371,5 +432,9 @@ int main(int n, char** a) {
   look(scenario("pair"), 100'000);
   look(scenario("pair, one machine may never return", never, 200), 100'000);
   look(scenario("pair, any restart may bring a blank disk", often), 100'000);
+  look(scenario("pair, records are forgotten", never, 0, true), 100'000);
+  look(scenario("pair, records are forgotten, one machine may never return", never, 200, true), 50'000);
+  look(scenario("pair, records are forgotten, any restart may bring a blank disk", often, 0, true), 100'000);
+  printf("  %llu snapshots given to the other copy, %llu starts from the older of two\n", (unsigned long long)::given, (unsigned long long)older);
   return failed;
 }
