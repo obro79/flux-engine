@@ -81,6 +81,7 @@ BUGS = [
     ("never notices that a batch was lost", RULES, "sent_ > probe_ && answered_ < batch_", "sent_ > probe_"),
     ("waits for a batch from an earlier lead", RULES, "blank_ = sent_ = 0;", "blank_ = 0;"),
     ("a follower takes records too", RULES, "role_ != Leader || n != newest_from", "n != newest_from"),
+    ("logs that differ under one term are taken for the same", RULES, "if (log_.sum_at(m.seq) != m.sum) throw", "if (false) throw"),
 ]  # fmt: skip
 
 

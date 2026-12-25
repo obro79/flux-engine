@@ -25,7 +25,7 @@ inline bool unframed(Sim& sim, std::string& bytes, size_t sent) {
 }
 inline std::string guarded(std::string_view m) {
   const u32 sum = crc32(m.data(), m.size());
-  return std::string(bytes(sum)).append(m);
+  return std::string(pair::bytes_of(sum)).append(m);
 }
 inline bool unguarded(std::string& m) {
   u32 sum;
