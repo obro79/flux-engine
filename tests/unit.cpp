@@ -355,6 +355,23 @@ int lost_messages_are_noticed() {
   return 0;
 }
 
+// After a hole, changes are refused and a whole new list on the same connection mends the book.
+int a_new_list_mends_a_book() {
+  Book b;
+  feed(b, Coinbase, coinbase(0, "snapshot"));
+  for (int n : {2, 3, 5}) CHECK(feed(b, Coinbase, coinbase(n)) == Result::Bad);
+  CHECK(feed(b, Coinbase, coinbase(6, "snapshot")) == Result::Updated && feed(b, Coinbase, coinbase(7)) == Result::Updated);
+  CHECK(feed(b, Coinbase, coinbase(9)) == Result::Bad);  // And holes are noticed again.
+  b = {};
+  feed(b, Bitfinex, R"({"event":"subscribed","channel":"book","chanId":7,"symbol":"tBTCUSD"})");
+  feed(b, Bitfinex, "[7,[[1,1,1],[2,1,-1]],1]");
+  for (auto text : {"[7,[1,2,1],3]", "[7,[1,2,1],4]"}) CHECK(feed(b, Bitfinex, text) == Result::Bad);
+  feed(b, Bitfinex, R"({"event":"subscribed","channel":"book","chanId":8,"symbol":"tBTCUSD"})");
+  CHECK(feed(b, Bitfinex, "[8,[[1,1,1],[2,1,-1]],5]") == Result::Updated && feed(b, Bitfinex, "[8,[1,2,1],6]") == Result::Updated);
+  CHECK(feed(b, Bitfinex, "[8,[1,2,1],8]") == Result::Bad);
+  return 0;
+}
+
 // Which copy each venue is priced from, one rule at a time.
 int the_right_copy_is_used() {
   auto s = std::make_unique<State>();
@@ -883,7 +900,7 @@ int main() {
            {"one writer only", one_writer_only}, {"files roll over", files_roll_over}, {"files are ready unasked", files_are_ready_unasked},
            {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
-           {"lost messages are noticed", lost_messages_are_noticed}, {"the right copy is used", the_right_copy_is_used},
+           {"lost messages are noticed", lost_messages_are_noticed}, {"a new list mends a book", a_new_list_mends_a_book}, {"the right copy is used", the_right_copy_is_used},
            {"no half written answers", no_half_written_answers},
            {"saved state", saved_state}, {"split is the same", split_is_the_same},
            {"damage stops its owner", damage_stops_its_owner}, {"damaged headers stop everyone", damaged_headers},
