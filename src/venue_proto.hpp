@@ -11,6 +11,9 @@
 //   UnknownReport, which says how to go on without it: log in as if you had report
 //   `qty` from session `previous`. It may then own orders that it can not name. The
 //   welcome says how many are open, and each has the number of one of its commands.
+//   Neither has a checksum of ours. TCP has one, and sends again what arrived altered. It
+//   has only 16 bits, which is enough here because the ports are on 127.0.0.1: no cable
+//   and no switch lies between. Over a real network, each would need a checksum of its own.
 // Prices (UDP, the same bytes on line A and line B): Packet, then `count` Md.
 // Repair (TCP): a bare Packet asks. The answer is a Packet with its Md.
 //

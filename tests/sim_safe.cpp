@@ -13,6 +13,13 @@
 //     it calls good are never older than its own limit.
 //  5. When the faults end, everybody gets every answer. Or the pair may have
 //     stopped for good, but only if the notes on the disks say that it must.
+//
+// If one of the three disks breaks its word, all of that still holds until the machine
+// that forgot something decides an election (sim_forget.hpp). Then a part of the log may be
+// gone. What is left, and checked at the end: nobody goes on with something that is wrong.
+// The two machines agree, or one has stopped and said why. A trader who was told more than
+// the log has now is stopped, or no machine lets him in any more. A follower has the leader's book, or calls no price good.
+// If clocks jump, all holds but for the ages of prices.
 #include "pair_files.hpp"
 #include "safe_world.hpp"
 
@@ -45,6 +52,7 @@ struct Setting {
   int blank_in_10 = 0;   // How many of ten restarts of a machine bring a new disk.
   int stays_dead = 0;    // How many machines in 1000 never return.
   bool memory = false;   // Nothing is synced.
+  u32 broken = 0;        // Kinds of broken word: a disk's or a clock's.
   std::vector<Fault> (*aim)(u64) = nullptr;
   bool heals = true;     // If not, the run ends one second after the lead was lost, with the faults still there.
 };
@@ -56,10 +64,27 @@ Scenario scenario(std::string name, const Setting set) {
   s.plan.most = 16;
   s.plan.mortal = set.mortal;
   s.plan.stays_dead = set.stays_dead;
+  s.plan.liars = 0b111 << kExchange;
+  s.plan.wild = 0b1111 << kTrade;
+  s.plan.kinds |= set.broken;
   s.body = [set, end = set.heals ? s.plan.active + s.plan.calm : 2 * kSec](Sim& sim) {
     sim.describe = words;
     Truth truth(sim);
+    truth.timed = !(set.broken & only({Jump}));
     u64 disks = 0;
+    bool no_witness = false;  // Its disk was damaged. A new one may not vote, so it stays down.
+    // The machines' own lines, prices, and orders: see sim_lines.hpp.
+    auto among_us = [](NodeId from, NodeId to) { return from >= kExchange && from <= kExchange + 2 && to >= kExchange && to <= kExchange + 2; };
+    auto prices = [](NodeId from, NodeId to) {
+      auto of = [](NodeId id) { return id == kWatch || (id > kPacer && id < kExchange); };
+      return of(from) || of(to);
+    };
+    size_t sent = 0;
+    sim.pack = [&](NodeId from, NodeId to, std::string_view m) {
+      auto out = among_us(from, to) ? framed(m) : prices(from, to) ? std::string(m) : guarded(m);
+      return sent = out.size(), out;
+    };
+    sim.unpack = [&](NodeId from, NodeId to, std::string& m) { return among_us(from, to) ? unframed(sim, m, sent) : prices(from, to) || unguarded(m); };
     // With `memory` a machine never syncs. A killed program finds all it wrote. After
     // the loss of the machine nobody can tell what is missing, so nothing is used.
     bool restarted[kNodes]{};
@@ -67,8 +92,17 @@ Scenario scenario(std::string name, const Setting set) {
     auto mend = [&](NodeId i, std::string_view stored) -> size_t {
       if (i < 2 && int(mix(sim.seed(), 0xB1A + i, sim.lives(kExchange + i)) % 10) < set.blank_in_10 && sim.lives(kExchange + i)) return disks++, 0;
       if (i < 2 && set.memory && std::exchange(restarted[kExchange + i], false)) return disks++, 0;
-      sim.check(!pair::damaged(stored), "a power cut was mistaken for damage");
-      return pair::whole(stored);
+      if (pair::damaged(stored)) {  // The program refuses to start, and somebody puts in a new disk. But not for the witness.
+        sim.check(set.broken & only({Rot, Lie}), "a power cut was mistaken for damage");
+        no_witness |= i == 2;
+        return disks++, 0;
+      }
+      const size_t good = pair::whole(stored);
+      if (good < sim.told(kExchange + i)) {
+        sim.check(set.broken & only({Rot, Lie}), "what was confirmed is gone");
+        forgot++, truth.memory.forgot(i);
+      }
+      return good;
     };
     sim.add("pacer", [] { return std::make_unique<Pacer>(); });
     for (auto relay : {"line A", "line B", "repair"}) sim.add(relay, [] { return std::make_unique<Relay>(); });
@@ -76,13 +110,18 @@ Scenario scenario(std::string name, const Setting set) {
       sim.add("machine " + std::to_string(i), [&, i] {
         pair::Config c;
         if (sim.lives(kExchange + i) && sim.disk(kExchange + i).empty()) c.blank = ++disks;
-        return std::make_unique<Machine>(i, c, !set.memory);
+        return std::make_unique<Machine>(i, c, !set.memory, truth.memory.decided);
       }, [&, i](std::string_view stored) { return mend(i, stored); });
-    sim.add("witness", [] { return std::make_unique<Witness>(); }, [&](std::string_view stored) { return mend(2, stored); });
+    sim.add("witness", [&] {
+      auto w = std::make_unique<Witness>(truth.memory.decided);
+      w->stopped = no_witness;
+      return w;
+    }, [&](std::string_view stored) { return mend(2, stored); });
     sim.add("follower", [&] { return std::make_unique<Watcher>(truth); });
     for (NodeId i = 0; i < 4; i++)
-      sim.add("trader " + std::to_string(kWho[i]) + "ab"[i == 3], [&, i] { return std::make_unique<Clicker>(truth, kWho[i], u32(sim.lives(kTrade + i)), sim.seed() * 4 + i, i == 3 && set.heals ? u32(mix(sim.seed(), 0xB) % 300) : 0); });
+      sim.add("trader " + std::to_string(kWho[i]) + "ab"[i == 3], [&, i] { return std::make_unique<Clicker>(truth, kTrade + i, kWho[i], u32(sim.lives(kTrade + i)), sim.seed() * 4 + i, i == 3 && set.heals ? u32(mix(sim.seed(), 0xB) % 300) : 0); });
     while (sim.step(end)) truth.look();
+    if (truth.memory.decided) return decided++, sim.failure().empty() ? nobody_is_deceived(sim) : void();
     if (sim.failure().empty()) set.heals ? finish(sim, truth, disks) : all_have_moved(sim, truth);
   };
   return s;
@@ -160,6 +199,12 @@ std::vector<Fault> clocks_not_compared(u64 seed) {
   i64 t = 2 * kSec + some(seed, 1, kSec), quiet = t + 250 * kMs + some(seed, 2, 150 * kMs), end = t + 2 * kSec;
   return {{Kill, 4, 0, t, end, 0, 1, false, 0}, {Cut, 5, 3, t, end, 0, 1}, {Cut, 5, 1, quiet, end, 0, 1}, {Cut, 5, 2, quiet, end, 0, 1}};
 }
+// Machine 0 wins with the vote of machine 1 alone. That one's disk lied, and it loses power
+// and with it the vote. Then it wins the same term with the vote of the witness.
+std::vector<Fault> forgotten_vote(u64 seed) {
+  const i64 t = 500 * kMs + some(seed, 1, 500 * kMs), dies = t + 200 * kMs + some(seed, 2, 100 * kMs), back = dies + 200 * kMs + some(seed, 3, 400 * kMs);
+  return {{Kill, 4, 0, t, t + 100 * kUs, 0, 1}, {Split, 4, 6, t, back, 0, 1}, {Split, 5, 6, t, dies, 0, 1}, {Lie, 5, 0, t, dies + 50 * kMs, 0, 1}, {Power, 5, 0, dies, dies + 3 * kMs, 0, mix(seed, 5)}, {Split, 4, 5, dies, back, 0, 1}};
+}
 // Machine 0 is cut off after a second and stays so. The traders reach both all the time.
 std::vector<Fault> cut_off_for_good(u64) { return {{Split, 4, 5, kSec, 60 * kSec, 0, 1}, {Split, 4, 6, kSec, 60 * kSec, 0, 1}}; }
 
@@ -196,14 +241,19 @@ int main(int n, char** a) {
                   scenario("safe, orders are dropped and the lead comes back", {.aim = dropped_and_back}),
                   scenario("safe, the clocks can not be compared", {.aim = clocks_not_compared}),
                   scenario("safe, traders leave a machine that is cut off", {.aim = cut_off_for_good, .heals = false}),
+                  scenario("safe, a disk forgets the vote that decided", {.broken = only({Lie}), .aim = forgotten_vote}),
                   scenario("safe", {.mortal = kAnybody}),
                   scenario("safe, only the exchange", {.mortal = kMachines}),
                   scenario("safe, one machine may never return", {.mortal = kMachines, .stays_dead = 300}),
                   scenario("safe, any restart may bring a blank disk", {.mortal = kMachines, .blank_in_10 = 3}),
+                  scenario("safe, one disk breaks its word", {.mortal = kMachines, .broken = only({Lie, Rot})}),
+                  scenario("safe, clocks that jump", {.mortal = kAnybody, .broken = only({Jump})}),
                   scenario("safe, stored in memory only", {.mortal = kMachines, .memory = true})}) {
     failed += explore(s, o);
-    printf("  %llu takeovers, %llu programs replaced, %llu times stopped for good, %llu jumps by snapshot\n  oldest prices called good: %.1f ms\n\n", (unsigned long long)takeovers.exchange(0),
+    printf("  %llu takeovers, %llu programs replaced, %llu times stopped for good, %llu jumps by snapshot\n  oldest prices called good: %.1f ms\n", (unsigned long long)takeovers.exchange(0),
            (unsigned long long)replaced.exchange(0), (unsigned long long)stopped.exchange(0), (unsigned long long)jumps.exchange(0), double(oldest.exchange(0)) / 1e6);
+    if (const u64 times = forgot.exchange(0)) printf("  %llu times a disk forgot, %llu runs in which that decided an election: %llu machines and %llu traders stopped, %llu traders were not let in any more\n", (unsigned long long)times, (unsigned long long)decided.exchange(0), (unsigned long long)halted.exchange(0), (unsigned long long)warned.exchange(0), (unsigned long long)held.exchange(0));
+    printf("\n");
   }
   return failed;
 }

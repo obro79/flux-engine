@@ -5,6 +5,7 @@
 
 Each bug replaces one piece of text in a copy of src/. sim_safe must fail within 5,000
 runs of one of its parts. Prints how many runs that took and which check it was.
+The same for the exchange on one machine and sim_feed.
 For the program around the Node, one test of safe.py must fail.
 """
 
@@ -50,6 +51,14 @@ BUGS = [
     ("without syncs, confirms what is still inside the program", "pair_files.hpp", "    write_out();\n    if (!disk_) return;", "    if (!disk_) return;\n    write_out();"),
 ]  # fmt: skip
 
+# Of the exchange on one machine. sim_feed must fail. The last word is the fault without which it does not.
+ONE = [
+    ("a session may get the name of one that the disk forgot", VENUE, "session_mark(new_name(w))", "session_mark(next_time(w))", "a disk that lies or goes bad"),
+    ("a pile of old messages keeps old prices good", FEED, "return see_age(w.now());  // A straggler", "return;  // A straggler", "a disk that lies or goes bad"),
+    ("uses prices with a wrong checksum", "venue_proto.hpp", " && packet_crc(h, body) == h.crc;", ";", "altered messages"),
+    ("goes on when a command could not be stored", VENUE, "    w.append(bytes(c));\n", "    try {\n      w.append(bytes(c));\n    } catch (const std::runtime_error&) {\n    }\n", "a full disk"),
+]  # fmt: skip
+
 PROGRAM, DOOR = "safe.cpp", "venue_net.hpp"
 REAL = [
     ("answers before the disk has it", PROGRAM, "|| rejoin, !memory);", "|| rejoin, false);", "power"),
@@ -84,10 +93,10 @@ def plant(name, file, right, wrong, *programs):
     return box
 
 
-def found(box):
+def found(box, program="sim_safe"):
     """What failed first, and after how many runs of that part."""
     with subprocess.Popen(
-        [box / "build/sim_safe", "--runs", RUNS], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        [box / "build" / program, "--runs", RUNS], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     ) as p:
         for line in p.stdout:
             if hit := re.search(r"^(.*?)(?:: seed (\d+))? FAILS: (.*)", line):
@@ -107,12 +116,14 @@ def found_for_real(box, test):
 
 
 def main():
-    bugs = [b for b in BUGS + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
+    bugs = [b for b in BUGS + ONE + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
     missed = 0
-    for name, file, right, wrong, *test in bugs:
-        programs = ("safe", "pair", "venue", "venue_client") if test else ("sim_safe",)
+    for bug in bugs:
+        name, file, right, wrong, *test = bug
+        one = "sim_feed" if bug in ONE else "sim_safe"
+        programs = ("safe", "pair", "venue", "venue_client") if bug in REAL else (one,)
         box = plant(name, file, right, wrong, *programs)
-        said = found_for_real(box, *test) if test else found(box)
+        said = found_for_real(box, *test) if bug in REAL else found(box, one)
         shutil.rmtree(box)
         missed += not said
         print(f"{name}\n    {said or 'NOT FOUND'}", flush=True)

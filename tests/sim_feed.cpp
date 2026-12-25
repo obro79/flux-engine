@@ -310,6 +310,20 @@ Scenario both_asleep(u32 kinds) {
   };
   return s;
 }
+// The exchange starts, its disk forgets the name of that session, and half the time the next
+// name is lower. A slow receiver then gets a pile of messages that it must not use, and
+// reaches its alarm only after the pile. Its last prices grow old meanwhile.
+Scenario pile_of_old_messages(u32 kinds) {
+  Scenario s = scenario("feed, a slow receiver and a session that is gone", kinds, true);
+  s.aim = [](u64 seed) {
+    const i64 t = 500 * kMs + i64(mix(seed, 1) % u64(kSec)), gone = t + 300 * kMs + i64(mix(seed, 2) % u64(50 * kMs));
+    return std::vector<Fault>{{Kill, kExchange, 0, t, t + kMs, 0, 1, false, 0},
+                              {Lie, kExchange, 0, t, gone + 5 * kMs, 0, 1},
+                              {Power, kExchange, 0, gone, gone + kMs, 0, seed},
+                              {Slow, kWatch, 0, gone + 5 * kMs, gone + 300 * kMs, 7 * kMs + i64(mix(seed, 3) % u64(6 * kMs)), 1}};
+  };
+  return s;
+}
 }  // namespace
 
 int main(int n, char** a) {
@@ -318,7 +332,7 @@ int main(int n, char** a) {
   constexpr u32 kAll = kEverything & ~kBrokenWord, kNoPower = kAll & ~only({Power});
   int bad = 0;
   for (auto& s : {scenario("feed", kNoPower, false), scenario("feed, machines lost too", kAll, true),
-                  scenario("feed, the exchange's disk breaks its word", kAll | only({Lie, Rot}), true), scenario("feed, clocks that jump", kNoPower | only({Jump}), false), both_asleep(kNoPower)}) {
+                  scenario("feed, the exchange's disk breaks its word", kAll | only({Lie, Rot}), true), pile_of_old_messages(kNoPower | only({Lie, Rot})), scenario("feed, clocks that jump", kNoPower | only({Jump}), false), both_asleep(kNoPower)}) {
     bad += explore(s, o);
     if (s.aim && !o.seed && o.runs >= 1000 && oldest < 90 * kMs) printf("the ages are measured wrong: nobody used a price near the limit\n"), bad++;
     printf("  receivers asked for %llu repairs and jumped by snapshot %llu times, %llu traders stopped, %llu receivers wait for a session that is gone\n  oldest prices called good: %.1f ms\n\n", (unsigned long long)repairs.exchange(0),
