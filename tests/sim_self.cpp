@@ -303,6 +303,251 @@ int machines() {
   return 0;
 }
 
+// What a line does to a message, and what the other end makes of it.
+int altered() {
+  std::map<size_t, size_t> wrong_bits;
+  std::set<size_t> places, lengths;
+  const std::string sent = "0123456789abcdef";
+  for (u64 luck = 0; luck < 4000; luck++) {
+    const std::string got = alter(sent, luck);
+    CHECK(got != sent && got.size() <= sent.size());
+    if (got.size() < sent.size()) {
+      CHECK(sent.starts_with(got));
+      lengths.insert(got.size());
+      continue;
+    }
+    size_t bits = 0, at = 0;
+    for (size_t i = 0; i < sent.size() * 8; i++)
+      if ((got[i / 8] ^ sent[i / 8]) >> i % 8 & 1) bits++, at = i;
+    if (wrong_bits[bits]++, bits == 1) places.insert(at);
+  }
+  CHECK(places.size() == 128 && lengths.size() == 16 && wrong_bits.size() == 3 && wrong_bits.rbegin()->first == 3);
+  for (auto& [bits, n] : wrong_bits) CHECK(n > 700);
+
+  // Without a checksum it arrives as it is. The others arrive whole, and all of them in order.
+  std::string trace;
+  auto half = [] { return std::vector<Fault>{{Garble, 0, 1, kS, 9 * kS, 500, 1}}; };
+  World2 calm({}), noisy(half(), false, &trace);
+  calm.run(kSec), noisy.run(kSec);
+  size_t odd = 0;
+  CHECK(noisy.b.got.size() == calm.b.got.size());
+  for (size_t i = 0; i < calm.b.got.size(); i++) odd += noisy.b.got[i] != calm.b.got[i];
+  CHECK(odd > 300 && odd < 500 && noisy.sim.counts().altered == odd && noisy.sim.counts().faults[Garble] == 1 && noisy.sim.counts().lost == 0);
+  CHECK(size_t(std::count(trace.begin(), trace.end(), '\n')) > 1000 && trace.find("sends, altered, to") != trace.npos);
+  // With one, the other end drops those and no others. What is altered is all that went over the line.
+  for (bool twice : {false, true}) {
+    auto faults = half();
+    if (twice) faults.push_back({Repeat, 0, 1, 0, kSec, 1000, 2});  // The second one is as it was sent.
+    World2 checked(faults);
+    size_t dropped = 0, head = 0;
+    checked.sim.pack = [](NodeId from, NodeId to, std::string_view m) {
+      const u32 sum = crc32(m.data(), m.size(), from * 2 + to);
+      return std::string(reinterpret_cast<const char*>(&sum), 4).append(m);
+    };
+    checked.sim.unpack = [&](NodeId from, NodeId to, std::string& m) {
+      u32 sum = 0;
+      if (m.size() >= 4) memcpy(&sum, m.data(), 4), m.erase(0, 4);
+      else return dropped++, false;
+      head += std::find(calm.b.got.begin(), calm.b.got.end(), m) != calm.b.got.end();  // Only the checksum was hit.
+      if (sum != crc32(m.data(), m.size(), from * 2 + to)) return dropped++, false;
+      return true;
+    };
+    checked.run(kSec);
+    CHECK(dropped == odd && head > odd / 4);
+    std::set<std::string> got(checked.b.got.begin(), checked.b.got.end());
+    for (auto& m : got) CHECK(std::find(calm.b.got.begin(), calm.b.got.end(), m) != calm.b.got.end());
+    if (twice) CHECK(got.size() + 25 > calm.b.got.size() && checked.sim.counts().lost == 0);
+    if (!twice) CHECK(got.size() == calm.b.got.size() - odd && strays(checked.b.got) == 0 && checked.sim.counts().lost == odd);
+  }
+  return 0;
+}
+
+// Wakes every millisecond, stores a line, sends it to node 1. Notes the true time
+// and its own time before and after.
+struct Worker : Node {
+  struct Look {
+    i64 real, own;
+  };
+  Sim& sim;
+  std::vector<Look>& seen;
+  int flush_every;
+  int n = 0;
+  Worker(Sim& s, std::vector<Look>& v, int f = 0) : sim(s), seen(v), flush_every(f) {}
+  void look(World& w) { seen.push_back({sim.time(), w.now()}); }
+  void start(World& w, std::string_view) override { w.append("0123456789abcdef"), look(w), w.wake_at(w.now() + kMs); }
+  void receive(World& w, NodeId, std::string_view) override { look(w); }
+  void wake(World& w) override {
+    look(w);
+    w.append("0123456789abcdef");
+    if (flush_every && ++n % flush_every == 0) w.flush();
+    w.send(1, "x");
+    look(w);
+    w.wake_at(w.now() + kMs);
+  }
+};
+struct Run {
+  std::array<std::vector<Worker::Look>, 2> seen;
+  std::string trace;
+  Sim sim;
+  Run(std::vector<Fault> faults, int flush_every = 0, std::function<size_t(std::string_view)> mend = {}) : sim(3, std::move(faults), &trace) {
+    sim.add("a", [this, flush_every] { return std::make_unique<Worker>(sim, seen[0], flush_every); }, std::move(mend));
+    sim.add("b", [this] { return std::make_unique<Worker>(sim, seen[1]); });
+  }
+  void run(i64 until) {
+    while (sim.step(until)) {}
+  }
+  bool worked(i64 from, i64 to) const {  // Did a do anything between these two moments?
+    return std::any_of(seen[0].begin(), seen[0].end(), [&](auto& x) { return x.real > from && x.real < to; });
+  }
+};
+// a stores a line every millisecond and flushes once, at line 50.
+int lies() {
+  Fault gone = hit(Power, 0, kS, 2 * kS);
+  gone.left = Nothing;
+  const Fault lie = hit(Lie, 0, 0, kS / 2 + 20 * kMs), late = hit(Lie, 0, kS, 2 * kS);
+  for (bool lied : {false, true}) {
+    size_t told = 0;
+    World2 w(lied ? std::vector<Fault>{lie, gone} : std::vector<Fault>{late, gone}, true);
+    w.sim.before_loss = [&](NodeId) { told = w.sim.told(0); };
+    w.run(3 * kS);
+    CHECK(told == 800 && w.a.stored.size() == 2 && w.a.stored[1].size() == (lied ? 0 : 800));
+    CHECK(w.sim.counts().faults[Lie] == lied);  // One that nobody could notice does not count.
+  }
+  // Whoever mends the disk at the start can see that something is missing. After that the promise is forgotten.
+  std::vector<std::pair<size_t, size_t>> seen;
+  Sim* sim = nullptr;
+  World2 mended({lie, gone}, true, nullptr, 7, [&](std::string_view s) { return seen.push_back({sim->told(0), s.size()}), s.size(); });
+  sim = &mended.sim;
+  mended.run(2 * kS + 5 * kMs);
+  CHECK(seen == (std::vector<std::pair<size_t, size_t>>{{0, 0}, {800, 0}}) && mended.sim.told(0) == 0);
+  // The next honest flush keeps everything. And a killed program finds all it wrote, lie or not.
+  Run honest({hit(Lie, 0, 0, kS / 2), gone}, 10);
+  honest.run(kS + kMs);
+  CHECK(honest.sim.disk(0).size() > 80 * 16 && honest.sim.counts().faults[Lie] == 0);
+  World2 killed({hit(Lie, 0, 0, kSec), hit(Kill, 0, kS, 2 * kS)}, true);
+  killed.run(3 * kS);
+  CHECK(killed.a.stored[1].size() > 85 * 16 && killed.sim.counts().faults[Lie] == 0);
+  // Part of what it lied about may be there all the same.
+  size_t part = 0;
+  for (u64 luck = 0; luck < 100; luck++) {
+    World2 w({lie, {Power, 0, 1, kS, 2 * kS, 0, luck}}, true);
+    w.run(3 * kS);
+    auto& s = w.a.stored[1];
+    const bool whole = s.size() >= 800 && s.find('\0') >= 800;
+    CHECK(w.sim.counts().faults[Lie] == !whole);
+    part += !whole && !s.empty();
+  }
+  CHECK(part > 20);
+  return 0;
+}
+
+int bad_places() {
+  std::set<int> how;
+  size_t last = 0, first = 0;
+  for (u64 luck = 0; luck < 300; luck++) {
+    std::string disk(5000, 'x');
+    Fault f = hit(Rot, 0, 0, kS);
+    f.luck = luck;
+    CHECK(!spoil(disk, 0, f) && disk == std::string(5000, 'x'));  // Nothing is safe yet, so there is nothing to lose.
+    CHECK(spoil(disk, 4000, f) && disk.size() == 5000);
+    const size_t at = disk.find_first_not_of('x'), end = disk.find_last_not_of('x');
+    CHECK(at / 512 == end / 512 && end < 4000);
+    how.insert(at == end && disk[at] ? 0 : disk[at] ? 2 : 1);
+    last += at / 512 == 7, first += at / 512 == 0;
+  }
+  CHECK(how.size() == 3 && last > 30 && first > 5);
+  // The program that runs does not notice. The next one finds it, and only what was safe can go bad.
+  for (Trouble next : {Kill, Power}) {
+    World2 w({hit(Rot, 0, kS, kS + 1), hit(next, 0, 2 * kS, 3 * kS)}, true);
+    w.run(2 * kS - 1);
+    CHECK(w.sim.counts().faults[Rot] == 1 && w.sim.lives(0) == 1 && w.a.wakes.size() > 180 && w.b.got.size() > 180);
+    w.run(4 * kS);
+    std::string right;
+    for (int i = 0; i < 50; i++) right += "0123456789abcdef";
+    CHECK(w.a.stored.size() == 2 && w.a.stored[1].size() >= 800 && w.a.stored[1].substr(0, 800) != right);
+  }
+  World2 early({hit(Rot, 0, 10 * kMs, 20 * kMs)}, true);
+  early.run(kSec);
+  CHECK(early.sim.counts().faults[Rot] == 0);
+  return 0;
+}
+
+int no_room() {
+  World2 w({hit(Full, 0, kS, 5 * kS)}, true);
+  w.run(kS + 2 * kMs);
+  const size_t full = w.sim.disk(0).size();
+  CHECK(!w.sim.node(0) && full > 90 * 16 && w.sim.deaths() == 1);
+  w.run(5 * kS - 1);  // It is started again and again, and gets no further than a part of a line.
+  CHECK(w.sim.lives(0) >= 4 && w.sim.lives(0) <= 5 && w.sim.disk(0).size() - full < 5 * 16 && w.sim.disk(0).size() % 16 != 0);
+  CHECK(w.a.stored[1].size() == full && w.b.got.size() < 110);  // What it could not store it did not send.
+  w.run(kSec);
+  CHECK(w.sim.node(0) && w.sim.disk(0).size() > 400 * 16 && w.sim.counts().faults[Full] == 1);
+  World2 quiet({hit(Full, 1, kS, 5 * kS)});  // b stores nothing.
+  quiet.run(kSec);
+  CHECK(quiet.sim.lives(1) == 1 && quiet.sim.counts().faults[Full] == 0);
+  // Nor does a flush need room when there is nothing to write.
+  struct Idle : Node {
+    void start(World& w, std::string_view) override { w.wake_at(w.now() + kMs); }
+    void receive(World&, NodeId, std::string_view) override {}
+    void wake(World& w) override { w.flush(), w.wake_at(w.now() + kMs); }
+  };
+  Sim idle(1, {hit(Full, 0, 0, kSec)});
+  for (int i = 0; i < 2; i++) idle.add("idle", [] { return std::make_unique<Idle>(); });
+  while (idle.step(kSec)) {}
+  CHECK(idle.lives(0) == 1 && idle.counts().faults[Full] == 0);
+  // A flush can find it too. And a program that catches the error goes on: then that is its own bug.
+  struct Deaf : Node {
+    int threw = 0;
+    void start(World& w, std::string_view) override { w.append("early"), w.wake_at(w.now() + kS); }
+    void receive(World&, NodeId, std::string_view) override {}
+    void wake(World& w) override {
+      for (int i = 0; i < 2; i++) try {
+          i ? w.append("later") : w.flush();
+        } catch (const std::runtime_error&) {
+          threw++;
+        }
+    }
+  };
+  Sim deaf(1, {hit(Full, 0, kS / 2, kSec)});
+  for (int i = 0; i < 2; i++) deaf.add("deaf", [] { return std::make_unique<Deaf>(); });
+  while (deaf.step(kSec)) {}
+  CHECK(deaf.node<Deaf>(0)->threw == 2 && deaf.node<Deaf>(1)->threw == 0 && deaf.told(0) == 0 && deaf.told(1) == 5 && deaf.disk(0).size() < 10);
+  return 0;
+}
+
+// A clock that jumps: no time goes by, and every alarm that is set moves with it.
+int jumps() {
+  for (i64 by : {50 * kMs, -50 * kMs})
+    for (u32 calls : {0, 1, 2}) {
+      Fault f = hit(Jump, 0, kS, 2 * kS, calls);
+      f.amount = by;
+      World2 w({f}), calm({});
+      w.run(kSec), calm.run(kSec);
+      auto& t = w.a.wakes;
+      CHECK(w.sim.counts().faults[Jump] == 1 && w.sim.lives(0) == 1);
+      // Between two calls inside one piece of work, or while it sleeps. Then the alarm rings at once, or 50 ms late.
+      const i64 more = i64(t.size()) - i64(calm.a.wakes.size());
+      if (calls) CHECK(by > 0 ? w.a.longest == by : widest(t) > 45 * kMs);
+      CHECK(std::abs(more) < 60 && (by > 0 || calls || more < -40));
+      CHECK(std::abs((t.back() - t.front()) - (calm.a.wakes.back() - calm.a.wakes.front()) - by) < 3 * kMs);
+      CHECK(widest(w.b.wakes) < 3 * kMs);
+    }
+  return 0;
+}
+
+int wild() {
+  Fault f = hit(Wild, 0, kS, 2 * kS);
+  f.amount = 30;
+  World2 w({f});
+  w.run(kS / 2);
+  CHECK(!w.sim.wild(0));
+  w.run(kS + kS / 2);
+  CHECK(w.sim.counts().faults[Wild] == 0 && w.sim.wild(0) == 30 && !w.sim.wild(1) && w.sim.counts().faults[Wild] == 1);
+  w.run(2 * kS + kMs);
+  CHECK(!w.sim.wild(0));
+  return 0;
+}
+
 // Makes 40 calls in its start and in each wake.
 struct Long : Node {
   i64 start_took = 0;
@@ -387,9 +632,11 @@ int moments() {
 // What a seed is turned into.
 int chances() {
   Plan plan;
+  CHECK(!(plan.kinds & kBrokenWord) && (plan.kinds | kBrokenWord) == kEverything);  // Who does not ask gets no lying disks.
+  plan.kinds = kEverything;
   plan.stays_dead = 500;
   plan.mortal = 0b011;
-  size_t all = 0, kills = 0, at_flush = 0, deep = 0, soon_after = 0, brief = 0, cables = 0, good = 0, follow = 0, together = 0, most = 0, one_kind = 0;
+  size_t all = 0, kills = 0, at_flush = 0, deep = 0, soon_after = 0, brief = 0, cables = 0, good = 0, follow = 0, together = 0, most = 0, one_kind = 0, hidden = 0, shown = 0;
   std::array<size_t, kTroubles> kinds{};
   for (u64 seed = 1; seed <= 2000; seed++) {
     auto faults = make_faults(seed, plan, 3);
@@ -397,6 +644,9 @@ int chances() {
     most = std::max(most, faults.size());
     one_kind += faults.size() > 3 && std::all_of(faults.begin(), faults.end(), [&](auto& f) { return f.what == faults[0].what; });
     for (auto& f : faults) {
+      // A lie or a bad sector is followed by what shows it. Not the last one of a list.
+      if (f.what == Lie || f.what == Rot)
+        hidden++, shown += std::any_of(faults.begin(), faults.end(), [&](auto& x) { return x.a == f.a && (x.what == Power || (x.what == Kill && f.what == Rot)) && x.at >= f.at && x.at <= f.until; });
       CHECK(f.at >= 0 && f.at < plan.active && f.until > f.at && f.a != f.b && (f.what < Kill || f.a < 2));
       CHECK(f.until <= plan.active || (f.until == kNever && (f.what == Kill || f.what == Power)));
       kinds[f.what]++, all++;
@@ -404,20 +654,32 @@ int chances() {
       if (f.what >= Kill && f.what <= Freeze) kills++, at_flush += f.at_flush, deep += f.calls_later >= 64, soon_after += !f.at_flush && f.calls_later < 4;
       CHECK(f.b != kAnyone || f.what < Kill);
       cables += f.b == kAnyone, brief += f.until - f.at < 2 * kMs;
-      auto soon = [&](i64 after) { return f.at >= after && f.at - after < 64 * kMs; };
-      follow += std::any_of(faults.begin(), faults.end(), [&](auto& x) { return &x != &f && x.a == f.a && x.until != kNever && soon(x.until); });
-      together += std::any_of(faults.begin(), faults.end(), [&](auto& x) { return &x != &f && soon(x.at); });
     }
     CHECK(for_good <= 1);
     good += for_good;
   }
   for (size_t n : kinds) CHECK(n > all / 50);
+  Plan usual;  // Without those that always come in twos.
+  size_t these = 0;
+  for (u64 seed = 1; seed <= 2000; seed++) {
+    auto faults = make_faults(seed, usual, 3);
+    these += faults.size();
+    for (auto& f : faults) {
+      auto soon = [&](i64 after) { return f.at >= after && f.at - after < 64 * kMs; };
+      follow += std::any_of(faults.begin(), faults.end(), [&](auto& x) { return &x != &f && x.a == f.a && x.until != kNever && soon(x.until); });
+      together += std::any_of(faults.begin(), faults.end(), [&](auto& x) { return &x != &f && soon(x.at); });
+    }
+  }
+  CHECK(shown > hidden * 3 / 4);
   CHECK(at_flush > kills / 5 && at_flush < kills / 3 && deep > kills / 20 && good > 500);
   // By chance alone, 1 in 100 would follow another fault on their machine and 4 in
   // 100 would start just after another one.
-  CHECK(follow > all / 6 && together > all / 5);
+  CHECK(follow > these / 6 && together > these / 5);
   CHECK(soon_after > kills / 5 && brief > all / 4 && cables > all / 10 && cables < all / 4 && most == 10 && one_kind > 10);
-  Plan narrow;
+  Plan narrow, honest = plan;
+  honest.kinds = only({Lie, Rot});
+  for (u64 seed = 1; seed <= 200; seed++)
+    for (auto& f : make_faults(seed, honest, 3)) CHECK(f.what == Lie || f.what == Rot);  // Nothing that was ruled out, to show them either.
   narrow.most = 3, narrow.kinds = 1u << Lose | 1u << Power | 1u << Drift, narrow.longest = kUs, narrow.max_drift = 5, narrow.mortal = 0b100;
   i64 slowest = 0, fastest = 0;
   std::set<Trouble> used;
@@ -511,6 +773,11 @@ int reports() {
   Fault lost = hit(Power, 1, kS, 2 * kS, 0, true);
   lost.left = Nothing;
   CHECK(describe_fault(lost) == "at 0.100000 s for 100.000000 ms, lose machine, node 1, just before flush 1 from then, leaves nothing of what was not flushed");
+  Fault jump = hit(Jump, 0, kS, 2 * kS), wild = hit(Wild, 0, kS, kNever), bits{Garble, 0, 1, kS, 2 * kS, 20, 1};
+  jump.amount = -3 * kMs, wild.amount = 12;
+  CHECK(describe_fault(jump) == "at 0.100000 s for 100.000000 ms, clock jumps, node 0, by -3.000000 ms, at once");
+  CHECK(describe_fault(wild) == "at 0.100000 s for good, program runs wild, node 0, 12 messages at a time");
+  CHECK(describe_fault(bits) == "at 0.100000 s for 100.000000 ms, alter messages, 0 to 1, 20 in 1000");
   CHECK(!run_once(of("empty", [](Sim&) {}), 1, {}).failure.empty());  // A body that forgot to step.
   return 0;
 }
@@ -565,44 +832,6 @@ int shrinks() {
   return 0;
 }
 
-// Wakes every millisecond, stores a line, sends it to node 1. Notes the true time
-// and its own time before and after.
-struct Worker : Node {
-  struct Look {
-    i64 real, own;
-  };
-  Sim& sim;
-  std::vector<Look>& seen;
-  int flush_every;
-  int n = 0;
-  Worker(Sim& s, std::vector<Look>& v, int f = 0) : sim(s), seen(v), flush_every(f) {}
-  void look(World& w) { seen.push_back({sim.time(), w.now()}); }
-  void start(World& w, std::string_view) override { w.append("0123456789abcdef"), look(w), w.wake_at(w.now() + kMs); }
-  void receive(World& w, NodeId, std::string_view) override { look(w); }
-  void wake(World& w) override {
-    look(w);
-    w.append("0123456789abcdef");
-    if (flush_every && ++n % flush_every == 0) w.flush();
-    w.send(1, "x");
-    look(w);
-    w.wake_at(w.now() + kMs);
-  }
-};
-struct Run {
-  std::array<std::vector<Worker::Look>, 2> seen;
-  std::string trace;
-  Sim sim;
-  Run(std::vector<Fault> faults, int flush_every = 0, std::function<size_t(std::string_view)> mend = {}) : sim(3, std::move(faults), &trace) {
-    sim.add("a", [this, flush_every] { return std::make_unique<Worker>(sim, seen[0], flush_every); }, std::move(mend));
-    sim.add("b", [this] { return std::make_unique<Worker>(sim, seen[1]); });
-  }
-  void run(i64 until) {
-    while (sim.step(until)) {}
-  }
-  bool worked(i64 from, i64 to) const {  // Did a do anything between these two moments?
-    return std::any_of(seen[0].begin(), seen[0].end(), [&](auto& x) { return x.real > from && x.real < to; });
-  }
-};
 // A freeze lasts until its end, whatever comes after it: also when it still waits
 // for its moment as a second fault comes, or comes while the program is down.
 int freezes() {
@@ -737,18 +966,21 @@ int promises() {
   std::set<u64> luck;
   std::map<std::pair<NodeId, NodeId>, size_t> links;
   size_t faults = 0, linked = 0;
-  i64 worst_delay = 0, slowest = 0, last = 0, least = 1000, most = 0;
+  i64 worst_delay = 0, slowest = 0, last = 0, least = 1000, most = 0, back = 0, ahead = 0;
   Plan plan;
+  plan.kinds = kEverything;
   for (u64 seed = 1; seed <= 2000; seed++)
     for (auto& f : make_faults(seed, plan, 4)) {
       faults++, luck.insert(f.luck), last = std::max(last, f.at);
       if (f.b != kAnyone && f.what < Kill) links[{f.a, f.b}]++, linked++;
       if (f.what == Delay) worst_delay = std::max(worst_delay, f.amount);
       if (f.what == Slow) slowest = std::max(slowest, f.amount);
-      if (f.what == Lose) least = std::min(least, f.amount), most = std::max(most, f.amount);
+      if (f.what == Jump) back = std::min(back, f.amount), ahead = std::max(ahead, f.amount);
+      if (f.what == Lose || f.what == Garble) least = std::min(least, f.amount), most = std::max(most, f.amount);
     }
   CHECK(luck.size() == faults && links.size() == 12);
   for (auto& [link, n] : links) CHECK(n > linked / 24);  // Twelve links, about equally often.
+  CHECK(back < -700 * kMs && ahead > 700 * kMs && back >= -plan.max_jump - 1 && ahead <= plan.max_jump + 1);
   CHECK(worst_delay > 450 * kMs && slowest > 18 * kMs && least < 50 && most > 950 && last > plan.active * 9 / 10);
   return 0;
 }
@@ -830,7 +1062,7 @@ int options() {
 
 int main() {
   name_seed_on_crash();
-  int bad = links() + independent() + storage() + machines() + moments() + chances() + reports() + repeatable() + shrinks() + freezes() + promises() + options();
+  int bad = links() + altered() + independent() + storage() + lies() + bad_places() + no_room() + jumps() + wild() + machines() + moments() + chances() + reports() + repeatable() + shrinks() + freezes() + promises() + options();
   if (!bad) printf("simulator checks passed\n");
   return bad;
 }
