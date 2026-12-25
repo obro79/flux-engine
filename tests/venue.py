@@ -202,9 +202,12 @@ class Rig:
         return (self.dir / "stderr").read_text()[-2000:]
 
     def audit(self):
-        """Replays the log from nothing, with the exchange gone. The replay also checks every snapshot there is."""
-        self.bring_back()
-        command = [self.build / "venue", "--dir", self.dir / "log", "--audit", self.dir / "truth", *self.options]
+        """Replays the log from nothing, with the exchange gone. The replay also checks every snapshot there is.
+        safe_rig.py and live.py call this with less than a Rig: only `dir` and `build`."""
+        if getattr(self, "graves", None):
+            self.bring_back()
+        options = getattr(self, "options", ())
+        command = [self.build / "venue", "--dir", self.dir / "log", "--audit", self.dir / "truth", *options]
         out = subprocess.run([str(x) for x in command], capture_output=True, text=True)
         assert out.returncode == 0, out.stderr
         read = lambda name: (self.dir / f"truth.{name}").read_bytes()  # noqa: E731
