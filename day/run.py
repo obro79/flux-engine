@@ -197,7 +197,8 @@ class Breaker(threading.Thread):
         self.todo = []  # A heap of (when, number, what to do).
         self.waiting = 0  # Groups that have not begun.
         self.open = []  # What is broken now, and what hangs on it. Prices do not count.
-        self.done = []  # A dict for each fault that was tried, in order.
+        self.done = []  # A dict for each program that was hit, and each loss of prices, in order.
+        self.tried = 0  # Lines of the scenario that had their turn.
         self.over, self.error = False, None
         for group in groups:
             self.add(group, run.due(group[0].at))
@@ -240,6 +241,7 @@ class Breaker(threading.Thread):
                 for f in group:
                     self.note(f, asked, "nobody", end=now, why="the two copies never held the same log again")
                 self.waiting -= 1
+                self.tried += len(group)
                 return
             self.open += group
         at = now
@@ -263,6 +265,7 @@ class Breaker(threading.Thread):
         self.run_.changed()
 
     def do(self, f, asked):
+        self.tried += 1
         if f.what == "lose":
             return self.lose(f, asked)
         leader = self.machines.leader()
@@ -532,7 +535,7 @@ class Run:
                 doubts.append(f"nothing shows that this happened: {n['line']}. {n.get('why', '')}".strip(". "))
             elif not n["orders_due"] and n["what"] != "lose":
                 doubts.append(f"no order was due while this lasted: {n['line']}")
-        if missing := len(self.plan.faults) - len({id(n) for n in self.breaker.done if n["first"]}):
+        if missing := len(self.plan.faults) - self.breaker.tried:
             doubts.append(f"{missing} of the planned faults did not come")
         late = self.lateness(names, heard, sent)
         if late["part"] > LATE_PART:
