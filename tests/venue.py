@@ -29,26 +29,31 @@ import time
 import zlib
 from pathlib import Path
 
+import reference
+import reference_match
+
 BUILD = Path(__file__).parent.parent / "build"
-COMMAND = struct.Struct("<qQQqIIHBBI")  # t id target program price qty trader act side magic
-REPORT = struct.Struct("<QqQQqQqqIIHBBBBH")
-CHANGE = struct.Struct("<BBBBIQIIq")
-PACKET = struct.Struct("<IIQqqQqqB3sI")  # magic count first session previous since sent asked kind zero crc
+COMMAND = struct.Struct("<qQQqIIHBBHH")  # t id target program price qty trader act side stock magic
+REPORT = struct.Struct("<QqQQqQqqIIHHBBBBH6x")
+CHANGE = struct.Struct("<BBBBIQIHHq")  # kind side last zero price qty orders stock zero t
+PACKET = struct.Struct("<IIQqqQqqQB3sI")  # magic count first session previous since sent asked spot kind zero crc
 Report = collections.namedtuple(
     "Report",
-    "number t order request program qty session previous price open trader what why side maker magic",
+    "number t order request program qty session previous price open trader stock what why side maker magic",
 )
-assert (COMMAND.size, REPORT.size, CHANGE.size, PACKET.size) == (48, 80, 32, 64)
-MAGIC = 0x31444D43
+assert (COMMAND.size, REPORT.size, CHANGE.size, PACKET.size) == (48, 88, 32, 72)
+MAGIC, PACKET_MAGIC = 0x3243, 0x32544B50
+LAST_STOCK, MOST_ORDERS = 2**14 - 1, 2**22
 LIMIT, MARKET, IOC, POST_ONLY, CANCEL, REPLACE, LOGIN, BEGIN = range(8)
 ACCEPTED, TRADED, CANCELED, REPLACED, REJECTED, _, WELCOME, REFUSED = range(8)
-BAD_COMMAND = 7
+BAD_COMMAND, UNKNOWN_STOCK = 7, 17
+HEARTBEAT, SNAPSHOT, ASK_SNAPSHOT = 1, 2, 4
 ALREADY_DONE, NUMBER_GAP, NOT_LOGGED_IN, UNKNOWN_REPORT, TOO_MANY_TRADES, TAKEN_OVER = range(11, 17)
 MOST_CONNECTIONS, MOST_TRADES = 512, 1000
 
 
-def command(act, number, who, price=5000, qty=1, side=0, target=0, program=0):
-    return COMMAND.pack(0, number, target, program, price, qty, who, act, side, MAGIC)
+def command(act, number, who, price=5000, qty=1, side=0, target=0, program=0, stock=1):
+    return COMMAND.pack(0, number, target, program, price, qty, who, act, side, stock, MAGIC)
 
 
 def call(port, who=0, buffer=None):
@@ -135,7 +140,7 @@ def free_ports(n):
 
 
 class Rig:
-    def __init__(self, build):
+    def __init__(self, build, options=()):
         self.dir, self.build = Path(tempfile.mkdtemp(prefix="flux-venue-")), build
         self.port, *others = free_ports(4)
         self.ports = ["--port", self.port]
@@ -143,7 +148,7 @@ class Rig:
             self.ports += [name, port]
         self.errors = open(self.dir / "stderr", "w")
         self.watchers = {}
-        self.options = ()  # For the exchange, at every start, and for the replay.
+        self.options = options  # For the exchange, at every start, and for the replay.
         self.graves, self.closed = None, False
         self.start()
 
@@ -241,11 +246,41 @@ def replay(rig, options=()):
     return json.loads(out.stdout)
 
 
+def by_reference(rig):
+    """What the commands in the log mean, worked out again in Python (reference_match.py shares no code with the
+    core). Every report, every change of prices and the books of all stocks have to be the same."""
+    core, reports, changes = reference_match.Exchange(MOST_ORDERS), collections.defaultdict(list), []
+    for c in sorted(c for who, cs in rig.commands.items() if who for c in cs):  # By time. No two have the same.
+        core.apply(c)
+        public = []
+        for e in core.said:
+            order, request, qty, price, open, trader, what, why, side, maker, stock = e
+            if what == reference_match.LEVEL:
+                public.append([0, side, 0, 0, price, qty, open, stock, 0, c[0]])
+                continue
+            reports[trader].append(e)
+            if what == TRADED and not maker:
+                public.append([1, side, 0, 0, price, qty, 0, stock, 0, c[0]])
+        if public:
+            public[-1][2] = 1
+        changes += [CHANGE.pack(*x) for x in public]
+    for who, mine in rig.reports.items():
+        heard = [(r.order, r.request, r.qty, r.price, r.open, r.trader, r.what, r.why, r.side, r.maker, r.stock) for r in mine]
+        assert heard == reports.pop(who), f"trader {who} was told something else than the rules say"
+    assert not any(reports.values()), "a trader has no reports"
+    assert b"".join(changes) == rig.changes, "the changes of prices are not what the rules say"
+    book = [[stock, side, price, sum(o.open for o in line)] for (stock, side, price), line in core.waiting.items()]
+    assert sorted(book) == rig.book, "the books are not what the rules say"
+    return {"stocks_with_orders": len({x[0] for x in book}), "prices": len(book), "orders": len(core.orders)}
+
+
 class Trader(threading.Thread):
     """Sends random orders and remembers all it was told. Reconnects by itself."""
 
-    def __init__(self, port, who, seed, count):
+    def __init__(self, port, who, seed, count, stocks=5):
         super().__init__(daemon=True)
+        self.stocks = stocks if isinstance(stocks, range) else range(LAST_STOCK - stocks + 1, LAST_STOCK + 1)
+        self.stock_of = [0]  # For each command, starting at 1.
         self.ports = port if isinstance(port, list) else [port]  # More than one: tries the next after each trouble.
         self.who, self.count, self.patience = who, count, 5
         self.program = seed * 1000 + who
@@ -299,7 +334,10 @@ class Trader(threading.Thread):
         side = r.randint(0, 1)
         price = 0 if act == MARKET else 5000 + r.randint(0, 20) - (5 if side else 15)
         target = max(0, number - r.randint(1, 20)) if act in (CANCEL, REPLACE) else 0
-        return command(act, number, self.who, price, r.randint(0, 50), side, target, self.program)
+        # A cancel for the wrong stock now and then. It has to do nothing.
+        stock = self.stock_of[target] if target and r.random() < 0.95 else r.choice(self.stocks)
+        self.stock_of.append(stock)
+        return command(act, number, self.who, price, r.randint(0, 50), side, target, self.program, stock)
 
     def next(self):
         while len(self.data) < REPORT.size:
@@ -344,8 +382,8 @@ class Trader(threading.Thread):
                 assert qty - done == r.qty or r.why == 4, f"canceled the wrong amount: {r}"
 
 
-def play(rig, rnd, count, during, traders=3):
-    crowd = [Trader(rig.port, 1 + i, rnd.randint(1, 10**6), count) for i in range(traders)]
+def play(rig, rnd, count, during, traders=3, stocks=5):
+    crowd = [Trader(rig.port, 1 + i, rnd.randint(1, 10**6), count, stocks) for i in range(traders)]
     for t in crowd:
         t.start()
     while any(t.is_alive() for t in crowd):
@@ -553,6 +591,10 @@ def rude(rig, rnd):
         assert (r.request, r.what, r.why) == (number, REJECTED, BAD_COMMAND), r
         say(b, act, number, program=2)
         assert hear(b).why == ALREADY_DONE
+    for number, stock in ((5, 0), (6, LAST_STOCK + 1), (7, 65535)):  # Stocks that do not exist. It says so and goes on.
+        b.sendall(command(LIMIT, number, 9, program=2, stock=stock))
+        r = hear(b)
+        assert (r.request, r.what, r.why, r.stock) == (number, REJECTED, UNKNOWN_STOCK, stock), r
     for nonsense in (command(LIMIT, 1, 0), command(LOGIN, 0, 0), command(BEGIN, 1, 256), rnd.randbytes(4000)):
         c = call(rig.port)
         c.sendall(nonsense)
@@ -562,8 +604,142 @@ def rude(rig, rnd):
     say(lazy, LOGIN, 0, who=1)
     crowd = play(rig, rnd, 20_000, lambda: time.sleep(0.05))
     truth = settle(rig, crowd)
-    assert len(rig.commands[0]) == 2 and len(rig.commands[9]) == 4, "a session mark that the exchange did not write"
+    assert len(rig.commands[0]) == 2 and len(rig.commands[9]) == 7, "a session mark that the exchange did not write"
     return truth
+
+
+def stocks(rig, rnd):
+    """10,000 stocks. The exchange is killed again and again, packets are lost on both lines, and followers join late
+    with a snapshot in parts. At the end the books of all stocks are the same everywhere, also in Python."""
+    rig.kill()
+    # So few changes are kept that whoever was away needs a snapshot.
+    rig.options = ("--snapshot-ms", 50, "--keep-changes", 3000, "--keep-reports", 10**9)
+    rig.start()
+    rig.watch("clean")
+    rig.watch("lossy", "--lose-a", 100, "--lose-b", 100, "--lose-both", 50)
+    kills = 0
+
+    def during():
+        nonlocal kills
+        time.sleep(rnd.uniform(0.2, 0.6))
+        if len(rig.watchers) < 6:
+            rig.watch(f"late_{len(rig.watchers)}", "--lose-both", 20)
+        for p in rig.watchers.values():  # One of them sleeps for a while.
+            p.send_signal(signal.SIGCONT)
+        rnd.choice(list(rig.watchers.values())).send_signal(signal.SIGSTOP)
+        rig.kill()
+        kills += 1
+        rig.start()
+
+    crowd = play(rig, rnd, 80_000, during, traders=4, stocks=range(1, 10_001))
+    for p in rig.watchers.values():
+        p.send_signal(signal.SIGCONT)
+    rig.ready()
+    time.sleep(0.5)  # Until the new session has begun, the repair service does not answer.
+    asked, parts = ask_snapshot(call(rig.ports[3]))
+    truth = settle(rig, crowd)
+    assert asked == rig.book, "the repair service has other books"
+    truth |= by_reference(rig)
+    assert truth["stocks_with_orders"] > 9_000 and parts > 2 and truth["snapshots"], truth
+    assert sum(w["jumps"] for w in truth["watchers"].values()) > 0, "nobody needed a second snapshot"
+    return {"kills": kills, "parts": parts, **truth}
+
+
+def shards(rig, rnd):
+    """Three programs side by side, each with its own stocks, log, ports and price lines. One is killed and stays
+    away for a while. The other two trade on as if nothing had happened, and it goes on where it was."""
+    rigs, everything = [rig], ("--keep-reports", 10**9)
+    try:
+        rig.ready()
+        rig.kill()
+        rig.options = everything
+        rig.start()
+        while len(rigs) < 3:
+            rigs.append(Rig(rig.build, everything))
+        crowds = []
+        for i, r in enumerate(rigs):
+            r.ready()
+            r.watch("follower")
+            own = range(1 + 5000 * i, 5001 + 5000 * i)
+            # The same trader numbers everywhere: they mean nothing to another shard.
+            crowds.append([Trader(r.port, 1 + k, rnd.randint(1, 10**6), 10**9, own) for k in range(2)])
+        for t in sum(crowds, []):
+            t.start()
+        done = lambda: [sum(t.answered for t in crowd) for crowd in crowds]  # noqa: E731
+        time.sleep(1)
+        gained = []
+        for _ in range(3):
+            rigs[0].kill()
+            time.sleep(0.2)  # What was already on its way is heard.
+            before = done()
+            time.sleep(1)
+            after = done()
+            assert after[0] == before[0], "a dead shard answered"
+            assert all(b > a + 100 for a, b in zip(before[1:], after[1:], strict=True)), f"a shard stopped with another one: {before} {after}"
+            gained.append([b - a for a, b in zip(before, after, strict=True)])
+            rigs[0].start()
+            end = time.time() + 10
+            while done()[0] < after[0] + 100:
+                assert time.time() < end, f"it did not go on: {rigs[0].log()}"
+                time.sleep(0.01)
+            time.sleep(0.3)
+        for t in sum(crowds, []):
+            t.count = len(t.asked) + 200
+        for t in sum(crowds, []):
+            t.join(30)
+            assert not t.is_alive() and not t.error, t.error
+        said = []
+        for i, (r, crowd) in enumerate(zip(rigs, crowds, strict=True)):
+            truth = settle(r, crowd) | by_reference(r)
+            assert {x[0] for x in r.book} <= set(range(1 + 5000 * i, 5001 + 5000 * i)), "a stock is in the wrong shard"
+            assert len(r.commands[0]) == (5 if i == 0 else 1), "a shard that nobody killed started again"
+            said.append({k: truth[k] for k in ("commands", "stocks_with_orders", "orders")})
+        return {"answered_while_one_was_dead": gained, "shards": said}
+    finally:
+        for r in rigs[1:]:
+            r.close(False)
+
+
+def old_command(c):
+    """The same command as it was before there were stocks: one long magic number at the end."""
+    return c[:44] + (0x31444D43).to_bytes(4, "little")
+
+
+def version_1(rig, rnd):
+    """A log, a snapshot and clients from before there were stocks. All are refused, the log with a clear message,
+    and it stays as it was."""
+    rig.ready()
+    for port, text in ((rig.port, old_command(command(LOGIN, 0, 1))), (rig.ports[3], (0x31544B50).to_bytes(4, "little") + bytes(60))):
+        s = call(port)
+        s.sendall(text)
+        assert gone(s), "an old client was answered"
+    assert "from before there were stocks" in rig.log(), rig.log()
+    rig.kill()
+    rig.options = ("--snapshot-ms", 0)
+    rig.start()
+    rig.ready()
+    s = call(rig.port, 1)
+    for at in range(1, 15_001, 100):  # More than a file holds.
+        s.sendall(b"".join(command(LIMIT, i, 1) for i in range(at, at + 100)))
+        answers(s, 100)
+    log = rig.dir / "log"
+    end = time.time() + 10
+    while not list(log.glob("*.snapshot")) and time.time() < end:
+        time.sleep(0.01)
+    rig.kill()
+    records = list(reference.records(log, "V"))
+    for f in log.glob("V-*"):
+        f.unlink()
+    with open(log / "V-00000001.log", "wb") as f:
+        for r in records:
+            f.write(reference.record(old_command(r[-1]), *r[:7]))
+        f.truncate(4 << 20)  # With room to go on.
+    before = (log / "V-00000001.log").read_bytes()
+    for more in ((), ("--snapshots", "no")):
+        rig.start(*more)
+        assert rig.venue.wait(10) == 1 and "this log is from before there were stocks" in rig.log(), rig.log()
+        assert (log / "V-00000001.log").read_bytes() == before, "it changed a log that it can not read"
+    return {"records": len(records)}
 
 
 def crowd(rig, rnd):
@@ -617,20 +793,41 @@ def crowd(rig, rnd):
     }
 
 
-def question(kind, first=0, count=0, session=0):
-    h = [0x31544B50, count, first, session, 0, 0, 1, 0, kind, b"\0\0\0", 0]
+def question(kind, first=0, count=0, session=0, spot=0):
+    h = [PACKET_MAGIC, count, first, session, 0, 0, 1, 0, spot, kind, b"\0\0\0", 0]
     h[-1] = zlib.crc32(PACKET.pack(*h))
     return PACKET.pack(*h)
 
 
+def ask_snapshot(s):
+    """All books, asked for in as many parts as it takes. As [stock, side, price, quantity]. And the number of parts."""
+    book, spot, session, parts = [], 0, 0, 0
+    while True:
+        s.sendall(question(ASK_SNAPSHOT, session=session, spot=spot))
+        _, count, _, session, _, _, _, _, begins, kind, _, _ = PACKET.unpack(read(s, PACKET.size))
+        assert kind == SNAPSHOT and begins == spot, "the answer is for another question"
+        part = [CHANGE.unpack(x) for x in batched(read(s, count * CHANGE.size), CHANGE.size)]
+        book += [[c[7], c[1], c[4], c[5]] for c in part]
+        parts += 1
+        if not part or part[-1][2]:
+            return book, parts
+        stock, side, price, _ = book[-1]
+        spot = (stock << 32 | side << 30 | price) + 1
+
+
+def batched(data, size):
+    return (data[i : i + size] for i in range(0, len(data), size))
+
+
 def flood(rig, rnd, levels=60_000):
-    """Clients ask for snapshots, some for thousands of them, and read none. Others ask politely."""
+    """Clients ask for snapshots, some for thousands of them, and read none. Others ask politely, for all of the
+    15 parts. Meanwhile a trader's orders are answered as always."""
     # A small rented Mac has no network memory for 400 of them. TCP then waits up to 20 s to try again.
     many = 100 if sys.platform == "darwin" and os.environ.get("CI") else 400
     rig.ready()
     s = call(rig.port, 1)
     for at in range(0, levels, 1000):
-        s.sendall(b"".join(command(LIMIT, at + i + 1, 1, price=1 + at + i) for i in range(1000)))
+        s.sendall(b"".join(command(LIMIT, at + i + 1, 1, price=1 + at + i, stock=1 + i % 10) for i in range(1000)))
         answers(s, 1000)
 
     def memory():
@@ -647,19 +844,19 @@ def flood(rig, rnd, levels=60_000):
             while True:
                 try:
                     self.sock.settimeout(20)
-                    self.sock.sendall(question(4))
-                    read(self.sock, PACKET.size + levels * CHANGE.size)
+                    book, parts = ask_snapshot(self.sock)
+                    assert (len(book), parts) == (levels, 15) and book == sorted(book)
                     return (time.time() - t) * 1000
                 except (AssertionError, ConnectionError):
                     self.sock = call(rig.ports[3])
 
     polite = Polite()
-    alone, before, waits = min(polite.ask() for _ in range(5)), memory(), []
-    # One answer for each would be 760 MB. Small buffers, because the machine's network memory is shared.
+    alone, before, waits, orders = min(polite.ask() for _ in range(5)), memory(), [], []
+    # Small buffers, because the machine's network memory is shared.
     bad = [call(rig.ports[3], buffer=8192) for _ in range(many)]
     late = Polite()
     for b in bad:
-        b.sendall(question(4))
+        b.sendall(question(ASK_SNAPSHOT))
     last_in_line = late.ask()  # Everyone else came first and asked first.
     # Up to 400 answers for people who are cut off after 50 ms, 33 at a time, and the work of making them.
     assert last_in_line < 1500 + len(bad) * alone, f"who came last waited {last_in_line:.0f} ms"
@@ -668,25 +865,29 @@ def flood(rig, rnd, levels=60_000):
     bad = []
     for _ in range(many // 2):
         b = call(rig.ports[3], buffer=8192)
-        b.sendall(question(4))
-        read(b, PACKET.size + levels * CHANGE.size)  # The exchange must not keep the room this took.
+        ask_snapshot(b)  # The exchange must not keep the room this took.
         polite.ask()
         bad.append(b)
     most, began = memory(), time.time()
     for b in bad:
         try:
-            b.sendall(question(4) * 1000)
+            b.sendall(question(ASK_SNAPSHOT) * 1000)
         except OSError:  # On a slow machine the first ones were silent for too long meanwhile.
             pass
     while time.time() - began < 2:
         waits.append(polite.ask())
+        t = time.time()
+        s.sendall(command(CANCEL, levels + len(orders) + 1, 1))  # Of nothing, so the books stay the same.
+        answers(s, 1)
+        orders.append((time.time() - t) * 1000)
         most = max(most, memory())
         time.sleep(0.01)
     assert most - before < 200, f"the exchange grew from {before} to {most} MB"
     middle = statistics.median(waits)
     assert middle < 300, f"a polite client waited {middle:.0f} ms"
+    assert statistics.median(orders) < 20, f"an order took {statistics.median(orders):.0f} ms"
     show = {"alone": alone, "last_in_line": last_in_line, "median": middle, "worst": max(waits)}
-    return {"memory_mb": [before, most], "polite_ms": {k: round(v, 1) for k, v in show.items()}}
+    return {"memory_mb": [before, most], "polite_ms": {k: round(v, 1) for k, v in show.items()}, "order_ms": round(statistics.median(orders), 2)}
 
 
 SPAM = """
@@ -784,7 +985,7 @@ def forgotten(rig, rnd):
     rig.ready()
     s = call(rig.port, 1)
     for at in range(1, 2001, 100):  # Far fewer at once than are kept.
-        s.sendall(b"".join(command(LIMIT if i <= 30 else CANCEL, i, 1, price=i) for i in range(at, at + 100)))
+        s.sendall(b"".join(command(LIMIT if i <= 30 else CANCEL, i, 1, price=i, stock=1 + i % 30 * 500) for i in range(at, at + 100)))
         answers(s, 100)
     options = ("--role", "move", "--trader", 1, "--count", 10)
     stops = rig.run("venue_client", *options, stdout=subprocess.PIPE, text=True)
@@ -958,7 +1159,7 @@ def sweep(rig, rnd, orders=300_000):
     return {"taken_between": between, "median_ms": middle, "worst_ms": {k: round(max(v), 1) for k, v in waits.items()}}
 
 
-ALL = (kill, snapshot, lose, rude, hung, forgotten, other_options, power, crowd, spam, flood, sweep)
+ALL = (kill, snapshot, lose, stocks, shards, version_1, rude, hung, forgotten, other_options, power, crowd, spam, flood, sweep)
 TESTS = {test.__name__: test for test in ALL}
 
 if __name__ == "__main__":

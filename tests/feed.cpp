@@ -8,7 +8,7 @@
 
 #include "feed.hpp"
 #include "venue.hpp"
-#include "venue_net.hpp"
+#include "venue_io.hpp"
 using namespace flux;
 
 #define CHECK(x) \
@@ -28,9 +28,25 @@ struct Random {
 };
 struct Crash {};
 constexpr u32 kRoom = 8192;
+constexpr u16 kLastStock = kStocks - 1;
 u64 all_kills = 0, all_jumps = 0, all_lost = 0, all_refused = 0, all_halves = 0, all_taken_over = 0, all_gone_on = 0;
 
+// All prices with orders, as text would be: the same books give the same list.
+using Books = std::vector<std::tuple<u16, u8, u32, u64>>;
+Books books_of(const Matcher& m) {
+  Books all;
+  m.each_level_from(0, [&](u16 stock, u8 side, u32 price, u64 qty, u32) { return all.emplace_back(stock, side, price, qty), true; });
+  return all;
+}
+Books books_of(const FeedNode& f) {
+  Books all;
+  f.each_level([&](u16 stock, u8 side, u32 price, u64 qty) { all.emplace_back(stock, side, price, qty); });
+  for (auto [stock, side, price, qty] : all) CHECK(f.qty(stock, side, price) == qty);
+  return all;
+}
+
 struct Watcher : FeedNode {
+  Watcher() : FeedNode(kRoom) {}
   std::vector<std::pair<u64, Md>> got;
   std::vector<u64> goods;  // The last change in the book, each time it was called good.
   u64 expect = 0;  // 0 until the first snapshot.
@@ -51,21 +67,22 @@ struct Watcher : FeedNode {
   }
   void on_book(World&) override {
     CHECK(good());
-    CHECK(!best(0) || !best(1) || best(0) < best(1));
+    const u16 stock = got.empty() ? 1 : got.back().second.stock;
+    CHECK(!best(stock, 0) || !best(stock, 1) || best(stock, 0) < best(stock, 1));
     books++;
   }
 };
 struct Clicker : TraderNode {  // One life of a trader's program. It starts knowing nothing.
   u16 who;
   Random rnd;
-  u32 left, width;
+  u32 left, width, stocks;
   bool over = false, refused = false;  // Dead or stopped. Refused: because the exchange lost what it was told.
   i64 program = 0;
   std::vector<Command> asked;
   std::vector<Report> told;
   bool may_miss = false;  // Goes on without reports that are gone.
   u64 missed = 0;         // This many. So told begins with the one after.
-  Clicker(u16 w, u64 s, u32 n, u32 wide) : TraderNode(w), who(w), rnd{s}, left(n), width(wide) {}
+  Clicker(u16 w, u64 s, u32 n, u32 wide, u32 of = 1) : TraderNode(w), who(w), rnd{s}, left(n), width(wide), stocks(of) {}
   void start(World& w, std::string_view s) override { program = w.now(), TraderNode::start(w, s); }
   void on_report(World&, const Report& r) override {
     CHECK(r.number == missed + told.size() + 1);
@@ -85,7 +102,12 @@ struct Clicker : TraderNode {  // One life of a trader's program. It starts know
     c.side = u8(rnd.below(2));
     c.price = 1000 + u32(rnd.below(width)) - (c.side ? width / 4 : width * 3 / 4);
     c.qty = c.act == Act::Market ? 5000 : 1 + u32(rnd.below(50));  // Enough to take the whole other side.
-    if (!asked.empty()) c.target = asked[asked.size() - 1 - rnd.below(std::min<size_t>(asked.size(), 10))].id;
+    c.stock = u16(kLastStock - rnd.below(stocks));
+    if (!asked.empty()) {
+      const Command& old = asked[asked.size() - 1 - rnd.below(std::min<size_t>(asked.size(), 10))];
+      c.target = old.id;
+      if (c.act >= Act::Cancel && rnd.below(20)) c.stock = old.stock;  // Else perhaps the wrong one.
+    }
     c.id = submit(w, c);
     asked.push_back(c);
   }
@@ -127,6 +149,8 @@ struct Pretend {
   u64 lost = 0;
   int newcomers = 0, lives = 0;
   u32 width = 20;       // Of the prices traders use.
+  u32 stocks = 1;       // How many they trade.
+  u32 part = kMaxAsk;   // Prices in one part of a snapshot.
   u16 traders = 0;      // Numbers handed out.
   NodeId next_id = 40;  // A new connection has a higher number than any before.
   size_t followed = 0, before = 0;  // `before`: in the log when the repair service started.
@@ -142,7 +166,7 @@ struct Pretend {
     n->start(*seat[id], s);
   }
   void add_trader(u16 who, u32 orders) {
-    auto& c = clickers[next_id] = std::make_unique<Clicker>(who, rnd.next() | 1, orders, width);
+    auto& c = clickers[next_id] = std::make_unique<Clicker>(who, rnd.next() | 1, orders, width, stocks);
     c->may_miss = true;
     add(next_id++, c.get());
   }
@@ -263,7 +287,7 @@ struct Pretend {
         size_t keep = flushed + rnd.below((stored.size() - flushed) / sizeof(Command) + 1) * sizeof(Command);
         lost += (stored.size() - keep) / sizeof(Command);
         stored.resize(keep);
-        repair = std::make_unique<RepairNode>(1 << 16, kRoom);
+        repair = std::make_unique<RepairNode>(1 << 16, kRoom, part);
         node[kRepair] = repair.get();
         followed = 0, before = stored.size() / sizeof(Command);
         if (rnd.below(2)) clock_base = -clock + 5'000'000;  // Its clock starts again too, so names go down.
@@ -287,8 +311,10 @@ void world(bool print) {
   // Messages that come twice would let an old no pass for a new one. A connection never does that.
   if (!p.repeat && p.rnd.below(2)) p.reports = 100;
   p.width = u32(pick({20, 20, 200}));  // Wide: one order can take so many prices that its changes fill several packets.
+  p.stocks = u32(pick({1, 3, 3, 3000}));
+  p.part = u32(pick({7, 50, kMaxAsk}));  // Small: a snapshot is many answers, and people trade meanwhile.
   // A tiny memory for changes forces some followers to be too far behind.
-  p.repair = std::make_unique<RepairNode>(size_t(pick({256, 1 << 16})), kRoom);
+  p.repair = std::make_unique<RepairNode>(size_t(pick({256, 1 << 16})), kRoom, p.part);
   p.add(kRepair, p.repair.get());
   i64 none = 0;
   p.attempt([&] { p.bring_up(); }, none);
@@ -331,15 +357,14 @@ void world(bool print) {
     book.apply(c, events);
     add_market_data(events, c.t, truth);
   });
-  std::array<std::vector<u64>, 2> waiting{std::vector<u64>(kPrices), std::vector<u64>(kPrices)};
-  p.venue->book().each_level([&](u8 side, u32 price, u64 qty, u32) { waiting[side][price] = qty; });
+  const Books waiting = books_of(p.venue->book());
+  CHECK(waiting == books_of(book));
   u64 used = 0, jumps = 0, commands = 0;
   for (auto& [id, w] : p.watchers) {
     CHECK(w->good() && w->next() == truth.size() + 1);
     for (auto& [n, m] : w->got) CHECK(bytes(m) == bytes(truth[n - 1]));
     for (u64 n : w->goods) CHECK(n == 0 || truth[n - 1].last);  // Good only at the end of a whole command.
-    for (u8 s = 0; s < 2; s++)
-      for (u32 price = 1; price < kPrices; price++) CHECK(w->qty(s, price) == waiting[s][price]);
+    CHECK(books_of(*w) == waiting);
     used += w->counts.used, jumps += w->counts.jumps;
     CHECK(w->books > 0);
   }
@@ -384,7 +409,7 @@ void world(bool print) {
 }
 // Change any one bit of a packet and it is thrown away.
 void every_bit() {
-  Md md[2]{{MdKind::Level, 1, 0, 0, 77, 5, 1, 0, 9}, {MdKind::Trade, 0, 1, 0, 78, 6, 0, 0, 9}};
+  Md md[2]{{MdKind::Level, 1, 0, 0, 77, 5, 1, 3, 0, 9}, {MdKind::Trade, 0, 1, 0, 78, 6, 0, 3, 0, 9}};
   std::string text;
   write_packet(text, Pack::Data, {5, 4, 1}, 3, 1, md, 2);
   Packet h;
@@ -411,7 +436,7 @@ struct Hands : World {
   void append(std::string_view r) override { log += r; }
   void flush() override {}
 };
-Command order(u16 who, u64 id, Act act, u8 side = 0, u32 price = 0, u32 qty = 1) { return {0, id, 0, 0, price, qty, who, act, side, kCommandMagic}; }
+Command order(u16 who, u64 id, Act act, u8 side = 0, u32 price = 0, u32 qty = 1, u16 stock = 1) { return {0, id, 0, 0, price, qty, who, act, side, stock, kCommandMagic}; }
 
 // The exchange lost the end of its log and gave report 2 a new meaning. The old
 // report 2 arrives late, before the new 3. The trader must not go on as if its
@@ -420,7 +445,7 @@ void stale_report() {
   Hands w(1);
   Clicker c(1, 1, 0, 20);
   auto hear = [&](u64 number, i64 session, i64 previous, What what) {
-    c.receive(w, kExchange, bytes(Report{number, 0, 0, 0, 0, 0, session, previous, 0, 0, 1, what, Why::None, 0, 0, kReportMagic}));
+    c.receive(w, kExchange, bytes(Report{number, 0, 0, 0, 0, 0, session, previous, 0, 0, 1, 1, what, Why::None, 0, 0, kReportMagic, {}}));
   };
   c.start(w, "");
   hear(1, 100, 0, What::Accepted);
@@ -471,7 +496,7 @@ void half_a_command() {
   venue.wake(w);
   feed.start(c, ""), lines(0, 9), ask();
   c.clock++, feed.wake(c), ask();
-  CHECK(feed.good() && feed.best(1) == 1001);
+  CHECK(feed.good() && feed.best(1, 1) == 1001);
   int books = feed.books;
   w.out.clear();
   venue.receive(w, 17, bytes(order(2, 1, Act::Market, 0, 0, 60)));
@@ -481,7 +506,7 @@ void half_a_command() {
   lines(1, 2);
   CHECK(!feed.good() && feed.books == books);
   lines(2, 3);
-  CHECK(feed.good() && feed.books == books + 1 && !feed.best(1));
+  CHECK(feed.good() && feed.books == books + 1 && !feed.best(1, 1));
 }
 // A program hangs and a new one takes its place. The old one wakes up and comes
 // back on a new connection, with the very same order. It must be refused, also
@@ -540,7 +565,7 @@ void asking() {
   const Session session{5, 0, 1};
   std::string text;
   auto hear = [&](NodeId from, Pack kind, u64 first, u32 count) {
-    std::vector<Md> md(count, {MdKind::Trade, 0, 1, 0, 100, 1, 0, 0, 0});
+    std::vector<Md> md(count, {MdKind::Trade, 0, 1, 0, 100, 1, 0, 1, 0, 0});
     write_packet(text, kind, session, w.clock, first, md.data(), count);
     feed.receive(w, from, text);
   };
@@ -571,6 +596,94 @@ void asking() {
   hear(kRepair, Pack::Data, 15, 1);
   hear(kLineA, Pack::Heartbeat, 1'000'000, 0);
   CHECK(question(250'000).kind == Pack::AskSnapshot);
+}
+// 10,000 stocks, so a snapshot has five parts. Between any two of them people trade. The
+// follower hears no line, so it has to ask for that too, and ends with the exchange's
+// books. Parts that come twice or late change nothing. `gone`: what happened since the
+// first part is no longer kept. Then it needs a second snapshot.
+void in_parts(bool gone) {
+  Hands w(1000), helper(1000), c(1000);
+  VenueNode venue(20'000);
+  RepairNode repair(gone ? 64 : 1 << 16, 20'000);
+  FeedNode feed(20'000);
+  Random rnd{seed * 2654435769 + 1};
+  u64 id = 0;
+  size_t read = 0;
+  auto send = [&](Command x) { x.trader = 1, x.id = ++id, venue.receive(w, 16, bytes(x)); };
+  auto trade = [&](u32 orders) {
+    for (; orders; orders--) {
+      const u16 stock = u16(1 + rnd.below(10'000));
+      if (rnd.below(2)) {
+        const u8 side = u8(rnd.below(2));
+        send(order(1, 0, Act::PostOnly, side, (side ? 2000 : 1000) + u32(rnd.below(3)), 1, stock));
+      } else if (const Report& r = venue.reports(1)[rnd.below(id)]; r.what == What::Accepted) {
+        Command x = order(1, 0, Act::Cancel, 0, 0, 1, r.stock);
+        x.target = r.order, send(x);
+      }
+    }
+    venue.wake(w), w.out.clear();
+    each_command(std::string_view(w.log).substr(read), [&](const Command& x) { repair.follow(x); });
+    read = w.log.size();
+  };
+  venue.start(w, ""), venue.receive(w, 16, bytes(order(1, 0, Act::Login)));
+  for (u32 i = 0; i < 4 * kMaxAsk + 1000; i++) send(order(1, 0, Act::PostOnly, u8(i % 2), i % 2 ? 2000 : 1000, 1, u16(1 + i / 2)));
+  trade(1);
+  feed.start(c, "");
+  std::vector<std::string> parts;
+  int snapshots = 0;
+  for (int i = 0; feed.next() <= repair.changes(); i++) {
+    CHECK(i < 50 && !feed.good());
+    c.out.clear(), helper.out.clear(), helper.clock = c.clock += 1'000'000'000;
+    feed.wake(c);
+    repair.receive(helper, 99, c.out.back().second);
+    Packet h;
+    const std::string answer = helper.out.at(0).second;
+    memcpy(&h, answer.data(), sizeof h);
+    CHECK(h.count <= kMaxAsk);
+    if (h.kind == Pack::Snapshot) {
+      if (!h.spot) snapshots++, parts.clear();
+      parts.push_back(answer);
+      if (snapshots == 1) trade(100);
+    }
+    feed.receive(c, kRepair, answer), feed.receive(c, kRepair, answer);
+    if (!parts.empty()) feed.receive(c, kRepair, parts[rnd.below(parts.size())]);
+  }
+  CHECK(snapshots == 1 + gone && parts.size() == 5 && venue.book().levels() > 4 * kMaxAsk);
+  CHECK(books_of(feed) == books_of(venue.book()));
+  std::string beat;
+  write_packet(beat, Pack::Heartbeat, {1000, 0, 1}, helper.clock, repair.changes() + 1, nullptr, 0);
+  feed.receive(c, kLineA, beat);
+  CHECK(feed.good());
+}
+// Everything from before there were stocks is refused, and at once: a log, a snapshot, a
+// client that trades and one that asks for prices.
+void version_1() {
+  Command old = order(1, 1, Act::Limit);
+  old.stock = 0x4d43, old.magic = 0x3144;  // Where these are now was one number, 0x31444d43.
+  Rec r{};
+  r.kind = Frame, r.len = sizeof old;
+  auto refuses = [&](auto&& f) {
+    try {
+      f();
+    } catch (const std::exception& e) {
+      return std::string(e.what());
+    }
+    return std::string("nothing");
+  };
+  CHECK(refuses([&] { command_in(r, reinterpret_cast<const char*>(&old)); }).find("before there were stocks") != std::string::npos);
+  CHECK(refuses([&] { command_size(reinterpret_cast<const char*>(&old), sizeof old); }) == "not a command");
+  const u32 packet = 0x31544b50;  // Its question had 64 bytes. The first four are enough.
+  CHECK(refuses([&] { ask_size(reinterpret_cast<const char*>(&packet), 4); }) == "not a request");
+  std::string question;
+  write_packet(question, Pack::AskSnapshot, {1, 0, 0}, 5, 1, nullptr, 0);
+  for (size_t n = 0; n < question.size(); n++) CHECK(ask_size(question.data(), n) == 0);
+  CHECK(ask_size(question.data(), question.size()) == sizeof(Packet));
+  // One node down, the same message changes nothing.
+  Hands w(1000);
+  VenueNode venue(kRoom);
+  venue.start(w, ""), venue.receive(w, 16, bytes(order(1, 0, Act::Login)));
+  w.log.clear(), venue.receive(w, 16, bytes(old));
+  CHECK(w.log.empty() && venue.reports(1).size() == 0);
 }
 // A trader with a long history logs in. It gets a slice at a time, so that an
 // answer to somebody else does not have to wait behind all of it.
@@ -644,21 +757,24 @@ void too_old() {
   goes_on.may_miss = true, c.clock++, c.out.clear();
   start(goes_on);
   CHECK(goes_on.ready() && goes_on.missed == 500 && goes_on.told.size() == 1000 && goes_on.open() == 2 && goes_on.last() == 1500);
-  auto cancel = [&](u64 target) {
-    Command x = order(1, 0, Act::Cancel);
+  // Nor does it know their stocks. A cancel for the wrong one does nothing, and is told the right one.
+  CHECK(venue.book().waiting(1) == 2);
+  auto cancel = [&](u64 target, u16 stock = 1) {
+    Command x = order(1, 0, Act::Cancel, 0, 0, 1, stock);
     x.target = target;
     goes_on.submit(c, x), venue.receive(w, 18, c.out.back().second), venue.wake(w);
     for (auto& [to, m] : std::exchange(w.out, {}))
       if (to == 18) goes_on.receive(c, kExchange, m);
     return goes_on.told.back().what == What::Canceled;
   };
+  CHECK(!cancel(2, 5) && goes_on.told.back().why == Why::OtherStock && goes_on.told.back().stock == 1 && goes_on.told.back().order == 2);
   CHECK(!cancel(3) && goes_on.open() == 2 && cancel(2) && goes_on.open() == 1 && cancel(1) && goes_on.open() == 0 && !goes_on.waiting());
   // It was told no twice, because it had asked twice. The second no is old news.
   Clicker twice(1, 1, 0, 20);
   twice.may_miss = true, c.clock++, c.out.clear(), twice.start(c, "");
   w.out.clear(), venue.receive(w, 19, c.out[0].second), venue.receive(w, 19, c.out[0].second);
   for (auto& [to, m] : std::exchange(w.out, {})) twice.receive(c, kExchange, m);
-  CHECK(twice.missed == 503 && c.out.size() == 2);
+  CHECK(twice.missed == 504 && c.out.size() == 2);
 }
 // Reports are made faster than they are sent. One who is more than half of what is
 // kept behind gets more than a slice. One whose next report is gone is refused.
@@ -921,6 +1037,8 @@ int main(int argc, char** argv) {
   half_a_command();
   two_programs();
   asking();
+  in_parts(false), in_parts(true);
+  version_1();
   far_behind();
   too_old(), too_slow();
   for (size_t heard = 0; heard < 5; heard++) forgotten(heard);

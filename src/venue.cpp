@@ -101,7 +101,7 @@ void audit(const std::string& dir, const std::string& out, u64 reports_kept, siz
   }
   for (u16 t = 1; t < kTraders; t++)
     for (auto& x : venue.reports(t)) fwrite(&x, sizeof x, 1, reports);
-  venue.book().each_level([&](u8 s, u32 price, u64 qty, u32) { fprintf(levels, "%u %u %llu\n", s, price, (unsigned long long)qty); });
+  venue.book().each_level_from(0, [&](u16 stock, u8 s, u32 price, u64 qty, u32) { return fprintf(levels, "%u %u %u %llu\n", stock, s, price, (unsigned long long)qty) > 0; });
   for (FILE* f : {all, changes, reports, levels}) fclose(f);
 
   struct Both {
@@ -139,7 +139,7 @@ int main(int argc, char** argv) try {
   Args args(argc, argv, {{"dir", ""}, {"port", "7101"}, {"repair-port", "7102"}, {"feed-port-a", "7103"}, {"feed-port-b", "7104"}, {"file-mb", "64"}, {"sync-ms", "1000"},
                          {"spin", "0"}, {"die-at", ""}, {"die-on", "0"}, {"audit", ""}, {"snapshots", "yes"}, {"snapshot-ms", "1000"}, {"delete-logs", "no"},
                          // How many of each trader's reports a program that comes back can ask for, and how many
-                         // price changes a follower can. They are 80 and 32 bytes each, in memory and in a snapshot.
+                         // price changes a follower can. They are 88 and 32 bytes each, in memory and in a snapshot.
                          // More than before counts from now on: what a snapshot no longer has does not come back.
                          {"keep-reports", "100000"}, {"keep-changes", "1048576"}});
   stop_on_signals();

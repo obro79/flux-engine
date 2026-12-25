@@ -22,11 +22,10 @@ from pathlib import Path
 
 import pair
 import venue
-from venue import CHANGE, NOT_LOGGED_IN, PACKET, REFUSED
+from venue import CHANGE, NOT_LOGGED_IN, PACKET, PACKET_MAGIC, REFUSED
 
 KILL, STOP, CONT = signal.SIGKILL, signal.SIGSTOP, signal.SIGCONT
 DATA, HEARTBEAT, _, ASK_RANGE, _ = range(5)
-PACKET_MAGIC = 0x31544B50
 
 
 class Trader(venue.Trader):
@@ -98,8 +97,8 @@ class Follower(threading.Thread):
     def take(self, m, live):
         if not m:
             return  # macOS hands out an empty packet now and then when a sender was killed.
-        magic, count, first, session, _, _, sent, _, kind, _, crc = PACKET.unpack_from(m)
-        assert magic == PACKET_MAGIC and zlib.crc32(m[:60] + bytes(4) + m[64:]) == crc, "a damaged packet"
+        magic, count, first, session, _, _, sent, _, _, kind, _, crc = PACKET.unpack_from(m)
+        assert magic == PACKET_MAGIC and zlib.crc32(m[: PACKET.size - 4] + bytes(4) + m[PACKET.size :]) == crc, "a damaged packet"
         self.session = max(self.session, session)
         if live:
             self.last_sent[session] = max(self.last_sent.get(session, 0), sent)
@@ -107,7 +106,7 @@ class Follower(threading.Thread):
             self.newest = max(self.newest, first - 1)
         if kind == DATA:
             for i in range(count):
-                change = m[64 + i * 32 : 96 + i * 32]
+                change = m[PACKET.size + i * 32 : PACKET.size + 32 + i * 32]
                 assert self.changes.setdefault(first + i, change) == change, f"change {first + i} came in two versions"
             self.newest = max(self.newest, first + count - 1)
             while self.next in self.changes:
@@ -125,13 +124,13 @@ class Follower(threading.Thread):
 
     def asked_of(self, port, first=1, count=1):
         """What one machine answers when asked for some changes, or None."""
-        q = PACKET.pack(PACKET_MAGIC, count, first, self.session, 0, 0, 0, 0, ASK_RANGE, b"", 0)
-        q = q[:60] + struct.pack("<I", zlib.crc32(q))
+        q = PACKET.pack(PACKET_MAGIC, count, first, self.session, 0, 0, 0, 0, 0, ASK_RANGE, b"", 0)
+        q = q[: PACKET.size - 4] + struct.pack("<I", zlib.crc32(q))
         try:
             with socket.create_connection(("127.0.0.1", port), 0.05) as s:
                 s.settimeout(0.1)
                 s.sendall(q)
-                head = venue.read(s, 64)
+                head = venue.read(s, PACKET.size)
                 return head + venue.read(s, PACKET.unpack(head)[1] * 32)
         except (OSError, AssertionError):
             return None
@@ -221,16 +220,17 @@ class Rig:
                 assert p.returncode == -KILL, f"machine {i} died by itself: {self.log()}"
                 self.start(i)
 
-    def trade(self, rnd, loads=2):
+    def trade(self, rnd, loads=2, stocks=5, load_stocks=100, most=20_000):
         """Three traders of our own, and more load from the C++ client."""
         Trader.heard = {}
-        self.crowd = [Trader(self.ports, 1 + i, rnd.randint(1, 10**6), 10**9) for i in range(3)]
+        self.crowd = [Trader(self.ports, 1 + i, rnd.randint(1, 10**6), 10**9, stocks) for i in range(3)]
         for t in self.crowd:
             t.start()
         for i in range(loads):
             command = [self.build / "venue_client", "--role", "load", "--trader", 10 + i, "--seed", i + 1]
             # A machine with a fast disk would otherwise fill its memory with the log.
-            command += ["--window", 200, "--count", 10**9, "--most", 20_000, *self.client_ports()]
+            command += ["--window", 200, "--count", 10**9, "--most", most, "--stocks", load_stocks]
+            command += self.client_ports()
             self.loads.append(subprocess.Popen([str(x) for x in command], stderr=self.errors[3]))
         with open(self.dir / "watch.json", "w") as out:
             command = [self.build / "venue_client", "--role", "watch", *self.client_ports()]
@@ -249,8 +249,9 @@ class Rig:
         time.sleep(seconds)
         self.look()
 
-    def finish(self):
-        """Heals everything, lets the traders finish, and compares everything."""
+    def finish(self, by_reference=False):
+        """Heals everything, lets the traders finish, and compares everything. By reference: also with what the
+        rules say, worked out in Python. That is slow."""
         assert gc.get_stats()[2]["collections"] == self.collections, "Python stopped the lines to look for garbage"
         self.heal()
         self.whole()
@@ -297,6 +298,7 @@ class Rig:
             "reports_checked": reports,
             "changes_checked": f.next - 1,
             "asked_for_repair": f.asked,
+            **(venue.by_reference(truth) if by_reference else {}),
         }
 
     def audit(self, i):

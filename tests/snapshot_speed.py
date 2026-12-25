@@ -5,7 +5,7 @@
 
 The log is made once by the real programs: four traders send orders, cancels and
 replaces as fast as they are answered. About one order in five stays open, so the book
-grows, and from some 5 million commands on it is full: 1,048,576 orders, the most it
+grows, and from some 20 million commands on it is full: 4,194,304 orders, the most it
 can hold and the largest a snapshot of it gets. New orders are then refused. Then the exchange is started on it, over and
 over, taking turns between the two ways. The clock runs from just before the program
 is started until a trader who was logged in nowhere has the answer to one new order,

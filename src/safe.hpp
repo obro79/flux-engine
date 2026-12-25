@@ -112,7 +112,7 @@ class SafeVenue : public VenueNode {
   Command command(u64 seq) const {
     Command c;
     memcpy(&c, pair_.entry(seq).data.data() + sizeof(Rec), sizeof c);
-    return c;
+    return known(c);  // The other machine, or this one before, may have run an older version.
   }
   // Whether we lead, and everything ever released has happened here.
   bool speaks() const { return mine_ && session() == mine_; }
@@ -124,6 +124,7 @@ class SafeVenue : public VenueNode {
   void start(World& w, std::string_view disk) override {
     begin(w);
     pair_.start(peers_, disk);
+    if (pair_.last()) command(1);  // Refuses an old journal at once.
     end(w);
   }
   void receive(World& w, NodeId from, std::string_view message) override {

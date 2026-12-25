@@ -39,7 +39,7 @@ TESTS := unit threads crashes match feed snapshot snapshot_files pair_node nasda
 HELPERS := pair_load pair_reader look nasdaq_mirror
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
-	bad=0; $(MAKE) check-cpp || bad=1; $(MAKE) nasdaq || bad=1; exit $$bad
+	bad=0; $(MAKE) check-cpp || bad=1; $(MAKE) nasdaq || bad=1; $(MAKE) reference-match || bad=1; exit $$bad
 check-cpp: all tests
 	bad=0; for t in $(TESTS); do echo "== $$t"; $(OUT)/$$t || bad=1; done; exit $$bad
 # What programs share, shared by threads, under ThreadSanitizer. Needs clang: gcc refuses the fences in shared.hpp there.
@@ -66,4 +66,7 @@ live: all $(OUT)/look
 	python3 live/show.py $(if $(RECORDING),--recording "$(RECORDING)")
 clean:
 	rm -rf build build-asan build-tsan
-.PHONY: all tests check check-cpp tsan clean sim every-order sim-planted nasdaq demo live fuzz
+# The matching core against the same rules in Python, which shares no code with it.
+reference-match: $(OUT)/match
+	python3 tests/reference_match.py 300000 1 $(OUT)/match
+.PHONY: all tests check check-cpp reference-match tsan clean sim every-order sim-planted nasdaq demo live fuzz

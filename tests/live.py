@@ -272,7 +272,7 @@ def buttons(build):
             told = sum(f.stat().st_size for f in run.dir.glob("told-*")) // venue.REPORT.size
             assert 0 <= sum(map(len, rig.reports.values())) - told < 100, "the traders miss more than the last fills"
             for i, side in enumerate(("bids", "asks")):
-                levels = sorted(([p, q] for kind, p, q in rig.book if kind == i), reverse=not i)[:5]
+                levels = sorted(([p, q] for stock, side, p, q in rig.book if (stock, side) == (1, i)), reverse=not i)[:5]
                 assert s["venue"][side] == levels, (side, s["venue"][side], levels)
             trades = [(c[1], *c[4:6]) for c in venue.CHANGE.iter_unpack(rig.changes) if c[0]][::-1][:10]
             assert [(t["side"], t["price"], t["quantity"]) for t in s["venue"]["trades"]] == trades

@@ -131,7 +131,7 @@ struct Machine {
     traffic.id = {};
     nodes.venue.start(w, "");
     for (u16 t = 1; t < Traffic::kWho; t++) {  // Everyone logs in and learns the last command number.
-      Command in{0, 0, 0, i64(1000 + truth.size()), 0, 0, t, Act::Login, 0, kCommandMagic};
+      Command in{0, 0, 0, i64(1000 + truth.size()), 0, 0, t, Act::Login, 0, 0, kCommandMagic};
       traffic.program[t] = in.program;
       in.id = nodes.venue.reports(t).size(), in.target = u64(nodes.venue.reports(t).session_of(in.id));
       w.out.clear(), nodes.venue.receive(w, 16 + t, bytes(in));
@@ -254,7 +254,7 @@ void another_log() {
     LogWriter log(m.dir, 'V', 64 << 10);
     m.truth.clear();
     for (u32 n = 1; n <= 2000; n++) {
-      const Command c{which * 1'000'000 + n, n, 0, 0, 1000, n, 1, Act::Limit, 0, kCommandMagic};
+      const Command c{which * 1'000'000 + n, n, 0, 0, 1000, n, 1, Act::Limit, 0, u16(1 + n % 10'000), kCommandMagic};
       Rec r{};
       r.len = sizeof c, r.kind = Frame, r.t = c.t;
       log.add(r, reinterpret_cast<const char*>(&c));
@@ -278,7 +278,7 @@ void another_log() {
 constexpr u32 kFile = 682;  // So many fill a file.
 void add(Machine& m, LogWriter& log, u32 end) {
   for (u32 n = u32(log.seq()) + 1; n <= end; n++) {
-    const Command c{n, n, 0, 0, 1000, n, 1, Act::Limit, 0, kCommandMagic};
+    const Command c{n, n, 0, 0, 1000, n, 1, Act::Limit, 0, u16(1 + n % 10'000), kCommandMagic};
     Rec r{};
     r.len = sizeof c, r.kind = Frame, r.t = c.t;
     log.add(r, reinterpret_cast<const char*>(&c));

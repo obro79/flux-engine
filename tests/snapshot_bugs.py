@@ -20,24 +20,25 @@ HERE = Path(__file__).parent
 MATCH, VENUE, SNAP = "match.hpp", "venue.hpp", "venue_snapshot.hpp"
 DISK, LOG, FEED = "disk.hpp", "log.hpp", "feed.hpp"
 LAST_REPORT = "return n > forgotten_ ? (*this)[n - 1].session : kept_.empty() ? 0 : kept_.front().previous;"
+READ_ORDER = "      for (Order o; n; n--) {\n        io(o);\n"
 BUGS = [
     (
         "orders at a price are written newest first",
         MATCH,
-        "for (u32 i = side_[s].at[p].first; i; i = order_[i].after) {\n          Order o",
-        "for (u32 i = side_[s].at[p].last; i; i = order_[i].before) {\n          Order o",
+        "for (u32 i = q.first; i; i = orders_[i].after) f(i);",
+        "for (u32 i = q.last; i; i = orders_[i].before) f(i);",
     ),
     (
         "forgets how much of an order has traded",
         MATCH,
-        "o.before = o.after = 0;\n          io(o);",
-        "o.before = o.after = o.filled = 0;\n          io(o);",
+        READ_ORDER,
+        READ_ORDER + "        o.filled = 0;\n",
     ),
     (
         "forgets which orders are post-only",
         MATCH,
-        "o.before = o.after = 0;\n          io(o);",
-        "o.before = o.after = 0, o.post = false;\n          io(o);",
+        READ_ORDER,
+        READ_ORDER + "        o.post = false;\n",
     ),
     (
         "the newest time is left out",
@@ -83,7 +84,7 @@ BUGS = [
         "if (t.sent < t.reports.forgotten()) {",
         "t.sent = std::max(t.sent, t.reports.forgotten());\n      if (false) {",
     ),
-    ("a trader far behind gets only slices", VENUE, "(n < 256 || t.reports.size() - t.sent > keep_ / 2)", "n < 256"),
+    ("a trader far behind gets only slices", VENUE, "2 * (t.reports.size() - std::exchange(t.seen, t.reports.size()))", "0"),
     ("which changes are held is left out", VENUE, "io(session_), io(first_), io(last_);", "io(session_), io(last_);"),
     ("answers with a change it no longer has", VENUE, "ask.first < first_) {", "ask.first + 1 < first_) {"),
     ("the log is not on the disk before the snapshot", SNAP, "  full.save(0, full.size(), full.fd());\n", ""),
@@ -130,14 +131,14 @@ BUGS = [
     (
         "prices are cut to 16 bits",
         MATCH,
-        "o.before = o.after = 0;\n          io(o);",
-        "o.before = o.after = 0, o.price &= 65535;\n          io(o);",
+        READ_ORDER,
+        READ_ORDER + "        o.price &= 65535;\n",
     ),
     (
         "only the low byte of what has traded",
         MATCH,
-        "o.before = o.after = 0;\n          io(o);",
-        "o.before = o.after = 0, o.filled &= 255;\n          io(o);",
+        READ_ORDER,
+        READ_ORDER + "        o.filled &= 255;\n",
     ),
     (
         "repair answers under an old name",
@@ -178,6 +179,16 @@ BUGS = [
         "go_on_without(u64 /*first*/, u64 /*last*/) { return true; }",
     ),
     ("a program that has traded goes on without reports", FEED, "if (ready_ || !go_on_without", "if (!go_on_without"),
+    # From here on: many stocks, and a snapshot of their prices in parts.
+    ("forgets which stock an order is for", MATCH, READ_ORDER, READ_ORDER + "        o.stock = 1;\n"),
+    ("goes on from the last part and not from the first", FEED, "next_ = first_part_ + 1;", "next_ = h.first + 1;"),
+    ("calls the books good before they have caught up with the last part", FEED, "newest_ = std::max(newest_, h.first);  // The books", "// The books"),
+    ("takes a part that it did not ask for", FEED, "if (h.spot != spot_ || (spot_ ?", "if ((spot_ ?"),
+    ("the first part is called the last", VENUE, "if (!more && !answer_.empty()) answer_", "if (!answer_.empty()) answer_"),
+    ("each part begins with the last price of the one before", FEED, "Matcher::spot(end.stock, end.side, end.price) + 1", "Matcher::spot(end.stock, end.side, end.price)"),
+    ("a part has no end", VENUE, "if (more = answer_.size() == part_; !more)", "if (more = false; !more)"),
+    ("reads a log from before there were stocks", "venue_proto.hpp", "if (from_version_1(c)) throw", "if (from_version_1(c)) return c;\n  if (false) throw"),
+    ("a short old question waits for ever", "venue_io.hpp", "if (have >= sizeof h.magic &&", "if (have >= sizeof h &&"),
 ]
 
 

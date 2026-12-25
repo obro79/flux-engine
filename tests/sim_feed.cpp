@@ -21,6 +21,7 @@ using namespace flux::sim;
 namespace {
 constexpr NodeId kPacer = 0, kWatch = 5, kTrade = 7, kNodes = 9;
 constexpr u32 kRoom = 1024, kOrders = 100, kLow = 980, kHigh = 1040;
+constexpr std::array<u16, 3> kStock{1, 2, kStocks - 1};
 
 std::atomic<u64> jumps{0}, repairs{0}, stops{0};
 std::atomic<i64> oldest{0};  // Proof that the hard paths were walked.
@@ -80,7 +81,7 @@ struct Pacer : Node {  // Tells a trader when to send, so that orders are spread
 // clock, but questions come in on a second connection, the node kRepair.
 struct Exchange : Node, World {
   VenueNode venue{kRoom};
-  RepairNode repair{8, kRoom};  // It keeps so few changes that some receivers need a snapshot.
+  RepairNode repair{8, kRoom, 9};  // It keeps so few changes that some receivers need a snapshot, and sends that in small parts.
   std::vector<Command> behind;  // Logged, but the second thread has not read it yet.
   World* real = nullptr;
   NodeId asker = 0;
@@ -122,7 +123,7 @@ struct Desk : Node {
   }
 };
 struct Watcher : FeedNode {
-  explicit Watcher(Truth& t) : truth(t) {}
+  explicit Watcher(Truth& t) : FeedNode(kRoom), truth(t) {}
   Truth& truth;
   u64 expect = 0;
   void on_change(World&, u64 n, const Md& m) override {
@@ -136,18 +137,19 @@ struct Watcher : FeedNode {
     auto& log = truth.said[session()];
     bool same = std::exchange(moves, counts.sessions) == counts.sessions;  // Going back is allowed only when it starts afresh.
     truth.sim.check((n + 1 >= expect || !same) && n <= log.size(), "a snapshot went backwards or past the log");
-    if (n <= log.size()) compare(log, n);
     if (expect) jumps++;
-    expect = n + 1;
+    expect = n + 1, unproven = true;  // Its parts are from different moments. The books are true once they are good.
   }
   ~Watcher() override { repairs += counts.asked; }
   u64 moves = 0;
+  bool unproven = false;
   void receive(World& w, NodeId from, std::string_view m) override { FeedNode::receive(w, from, m), check_age(); }
   void wake(World& w) override { FeedNode::wake(w), check_age(); }
   // Prices called good may lack the last moments, but only 100 ms of them, and a
   // little more when the two clocks drift apart.
   void check_age() {
     if (!good()) return;
+    if (std::exchange(unproven, false)) compare(truth.said[session()], next() - 1);
     bool other = session() != truth.session;
     if (!other && next() > truth.md.size()) return;
     i64 age = truth.sim.time() - (other ? truth.began : truth.when[next() - 1]);
@@ -155,11 +157,14 @@ struct Watcher : FeedNode {
     truth.sim.check(age < 110 * kMs, "a receiver called old prices good");
   }
   void compare(const std::vector<Md>& log, u64 n) {
-    std::array<std::array<u64, kHigh>, 2> at{};
+    std::map<u64, u64> at;
     for (u64 i = 0; i < n; i++)
-      if (auto& m = log[i]; m.kind == MdKind::Level) at[m.side][m.price] = m.qty;
-    for (u8 s = 0; s < 2; s++)
-      for (u32 p = kLow; p < kHigh; p++) truth.sim.check(qty(s, p) == at[s][p], "a receiver's book is wrong");
+      if (auto& m = log[i]; m.kind == MdKind::Level) at[Matcher::spot(m.stock, m.side, m.price)] = m.qty;
+    size_t there = 0;
+    for (u16 stock : kStock)
+      for (u8 s = 0; s < 2; s++)
+        for (u32 p = kLow; p < kHigh; p++) truth.sim.check(qty(stock, s, p) == at[Matcher::spot(stock, s, p)], "a receiver's book is wrong"), there += qty(stock, s, p) > 0;
+    truth.sim.check(there == levels(), "a receiver has a price that nobody asked for");
   }
 };
 struct Clicker : TraderNode {
@@ -184,7 +189,12 @@ struct Clicker : TraderNode {
     c.side = u8(below(2));
     c.price = 1000 + u32(below(20)) - (c.side ? 5 : 15);
     c.qty = 1 + u32(below(50));
-    if (!asked.empty()) c.target = asked[asked.size() - 1 - below(std::min<size_t>(asked.size(), 10))].id;
+    c.stock = kStock[below(3)];
+    if (!asked.empty()) {
+      const Command& old = asked[asked.size() - 1 - below(std::min<size_t>(asked.size(), 10))];
+      c.target = old.id;
+      if (c.act >= Act::Cancel && below(20)) c.stock = old.stock;  // Else perhaps the wrong one.
+    }
     c.id = submit(w, c);
     asked.push_back(c);
   }
@@ -218,7 +228,7 @@ void finish(Sim& sim, Truth& truth) {
     sim.check(c->asked.size() == kOrders && !c->waiting(), "it healed but a trader is still waiting");
     size_t n = 0;
     for (auto& x : truth.commands)
-      if (x.trader == t) sim.check(x.id == ++n && n <= c->asked.size() && x.price == c->asked[n - 1].price && x.qty == c->asked[n - 1].qty, "a command was lost, repeated or changed");
+      if (x.trader == t) sim.check(x.id == ++n && n <= c->asked.size() && x.price == c->asked[n - 1].price && x.qty == c->asked[n - 1].qty && x.stock == c->asked[n - 1].stock, "a command was lost, repeated or changed");
     sim.check(n == c->asked.size(), "a command was lost");
     sim.check(all.size() == c->told.size(), "a trader has not heard everything");
     for (size_t i = 0; i < std::min(all.size(), c->told.size()); i++) sim.check(bytes(all[i]) == bytes(c->told[i]), "a trader was told something else than the exchange's log says");
@@ -231,6 +241,7 @@ std::string words(std::string_view m) {
   std::string_view body;
   if (read_packet(m, h, body)) {
     constexpr const char* name[]{"changes from ", "heartbeat, next is ", "snapshot up to ", "asks from ", "asks for a snapshot, has "};
+    if (h.spot) return "part of the " + std::string(name[size_t(h.kind)]) + std::to_string(h.first);
     return name[size_t(h.kind)] + std::to_string(h.first) + (h.count ? ", " + std::to_string(h.count) + " of them" : "");
   }
   Command c;

@@ -67,7 +67,7 @@ It does not run the scripts that plant bugs.
 - **Two copies become one when one is silent for 0.2 seconds.** Answers stop for that time, and then the other goes on alone. It prints that, but traders are not told.
   If that one is then lost too, trading stops until it is back. If its disk is lost, so is what it told alone.
 - **The two copies need changes to run on two machines.** Only the link between them takes an address. Traders and prices stay inside one computer.
-- The exchange has one instrument, no passwords and no encryption. Whoever can connect can claim to be any trader.
+- The exchange has no passwords and no encryption. Whoever can connect can claim to be any trader. One program carries up to 16,383 stocks, and nothing stops one trader from using up the room for waiting orders that they share.
 - The exchange as two copies keeps its whole log in memory, and a restart reads all of it. On one machine it restarts from a snapshot, and a trader can ask for its newest 100,000 reports, not older ones.
 - The cost of a whole order counts one fee for each exchange, as a share of the money (`--fees-ppm`, zero if not given). Best prices are shown before fees. Fixed fees and volume discounts are left out.
 - It uses ordinary sockets, not network cards that skip the operating system.

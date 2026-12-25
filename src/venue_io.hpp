@@ -14,12 +14,18 @@ inline size_t command_size(const char* p, size_t have) {
   if (have < sizeof(Command)) return 0;
   Command c;
   memcpy(&c, p, sizeof c);
-  if (c.magic != kCommandMagic) throw std::invalid_argument("not a command");
+  if (c.magic != kCommandMagic) {
+    static std::atomic<bool> said{false};  // Once is enough. It will come back again and again.
+    if (from_version_1(c) && !said.exchange(true)) fprintf(stderr, "turned away a client from before there were stocks. It has to be built again\n");
+    throw std::invalid_argument("not a command");
+  }
   return sizeof c;
 }
 inline size_t ask_size(const char* p, size_t have) {
   Packet h;
   std::string_view body;
+  // Looked at first: an older question is shorter, and would wait for ever.
+  if (have >= sizeof h.magic && (memcpy(&h.magic, p, sizeof h.magic), h.magic != kPacketMagic)) throw std::invalid_argument("not a request");
   if (have < sizeof h) return 0;
   if (!read_packet({p, sizeof h}, h, body)) throw std::invalid_argument("not a request");
   return sizeof h;
