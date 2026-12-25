@@ -9,8 +9,10 @@
 //   - it votes once in each term, also after a restart, and never with a disk that
 //     was replaced and is not refilled
 //   - it says nothing that rests on bytes it has not synced
-//   - it can start again from what it stored, and then has the same records
+//   - it can start again from what it stored, and then has the same records, but for those it
+//     may forget. What takes the place of its old storage is synced before that goes
 #include <algorithm>
+#include <deque>
 #include <map>
 #include <memory>
 #include <vector>
@@ -30,13 +32,29 @@ struct Alone : World {
   i64 clock = 1'000'000'000;
   u64 asked = 0;  // By its last message that wants an answer.
   u64 led = 0;    // The last term in which it was the leader.
-  std::vector<std::string> final;  // What was released in this life.
+  std::map<u64, std::string> final;  // What was released in this life.
+  std::deque<size_t> parts{0};
+  std::map<u64, std::string> apart;
   std::map<u64, NodeId> vote;
 
   i64 now() override { return clock; }
   void wake_at(i64) override {}
   void append(std::string_view r) override { disk += r; }
   void flush() override { synced = disk.size(); }
+  void append_part(std::string_view r) override { parts.push_back(disk.size()), disk += r; }
+  void keep_parts(size_t n) override {
+    for (; parts.size() > n; parts.pop_front()) {
+      const size_t gone = parts[1];
+      MUST(gone < synced);
+      disk.erase(0, gone), synced -= gone;
+      for (size_t& p : parts) p -= std::min(p, gone);
+    }
+  }
+  void keep(u64 n, std::string_view all) override { apart[n] = all; }
+  std::string kept(u64 n, size_t from, size_t most) override { return apart.count(n) && from < apart[n].size() ? apart[n].substr(from, most) : ""; }
+  void keep_only(const std::vector<u64>& n) override {
+    std::erase_if(apart, [&](auto& x) { return std::find(n.begin(), n.end(), x.first) == n.end(); });
+  }
   static std::string text(const EntryHead& h, std::string_view data) { return std::string(bytes_of(h)).append(data); }
   static std::string text(const Entry& e) { return text(EntryHead{e.term, e.n, e.client, u32(e.data.size())}, e.data); }
 
@@ -61,7 +79,7 @@ struct Alone : World {
   }
   void start() {
     Config config;
-    config.max_bytes = 2000, config.blank = blank;
+    config.max_bytes = 2000, config.blank = blank, config.keep_bytes = 300, config.part_bytes = 700, config.piece = 20;
     node = std::make_unique<Pair>(me, config);
     final.clear();
     node->start(*this, std::string(disk));
@@ -73,13 +91,24 @@ struct Alone : World {
       if (m.kind == Say::Append && m.term == led) m.term++;  // Two leaders in one term. Votes rule that out, and those are checked above.
       memcpy(message.data(), &m, sizeof m);
     }
-    node->receive(*this, from, message);
+    try {
+      node->receive(*this, from, message);
+    } catch (const StartAgain&) {
+      start();
+    }
+  }
+  void take_snapshot() {
+    const u64 seq = node->released();
+    if (seq <= node->begin()) return;
+    const std::string all(5 + seq % 50, 's');
+    keep(seq, all);
+    node->have_snapshot(*this, seq, all.size(), crc32(all.data(), all.size()));
   }
   void check() {
     if (node->role() == Pair::Leader) led = node->term();
     MUST(node->released() <= node->last());
-    for (size_t i = 0; i < final.size(); i++) MUST(text(node->entry(i + 1)) == final[i]);
-    while (final.size() < node->released()) final.push_back(text(node->entry(final.size() + 1)));
+    MUST(node->begin() <= node->released());
+    for (u64 i = node->begin() + 1; i <= node->released(); i++) MUST(final.try_emplace(i, text(node->entry(i))).first->second == text(node->entry(i)));
   }
 };
 }  // namespace
@@ -98,11 +127,11 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       switch (step % 8) {
         case 0: x.receive(from, std::string(in.bytes(a))); break;
         case 1: {
-          std::vector<std::string> before;
-          for (u64 i = 1; i <= last; i++) before.push_back(x.text(x.node->entry(i)));
+          std::map<u64, std::string> before;
+          for (u64 i = x.node->begin() + 1; i <= last; i++) before[i] = x.text(x.node->entry(i));
           x.start();
           MUST(x.node->last() == last && x.node->term() == term);
-          for (u64 i = 1; i <= last; i++) MUST(x.text(x.node->entry(i)) == before[i - 1]);
+          for (u64 i = x.node->begin() + 1; i <= last; i++) MUST(!before.count(i) || x.text(x.node->entry(i)) == before[i]);
           break;
         }
         case 2:
@@ -110,16 +139,23 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
           x.node->wake(x);
           break;
         case 3: x.node->put_forward(x, 3, x.node->newest_from(3) + 1, std::string(a, 'x')); break;
+        case 4: x.take_snapshot(); break;
         default: {
           const u8 back = in.number() % 4;
           Msg m{};
-          m.kind = Say(1 + a % 9), m.yes = a / 9 % 4 != 0, m.term = term + b % 4 / 3;
+          m.kind = Say(1 + a % 11), m.yes = a / 11 % 4 != 0, m.term = term + b % 4 / 3;
           m.note = x.node->note();
           if (b / 4 % 2) m.note = {m.term, m.note.turn + 1, b / 8 % 4 < 3 ? NodeId(b / 8 % 4) : kNobody};
           m.blank = b / 32 % 4 == 3, m.released = last + 1, m.asked = x.asked;
           m.seq = m.kind <= Say::Vote ? m.term + (m.kind < Say::Ask) : last - std::min<u64>(last, back);
-          m.seq_term = m.seq && m.seq <= last ? x.node->entry(m.seq).term : 0;
+          if (m.kind == Say::Snapshot) m.seq = last + back;
+          m.seq_term = m.seq > x.node->begin() && m.seq <= last ? x.node->entry(m.seq).term : m.seq > last ? m.term : 0;
           std::string all(bytes_of(m));
+          if (m.kind == Say::Snapshot) {
+            const std::string whole(10 + b % 30, 'o');
+            const Piece p{{m.seq, m.seq_term, whole.size(), crc32(whole.data(), whole.size()), 1}, a % 2 * 10u};
+            all.append(bytes_of(p)).append(bytes_of(Newest{m.seq, from, 0})).append(whole.substr(p.from, 10 + b % 3 * 10));
+          }
           for (int n = step / 64; n--;) {
             const u8 c = in.number();
             add_entry(all, {m.term, x.node->newest_from(from) + c / 64 + 1, from, c % 64u}, in.bytes(c % 64));

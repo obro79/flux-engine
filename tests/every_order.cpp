@@ -660,7 +660,12 @@ int main(int n, char** a) {
                           {"3. only one copy up since the first crash", 3, 4, {1, 0}, 0, true, 0},
                           {"4. the same with two records", 2, 4, {2, 0}, 0, true, 0},
                           {"5. records of two clients", 2, 2, {1, 1}, 0, false, 0},
-                          {"6. more notes", 2, 4, {1, 0}, 0, false, 0}};
+                          {"6. more notes", 2, 4, {1, 0}, 0, false, 0},
+                          {"7. records are forgotten, copy 1 may get a blank disk", 2, 3, {1, 0}, 1, true, 1},
+                          {"8. records are forgotten, storage in two parts", 2, 3, {1, 0}, 0, true, 2},
+                          {"9. records are forgotten, both copies up", 2, 3, {1, 0}, 0, false, 1},
+                          {"10. records are forgotten, three terms", 3, 3, {1, 0}, 0, true, 1},
+                          {"11. two records are forgotten", 2, 2, {2, 0}, 0, true, 1}};
   if (n == 8) all = {{"your limits", arg(1), arg(2), {arg(3), arg(4)}, arg(5), arg(6) != 0, arg(7)}};
   if (all[0].terms > 7 || all[0].records[0] + all[0].records[1] > 4) return puts("at most 7 terms and 4 records"), 2;
   if (n == 2) all = {all.at(arg(1) - 1)};

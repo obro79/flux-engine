@@ -120,33 +120,37 @@ inline std::vector<u64> all(const std::string& dir, char name) {
   return found;
 }
 
-// Its own checksum comes first. At the end it would make the checksum of the whole file the same for all files.
-inline Written save(const std::string& dir, char name, const Saved& s, const Step& step) {
+// The bytes of its file. The checksum comes first: at the end it would make the checksum of
+// the whole file the same for all files.
+inline std::string pack(const Saved& s) {
+  Writer w;
+  w(u32(0)), w(kMagic), w(s.at);
+  for (auto* part : {&s.venue, &s.repair, &s.last}) w(u64(part->size()));
+  for (auto* part : {&s.venue, &s.repair, &s.last}) w.out += *part;
+  const u32 sum = crc32(w.out.data() + sizeof sum, w.out.size() - sizeof sum);
+  memcpy(w.out.data(), &sum, sizeof sum);
+  return std::move(w.out);
+}
+inline Written save(const std::string& dir, char name, Saved s, const Step& step) {
   const Map full = map_log(log_path(dir, name, s.at.file));
   if (!full) fail("open a log file to save it");
   full.save(0, full.size(), full.fd());
   step("log-saved");
   Rec r;
   if (!good_head(full, s.at.offset, r)) throw std::runtime_error("its last record is not in the log");
-  const std::string_view last(full.data() + s.at.offset, record_size(r.len));
-  Writer head;
-  head(kMagic), head(s.at), head(u64(s.venue.size())), head(u64(s.repair.size())), head(u64(last.size()));
-  const std::string_view parts[]{head.out, s.venue, s.repair, last};
-  u32 sum = 0;
-  for (auto part : parts) sum = crc32(part.data(), part.size(), sum);
-  Written w{s.at, sizeof sum, crc32(&sum, sizeof sum)};
+  s.last.assign(full.data() + s.at.offset, record_size(r.len));
+  const std::string all = pack(s);
   const std::string path = path_of(dir, name, s.at.seq), unnamed = path_of(dir, name, 0) + ".new";
   {
     const File file(unnamed, O_RDWR | O_CREAT | O_TRUNC);
-    write_all(file.fd, bytes(sum), unnamed);
-    for (auto part : parts) write_all(file.fd, part, unnamed), w.size += part.size(), w.sum = crc32(part.data(), part.size(), w.sum);
+    write_all(file.fd, all, unnamed);
     step("written");
     sync_disk(file.fd);
   }
   step("saved");
   put_in_place(unnamed, path);
   step("named");
-  return w;
+  return {s.at, all.size(), crc32(all.data(), all.size())};
 }
 
 // Reads one from the bytes of its file. Throws if it is not whole.

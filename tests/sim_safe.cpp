@@ -45,6 +45,7 @@ struct Setting {
   int blank_in_10 = 0;   // How many of ten restarts of a machine bring a new disk.
   int stays_dead = 0;    // How many machines in 1000 never return.
   bool memory = false;   // Nothing is synced.
+  bool forgets = false;  // The machines take snapshots, and forget what those cover.
   std::vector<Fault> (*aim)(u64) = nullptr;
   bool heals = true;     // If not, the run ends one second after the lead was lost, with the faults still there.
 };
@@ -77,7 +78,9 @@ Scenario scenario(std::string name, const Setting set) {
       sim.add("machine " + std::to_string(i), [&, i] {
         pair::Config c;
         if (sim.lives(kExchange + i) && sim.disk(kExchange + i).empty()) c.blank = ++disks;
-        return std::make_unique<Machine>(i, c, !set.memory);
+        auto some = [&](u64 which, u64 most) { return mix(sim.seed(), 0xF0, which) % most; };
+        if (set.forgets) c.keep_bytes = some(1, 2) * some(2, 8000), c.part_bytes = 1000 + some(3, 6000), c.piece = 1500 + some(4, 20'000);
+        return std::make_unique<Machine>(i, c, !set.memory, set.forgets ? 8 + some(5, 30) : 0, sim.seed() + i);
       }, [&, i](std::string_view stored) { return mend(i, stored); });
     sim.add("witness", [] { return std::make_unique<Witness>(); }, [&](std::string_view stored) { return mend(2, stored); });
     sim.add("follower", [&] { return std::make_unique<Watcher>(truth); });
@@ -201,10 +204,14 @@ int main(int n, char** a) {
                   scenario("safe, only the exchange", {.mortal = kMachines}),
                   scenario("safe, one machine may never return", {.mortal = kMachines, .stays_dead = 300}),
                   scenario("safe, any restart may bring a blank disk", {.mortal = kMachines, .blank_in_10 = 3}),
-                  scenario("safe, stored in memory only", {.mortal = kMachines, .memory = true})}) {
+                  scenario("safe, stored in memory only", {.mortal = kMachines, .memory = true}),
+                  scenario("safe, records are forgotten", {.mortal = kMachines, .forgets = true}),
+                  scenario("safe, records are forgotten, one machine may never return", {.mortal = kMachines, .stays_dead = 300, .forgets = true}),
+                  scenario("safe, records are forgotten, any restart may bring a blank disk", {.mortal = kMachines, .blank_in_10 = 3, .forgets = true}),
+                  scenario("safe, records are forgotten, stored in memory only", {.mortal = kMachines, .memory = true, .forgets = true})}) {
     failed += explore(s, o);
-    printf("  %llu takeovers, %llu programs replaced, %llu times stopped for good, %llu jumps by snapshot\n  oldest prices called good: %.1f ms\n\n", (unsigned long long)takeovers.exchange(0),
-           (unsigned long long)replaced.exchange(0), (unsigned long long)stopped.exchange(0), (unsigned long long)jumps.exchange(0), double(oldest.exchange(0)) / 1e6);
+    printf("  %llu takeovers, %llu programs replaced, %llu times stopped for good, %llu jumps by snapshot, %llu snapshots given to the other machine\n  oldest prices called good: %.1f ms\n\n", (unsigned long long)takeovers.exchange(0),
+           (unsigned long long)replaced.exchange(0), (unsigned long long)stopped.exchange(0), (unsigned long long)jumps.exchange(0), (unsigned long long)given.exchange(0), double(oldest.exchange(0)) / 1e6);
   }
   return failed;
 }

@@ -17,7 +17,7 @@ namespace {
 constexpr NodeId kPacer = 0, kWatch = 7, kTrade = 8, kNodes = 12;
 constexpr u32 kRoom = 1024, kOrders = 40;
 constexpr u16 kWho[]{1, 2, 3, 1};  // Whom each trader program works for.
-std::atomic<u64> takeovers{0}, replaced{0}, stopped{0}, jumps{0};  // Proof that the hard paths were walked.
+std::atomic<u64> takeovers{0}, replaced{0}, stopped{0}, jumps{0}, given{0};  // Proof that the hard paths were walked.
 std::atomic<i64> oldest{0};
 
 template <class T>
@@ -94,6 +94,14 @@ struct Via : World {
   void flush() override {
     if (syncs) real->flush();
   }
+  void append_part(std::string_view r) override { real->append_part(r); }
+  void keep_parts(size_t n) override {
+    if (!syncs) real->flush();  // Only for the pretend world, which wants to see that what is left is safe. Without syncs a kill takes nothing.
+    real->keep_parts(n);
+  }
+  void keep(u64 n, std::string_view all) override { real->keep(n, all); }
+  std::string kept(u64 n, size_t from, size_t most) override { return real->kept(n, from, most); }
+  void keep_only(const std::vector<u64>& n) override { real->keep_only(n); }
 };
 // As with TCP, each life of a trader's program has a connection of its own, so a
 // late answer to the program before it does not reach it. A message starts with
@@ -104,22 +112,58 @@ u32 life_in(std::string_view m) {
 }
 std::string in_life(u32 life, std::string_view m) { return std::string(bytes(life)).append(m); }
 
-// One machine: the thread that takes orders, and the one that answers for missing
-// changes. That one reads the released log a little later.
+// One machine: the thread that takes orders, the one that answers for missing changes, and the
+// one that takes snapshots. Those two read the released log a little later.
 struct Machine : Node {
   SafeVenue venue;  // It applies 3 commands at a time, so that it is often caught up only in part.
   RepairNode repair{8, kRoom};  // It keeps so few changes that a follower sometimes needs a snapshot.
   u64 read = 0;
+  struct {
+    VenueNode venue{kRoom};
+    RepairNode repair{8, kRoom};
+    u64 read = 0, taken = 0;
+  } taker;
+  const u64 every, luck;  // A snapshot after so many records. 0: never.
   Via out{[](World& w, NodeId to, std::string_view m) { to < 16 ? w.send(to, m) : w.send(kTrade + to % 4, in_life((to - 16) / 4, m)); }};
-  Machine(NodeId id, pair::Config c, bool syncs) : venue(id, c, kRoom, 3) { out.syncs = syncs; }
-  void start(World& w, std::string_view stored) override { venue.start(out.to(w), stored); }
-  void wake(World& w) override { venue.wake(out.to(w)); }
+  Machine(NodeId id, pair::Config c, bool syncs, u64 e, u64 l) : venue(id, c, kRoom, 3), every(e), luck(l) { out.syncs = syncs; }
+  void start(World& w, std::string_view stored) override {
+    venue.start(out.to(w), stored);
+    if (const auto s = venue.take_saved()) {
+      snapshot::put_into(repair, s->repair), snapshot::put_into(taker.repair, s->repair), snapshot::put_into(taker.venue, s->venue);
+      read = taker.read = taker.taken = venue.applied();
+    }
+  }
+  void wake(World& w) override { venue.wake(out.to(w)), take_snapshot(w); }
   void receive(World& w, NodeId from, std::string_view m) override {
+    try {
+      get(w, from, m);
+    } catch (const StartAgain&) {
+      given++;
+      throw;
+    }
+    take_snapshot(w);
+  }
+  void take_snapshot(World& w) {
+    const u64 next = taker.taken + every;
+    if (!every || venue.applied() < next + mix(luck, next) % 20) return;
+    while (taker.read < next) {
+      const Command c = venue.command(++taker.read);
+      taker.venue.restore(c), taker.repair.follow(c, true);
+    }
+    follow_to(next);  // The real one reads files. Here the pair is about to forget them.
+    const std::string all = snapshot::pack({{1, 0, next, 0}, snapshot::state_of(taker.venue), snapshot::state_of(taker.repair), {}});
+    out.to(w).keep(taker.taken = next, all);
+    venue.have_snapshot(out.to(w), next, all.size(), crc32(all.data(), all.size()));
+  }
+  void get(World& w, NodeId from, std::string_view m) {
     if (from >= kTrade) return venue.receive(out.to(w), 16 + 4 * life_in(m) + from - kTrade, m.substr(4));
     if (from != kRepair) return venue.receive(out.to(w), from, m);
     repair.receive(w, kRepair, m);
-    while (read < venue.applied()) {
-      Command c = venue.command(++read);
+    follow_to(venue.applied());
+  }
+  void follow_to(u64 end) {
+    while (read < end) {
+      const Command c = venue.command(++read);
       repair.follow(c, c.t != venue.mine());
     }
   }
@@ -160,6 +204,7 @@ struct Truth {
   std::set<i64> gone;  // Programs that were replaced.
   struct Seen {
     u64 life = 0, records = 0, reports[4]{};
+    bool compared = false;
   } seen[2];
 
   void happens(const Command& c) {
@@ -188,9 +233,10 @@ struct Truth {
     for (NodeId i : {0u, 1u}) {
       auto* m = sim.node<Machine>(kExchange + i);
       if (!m) continue;
-      auto& [life, records, told] = seen[i];
-      if (life != sim.lives(kExchange + i)) seen[i] = {sim.lives(kExchange + i), 0, {}};
+      auto& [life, records, told, compared] = seen[i];
       auto& v = m->venue;
+      if (life != sim.lives(kExchange + i)) seen[i] = {sim.lives(kExchange + i), v.pair().begin(), {}, !v.pair().begin()};
+      sim.check(records <= final.size(), "a snapshot has records that were not released");
       if (records == v.applied()) continue;
       bool began = false;
       for (; records < v.applied(); records++) {
@@ -212,7 +258,8 @@ struct Truth {
       if (records < final.size()) continue;
       for (u16 t = 1; t <= 3; t++) sim.check(v.reports(t).size() == reports[t].size(), "a machine lacks a report");
       sim.check(v.changes() == md.size() && v.session() == session, "a machine counts changes or sessions differently");
-      if (began) compare(v), takeovers += sessions > 1;
+      if (began || !compared) compare(v), takeovers += began && sessions > 1;
+      compared = true;
     }
   }
   void compare(const SafeVenue& v) {  // Slow, so only now and then.
@@ -312,7 +359,7 @@ bool can_go_on(Sim& sim) {
   pair::State at[3];
   for (NodeId i = 0; i < 3; i++)
     pair::each_stored(sim.disk(kExchange + i), [&](u64 what, std::string_view body) {
-      if (what == pair::kState) memcpy(&at[i], body.data(), sizeof at[i]);
+      if (what == pair::kState || what == pair::kPart) memcpy(&at[i], body.data(), sizeof at[i]);
     });
   for (NodeId i = 0; i < 2; i++)
     for (NodeId voter = 0; voter < 3; voter++) {

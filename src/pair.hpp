@@ -95,7 +95,10 @@ class Pair : public Node {
   u64 last() const { return log_.last(); }
   u64 released() const { return released_; }
   u64 begin() const { return log_.begin(); }  // Records up to here are forgotten. entry() has only those after it.
-  const Entry& entry(u64 seq) const { return log_.at(seq); }
+  const Entry& entry(u64 seq) const {
+    if (seq <= begin()) throw std::logic_error("record " + std::to_string(seq) + " was asked for, and it is forgotten");
+    return log_.at(seq);
+  }
   const Note& note() const { return state_.note; }
   bool blank() const { return state_.blank != 0; }
   bool alone() const { return role_ == Leader && state_.note.only == me_; }  // Only one machine surely has the newest records.
