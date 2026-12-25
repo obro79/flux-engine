@@ -171,6 +171,10 @@ class LogReader {
   // Is the end of the log really the end? Too slow to ask while following it.
   void check_end() const {
     if (map_ && more_after(map_, at_, seq() + 1)) wrong("finished records follow an empty place");
+    // This place is looked at once more at the very end, because the log may be growing.
+    // And a file that is just gone was a spare one: a recorder that starts makes those again.
+    const u64 last = last_in_use(dir_, name_);
+    if (map_ && last > index_ && map_log(log_path(dir_, name_, last)) && !map_.word(at_)) wrong("a later file is in use");
   }
 
  private:
