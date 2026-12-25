@@ -96,6 +96,15 @@ void live(LogWriter& w, int price, int n, int asset = 0) {  // Message `n` of a 
   w.add(r, text.data());
 }
 const size_t kSize = record_size(u32(book(100, 1).size()));
+// Root may open any file, whatever its mode says, and most containers run as root.
+bool may_open_anything() {
+  Dir d;
+  const std::string path = d.path + "/closed";
+  close(::open(path.c_str(), O_CREAT | O_WRONLY, 0));
+  if (access(path.c_str(), R_OK)) return false;
+  printf("     (run by root, so a file that may not be opened is not tested)\n");
+  return true;
+}
 // Reads all there is. Returns what a reader has to say about it, if anything.
 std::string read_on(LogReader& r) {
   Rec x;
@@ -305,7 +314,9 @@ int power_cut_older_file() {
 // it are there. Readers say so. A recorder that restarts must not make a new one and
 // use the same numbers again without a word.
 int unreadable_file() {
+  const bool root = may_open_anything();
   for (int how = 0; how < 4; how++) {
+    if (how == 2 && root) continue;
     Dir d;
     u64 before = 0;
     {
@@ -793,7 +804,7 @@ int checkpoint_inside_a_record() {
   }
   zero(log_path(d.path, 'A', 1), 5 * size, 5 * size);
   LogWriter w(d.path, 'A', 65536);
-  for (int i = 0; i < 200; i++) w.add(mark(Tick, 12345), nullptr);
+  for (int i = 0; i < 200; i++) w.add(mark(Tick, 12345), "");
   LogReader r(d.path, 'A', before);
   Rec x;
   const char* p;
@@ -1531,7 +1542,7 @@ int prune_says_why() {
     Lock other(x.d.path, "", "");
     CHECK(has(said(), "another prune"));
   }
-  if (geteuid()) {  // Root may write anywhere.
+  if (!may_open_anything()) {
     chmod(x.d.path.c_str(), 0500);  // Nothing can be written here now.
     auto why = said();
     chmod(x.d.path.c_str(), 0700);

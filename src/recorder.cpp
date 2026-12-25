@@ -34,7 +34,7 @@ int main(int argc, char** argv) try {
     r.stream = kAll;
     r.t = now_ns();
     r.sent = boot;
-    log.add(r, nullptr);
+    log.add(r, "");
   };
   // Every book in this log came over a link that is gone. Say so before anything
   // else, because from here on our ticks tell readers that this copy is alive.

@@ -70,12 +70,12 @@ void audit(const std::string& dir, const std::string& out, u64 reports_kept, siz
     if (!f) fail("write audit");
     return f;
   };
-  // The state at the end of the log.
-  auto replay = [&](VenueNode& venue, RepairNode* repair, const Place& from) {
+  // The state at the end of the log. All replays end at the same record, because the exchange may be at work.
+  auto replay = [&](VenueNode& venue, RepairNode* repair, const Place& from, u64 until) {
     LogReader log(dir, name, from);
     Rec r;
     const char* p;
-    while (log.next(r, p)) {
+    while (log.seq() < until && log.next(r, p)) {
       const Command c = command_in(r, p);
       venue.restore(c);
       if (repair) repair->follow(c, true);
@@ -85,12 +85,12 @@ void audit(const std::string& dir, const std::string& out, u64 reports_kept, siz
   FILE *all = open(".commands"), *changes = open(".md"), *reports = open(".reports"), *levels = open(".book");
   VenueNode venue;
   const i64 began = now_ns();
-  const u64 commands = replay(venue, nullptr, {});
+  const u64 commands = replay(venue, nullptr, {}, ~u64(0));
   const double seconds = double(now_ns() - began) / 1e9;
   LogReader second(dir, name);
   Rec r;
   const char* p;
-  while (second.next(r, p)) {
+  while (second.seq() < commands && second.next(r, p)) {
     Command c = command_in(r, p);
     fwrite(&c, sizeof c, 1, all);
     if (is_session_mark(c)) continue;
@@ -104,21 +104,34 @@ void audit(const std::string& dir, const std::string& out, u64 reports_kept, siz
   venue.book().each_level([&](u8 s, u32 price, u64 qty, u32) { fprintf(levels, "%u %u %llu\n", s, price, (unsigned long long)qty); });
   for (FILE* f : {all, changes, reports, levels}) fclose(f);
 
-  auto state = [&](const std::shared_ptr<const snapshot::Saved>& from) {
-    VenueNode v(kMaxOrders, reports_kept);
-    RepairNode c(changes_kept);
-    if (from) snapshot::put_into(v, from->venue), snapshot::put_into(c, from->repair);
-    replay(v, &c, from ? from->at : Place{});
-    return snapshot::state_of(v) + snapshot::state_of(c);
+  struct Both {
+    VenueNode venue;
+    RepairNode repair;
+    std::string state() { return snapshot::state_of(venue) + snapshot::state_of(repair); }
   };
+  const Both nothing{VenueNode(kMaxOrders, reports_kept), RepairNode(changes_kept)};
   const auto snapshots = snapshot::all(dir, name);
-  const std::string whole = snapshots.empty() ? "" : state(nullptr);
+  size_t unused = 0;
+  Both whole = nothing;
+  if (!snapshots.empty()) replay(whole.venue, &whole.repair, {}, commands);
   for (u64 seq : snapshots) {
-    auto s = std::make_shared<const snapshot::Saved>(snapshot::load(snapshot::path_of(dir, name, seq)));
-    if (state(s) != whole) throw std::runtime_error("the snapshot at record " + std::to_string(seq) + " does not lead to what the whole log says");
+    if (seq > commands) continue;  // Made since we began.
+    snapshot::Saved saved;
+    try {
+      saved = snapshot::load(dir, name, seq);
+    } catch (const std::exception& e) {  // No start would use it either.
+      fprintf(stderr, "the snapshot at record %llu is not used: %s\n", (unsigned long long)seq, e.what()), unused++;
+      continue;
+    }
+    Both jumped = nothing, same = whole;
+    snapshot::put_into(jumped.venue, saved.venue), snapshot::put_into(jumped.repair, saved.repair);
+    replay(jumped.venue, &jumped.repair, saved.at, commands);
+    // What was forgotten before the snapshot can not be compared: perhaps we keep more now.
+    same.venue.forget_as(jumped.venue), same.repair.forget_as(jumped.repair);
+    if (jumped.state() != same.state()) throw std::runtime_error("the snapshot at record " + std::to_string(seq) + " does not lead to what the whole log says");
   }
-  printf("{\"commands\":%llu,\"changes\":%llu,\"resting\":%zu,\"replay_per_second\":%.0f,\"snapshots\":%zu}\n", (unsigned long long)commands,
-         (unsigned long long)venue.changes(), venue.book().resting(), double(commands) / seconds, snapshots.size());
+  printf("{\"commands\":%llu,\"changes\":%llu,\"resting\":%zu,\"replay_per_second\":%.0f,\"snapshots\":%zu,\"unused\":%zu}\n", (unsigned long long)commands,
+         (unsigned long long)venue.changes(), venue.book().resting(), double(commands) / seconds, snapshots.size(), unused);
 }
 }  // namespace
 
@@ -127,6 +140,7 @@ int main(int argc, char** argv) try {
                          {"spin", "0"}, {"die-at", ""}, {"die-on", "0"}, {"audit", ""}, {"snapshots", "yes"}, {"snapshot-ms", "1000"}, {"delete-logs", "no"},
                          // How many of each trader's reports a program that comes back can ask for, and how many
                          // price changes a follower can. They are 80 and 32 bytes each, in memory and in a snapshot.
+                         // More than before counts from now on: what a snapshot no longer has does not come back.
                          {"keep-reports", "100000"}, {"keep-changes", "1048576"}});
   stop_on_signals();
   const std::string dir = args.str("dir");
@@ -136,9 +150,11 @@ int main(int argc, char** argv) try {
   if (!args.str("audit").empty()) return audit(dir, args.str("audit"), keep.reports, keep.changes), 0;
 
   need_files(2 * Door::kMost + 64);  // The 64 are for the log and its readers, the price lines and the doors.
-  LogWriter log(dir, 'V', u64(args.num("file-mb")) << 20);  // Also cuts off a half-written last record.
-  Real world(int(args.num("port")), log, int(args.num("feed-port-a")), int(args.num("feed-port-b")), args.num("sync-ms") * 1'000'000);
+  std::filesystem::create_directories(dir);
   auto saved = args.yes("snapshots") ? snapshot::newest(dir, 'V') : nullptr;
+  // Also cuts off a half-written last record, or all from the first damage after the snapshot.
+  LogWriter log(dir, 'V', u64(args.num("file-mb")) << 20, saved ? saved->at : Place{});
+  Real world(int(args.num("port")), log, int(args.num("feed-port-a")), int(args.num("feed-port-b")), args.num("sync-ms") * 1'000'000);
   // Started before our own replay, so that both catch up at the same time.
   Repair helper(int(args.num("repair-port")), dir, 'V', [old = log.seq()](const Rec& r, const Command&) { return r.seq > old; }, saved, keep.changes);
   VenueNode venue(kMaxOrders, keep.reports);

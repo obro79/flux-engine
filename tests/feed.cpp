@@ -28,7 +28,7 @@ struct Random {
 };
 struct Crash {};
 constexpr u32 kRoom = 8192;
-u64 all_kills = 0, all_jumps = 0, all_lost = 0, all_refused = 0, all_halves = 0, all_taken_over = 0;
+u64 all_kills = 0, all_jumps = 0, all_lost = 0, all_refused = 0, all_halves = 0, all_taken_over = 0, all_gone_on = 0;
 
 struct Watcher : FeedNode {
   std::vector<std::pair<u64, Md>> got;
@@ -63,11 +63,18 @@ struct Clicker : TraderNode {  // One life of a trader's program. It starts know
   i64 program = 0;
   std::vector<Command> asked;
   std::vector<Report> told;
+  bool may_miss = false;  // Goes on without reports that are gone.
+  u64 missed = 0;         // This many. So told begins with the one after.
   Clicker(u16 w, u64 s, u32 n, u32 wide) : TraderNode(w), who(w), rnd{s}, left(n), width(wide) {}
   void start(World& w, std::string_view s) override { program = w.now(), TraderNode::start(w, s); }
   void on_report(World&, const Report& r) override {
-    CHECK(r.number == told.size() + 1);
+    CHECK(r.number == missed + told.size() + 1);
     told.push_back(r);
+  }
+  bool go_on_without(u64 first, u64 last) override {
+    CHECK(first == seen() + 1 && last >= first && !ready());
+    if (may_miss) told.clear(), missed = last, all_gone_on++;
+    return may_miss;
   }
   void act(World& w) {
     if (!ready() || !left || over || waiting() > 20) return;
@@ -116,6 +123,7 @@ struct Pretend {
   std::string stored;
   size_t flushed = 0;  // What would survive the loss of the whole machine.
   bool power = false;  // Whether that may happen here.
+  u64 reports = ~u64(0);  // How many of its reports a trader can ask for.
   u64 lost = 0;
   int newcomers = 0, lives = 0;
   u32 width = 20;       // Of the prices traders use.
@@ -135,6 +143,7 @@ struct Pretend {
   }
   void add_trader(u16 who, u32 orders) {
     auto& c = clickers[next_id] = std::make_unique<Clicker>(who, rnd.next() | 1, orders, width);
+    c->may_miss = true;
     add(next_id++, c.get());
   }
   // A trader's program is started again. The old one is dead, or only looked dead.
@@ -184,7 +193,7 @@ struct Pretend {
     }
   }
   void bring_up() {
-    venue = std::make_unique<VenueNode>(kRoom);
+    venue = std::make_unique<VenueNode>(kRoom, reports);
     add(kExchange, venue.get(), stored);
     base_of[venue->session()] = clock_base;
   }
@@ -212,9 +221,11 @@ struct Pretend {
             CHECK(std::any_of(clickers.begin(), clickers.end(), [&](auto& c) { return c.second->who == me.who && c.first != m.to; }));
             me.over = true, all_taken_over++;
             node.erase(m.to);
-          } catch (const std::runtime_error&) {  // The exchange's log no longer has what this trader was told.
-            CHECK(lost && clickers.count(m.to));
-            clickers[m.to]->over = clickers[m.to]->refused = true;
+          } catch (const std::runtime_error& e) {  // The exchange's log no longer has what this trader was told.
+            CHECK(clickers.count(m.to));
+            const bool forgot = strstr(e.what(), "no longer keeps");  // Or it was too far behind.
+            CHECK(forgot ? reports < 1000 && clickers[m.to]->ready() : lost > 0);
+            clickers[m.to]->over = true, clickers[m.to]->refused = !forgot;
             node.erase(m.to);
             newcomers++;  // Someone new takes their place.
           }
@@ -273,6 +284,8 @@ void world(bool print) {
   if (p.rnd.below(4) == 0) (p.rnd.below(2) ? p.lose_a : p.lose_b) = 1000;  // One line is dead, and stays dead.
   p.crash = pick({0, 20, 200});
   p.power = p.rnd.below(2);
+  // Messages that come twice would let an old no pass for a new one. A connection never does that.
+  if (!p.repeat && p.rnd.below(2)) p.reports = 100;
   p.width = u32(pick({20, 20, 200}));  // Wide: one order can take so many prices that its changes fill several packets.
   // A tiny memory for changes forces some followers to be too far behind.
   p.repair = std::make_unique<RepairNode>(size_t(pick({256, 1 << 16})), kRoom);
@@ -330,8 +343,11 @@ void world(bool print) {
     used += w->counts.used, jumps += w->counts.jumps;
     CHECK(w->books > 0);
   }
+  VenueNode forgets_nothing(kRoom);
+  each_command(p.stored, [&](const Command& c) { forgets_nothing.restore(c); });
   for (auto& [id, c] : p.clickers) {
-    auto& all = p.venue->reports(c->who);
+    const auto& reports = forgets_nothing.reports(c->who);
+    const std::vector<Report> all(reports.begin() + long(std::min<u64>(c->missed, reports.size())), reports.end());
     size_t same = 0;
     while (same < all.size() && same < c->told.size() && bytes(all[same]) == bytes(c->told[same])) same++;
     if (c->refused) {  // Then it must really have been told something that is gone.
@@ -355,6 +371,8 @@ void world(bool print) {
     }
     if (c->over) continue;
     CHECK(!c->left && !c->waiting() && same == all.size());  // And it has heard everything there is.
+    CHECK(c->last() == log.size() && c->open() == p.venue->book().waiting(c->who));  // It knows how many orders it has, whatever it missed.
+    if (c->missed) continue;
     std::vector<int> answers(log.size() + 1);
     for (auto& r : c->told) answers[r.request]++;
     for (size_t i = 1; i < answers.size(); i++) CHECK(answers[i] == 1);
@@ -586,7 +604,7 @@ void too_old() {
     return heard;
   };
   say(16, order(1, 0, Act::Login));
-  for (u32 i = 1; i <= 1500; i++) CHECK(say(16, order(1, i, Act::Cancel)).back().number == i);
+  for (u32 i = 1; i <= 1500; i++) CHECK(say(16, order(1, i, i < 3 ? Act::Limit : Act::Cancel, 0, 1000)).back().number == i);
   auto login = [&](u64 has, i64 session) {
     Command x = order(1, has, Act::Login);
     x.target = u64(session);
@@ -601,17 +619,46 @@ void too_old() {
     CHECK(heard[0].order == 1500 && heard[0].request == 1500 && heard[0].qty == 500 && heard[0].previous == 1000);
   }
   CHECK(login(heard[0].qty, heard[0].previous).size() == 1001);
-  // The trader of feed.hpp starts with nothing, needs all of it, and must stop.
-  Clicker t(1, 1, 0, 20);
-  t.start(c, "");
-  w.out.clear(), venue.receive(w, 18, c.out[0].second);
-  bool stopped = false;
+  // The trader of feed.hpp starts with nothing and needs all of it. It must stop and say
+  // the true reason, unless its program chose to go on. Nobody told that program of its
+  // first two orders, but it learns that they are open and which numbers they may have.
+  auto start = [&](TraderNode& t) {
+    t.start(c, "");
+    for (int i = 0; i < 3; i++) {
+      w.out.clear(), venue.receive(w, 18, std::exchange(c.out, {}).back().second);
+      for (int k = 0; k < 10; k++) venue.wake(w);
+      for (auto& [to, m] : std::exchange(w.out, {}))
+        if (to == 18) t.receive(c, kExchange, m);
+      if (t.ready()) return;
+    }
+  };
+  TraderNode stops(1);  // It was not asked, so it never goes on.
+  Clicker goes_on(1, 1, 0, 20);
+  std::string why;
   try {
-    t.receive(c, kExchange, w.out[0].second);
-  } catch (const std::runtime_error&) {
-    stopped = true;
+    start(stops);
+  } catch (const std::runtime_error& e) {
+    why = e.what();
   }
-  CHECK(stopped && !t.ready());
+  CHECK(why == "the exchange no longer keeps reports 1 to 500 of this trader" && !stops.ready());
+  goes_on.may_miss = true, c.clock++, c.out.clear();
+  start(goes_on);
+  CHECK(goes_on.ready() && goes_on.missed == 500 && goes_on.told.size() == 1000 && goes_on.open() == 2 && goes_on.last() == 1500);
+  auto cancel = [&](u64 target) {
+    Command x = order(1, 0, Act::Cancel);
+    x.target = target;
+    goes_on.submit(c, x), venue.receive(w, 18, c.out.back().second), venue.wake(w);
+    for (auto& [to, m] : std::exchange(w.out, {}))
+      if (to == 18) goes_on.receive(c, kExchange, m);
+    return goes_on.told.back().what == What::Canceled;
+  };
+  CHECK(!cancel(3) && goes_on.open() == 2 && cancel(2) && goes_on.open() == 1 && cancel(1) && goes_on.open() == 0 && !goes_on.waiting());
+  // It was told no twice, because it had asked twice. The second no is old news.
+  Clicker twice(1, 1, 0, 20);
+  twice.may_miss = true, c.clock++, c.out.clear(), twice.start(c, "");
+  w.out.clear(), venue.receive(w, 19, c.out[0].second), venue.receive(w, 19, c.out[0].second);
+  for (auto& [to, m] : std::exchange(w.out, {})) twice.receive(c, kExchange, m);
+  CHECK(twice.missed == 503 && c.out.size() == 2);
 }
 // Reports are made faster than they are sent. One who is more than half of what is
 // kept behind gets more than a slice. One whose next report is gone is refused.
@@ -630,12 +677,12 @@ void too_slow() {
     return heard;
   };
   CHECK(more(400).size() == 256);
-  CHECK(more(850).size() == 494 && w.out[0].second.size() == sizeof(Report));  // 994 were waiting. Now 500 are.
-  CHECK(more(500).back().number == 1250);  // The very last moment: report 751 is the oldest there is.
-  auto heard = more(501);
-  CHECK(heard.size() == 1 && heard[0].what == What::Refused && heard[0].why == Why::UnknownReport && heard[0].qty == 1251);
+  CHECK(more(850).size() == 256 && w.out[0].second.size() == sizeof(Report));  // Also for whoever is far behind.
+  CHECK(more(262).back().number == 768);  // The very last moment: report 513 is the oldest there is.
+  auto heard = more(257);
+  CHECK(heard.size() == 1 && heard[0].what == What::Refused && heard[0].why == Why::UnknownReport && heard[0].qty == 769);
   venue.receive(w, 16, bytes(order(1, ++id, Act::Cancel)));
-  CHECK(venue.reports(1).size() == 2251);  // Not logged in any more.
+  CHECK(venue.reports(1).size() == 1769);  // Not logged in any more.
 }
 // A program starts with an empty memory and is told that there are 5 reports. The
 // machine dies before they all arrive, and the log keeps 2 commands. If it heard
@@ -872,9 +919,9 @@ int main(int argc, char** argv) {
   newcomers(), silence(), not_asked(), knocking();
   no_buffers();
   for (u64 i = 0; i < worlds; i++, seed++) world(i < 3);
-  printf("ok   %llu worlds, %llu kills, %llu jumps by snapshot, %llu commands lost to power cuts, %llu traders told so,\n     %llu packets that ended half way through a command, %llu programs that found another using their number\n",
+  printf("ok   %llu worlds, %llu kills, %llu jumps by snapshot, %llu commands lost to power cuts, %llu traders told so,\n     %llu packets that ended half way through a command, %llu programs that found another using their number,\n     %llu that went on without reports that were gone\n",
          (unsigned long long)worlds, (unsigned long long)all_kills, (unsigned long long)all_jumps, (unsigned long long)all_lost, (unsigned long long)all_refused, (unsigned long long)all_halves,
-         (unsigned long long)all_taken_over);
-  if (worlds >= 40 && (!all_kills || !all_jumps || !all_lost || !all_refused || !all_halves || !all_taken_over)) return fprintf(stderr, "some faults never happened\n"), 1;
+         (unsigned long long)all_taken_over, (unsigned long long)all_gone_on);
+  if (worlds >= 40 && (!all_kills || !all_jumps || !all_lost || !all_refused || !all_halves || !all_taken_over || !all_gone_on)) return fprintf(stderr, "some faults never happened\n"), 1;
   return 0;
 }

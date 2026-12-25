@@ -84,8 +84,12 @@ class History {
   // Forgets by count and never by time, so that a replay forgets the very same ones.
   void add(const Report& r, u64 keep) {
     kept_.push_back(r);
+    trim(keep);
+  }
+  void trim(u64 keep) {
     for (; kept_.size() > keep; forgotten_++) kept_.pop_front();
   }
+  void forget_as(const History& other) { trim(other.kept_.size()); }
   template <class Io>
   void carry(Io& io) {
     io(forgotten_), io.list(kept_);
@@ -188,7 +192,7 @@ class VenueNode : public Node {
   void tell(World& w, NodeId to, u16 who, What what, Why why) {
     const Trader& t = trader_[who];
     const u64 gone = t.reports.forgotten();
-    w.send(to, bytes(Report{0, w.now(), t.taken, t.reports.size(), 0, gone, session_.name, t.reports.session_of(gone), 0, 0, who, what, why, 0, 0, kReportMagic}));
+    w.send(to, bytes(Report{0, w.now(), t.taken, t.reports.size(), 0, gone, session_.name, t.reports.session_of(gone), 0, book_.waiting(who), who, what, why, 0, 0, kReportMagic}));
   }
 
  public:
@@ -201,7 +205,14 @@ class VenueNode : public Node {
   void carry(Io& io) {
     io(session_), io(md_first_), io(newest_t_);
     book_.carry(io);
-    for (auto& t : trader_) io(t.taken), io(t.program), io.list(t.replaced), t.reports.carry(io);
+    for (auto& t : trader_) {
+      io(t.taken), io(t.program), io.list(t.replaced), t.reports.carry(io);
+      if constexpr (Io::kReads) t.reports.trim(keep_);  // It may be from a run that kept more.
+    }
+  }
+  // Has no more reports than the other one has. Then the two can be compared.
+  void forget_as(const VenueNode& other) {
+    for (size_t t = 0; t < kTraders; t++) trader_[t].reports.forget_as(other.trader_[t].reports);
   }
   // May the sender of this message trade?
   bool logged_in(NodeId from, const Command& c) const {
@@ -245,9 +256,9 @@ class VenueNode : public Node {
     const i64 now = w.now(), sure = sure_at(w);
     // The traders involved first: an answer is one send, and behind the public
     // lines it would wait for two. A trader far behind gets a slice each time, so
-    // the others are not held up. But whoever is so far behind that its next report
-    // may soon be forgotten gets more. If it is forgotten already, the trader is told
-    // and has to log in again.
+    // the others are not held up. The same slice for everybody: larger ones for those
+    // far behind would cut off a crowd that comes back at once. Whose next report is
+    // forgotten meanwhile is told, and has to log in again.
     size_t left = 0;
     for (u16 who : waiting_) {
       Trader& t = trader_[who];
@@ -256,7 +267,7 @@ class VenueNode : public Node {
         t.at = 0, t.waiting = false;
         continue;
       }
-      for (int n = 0; t.sent < t.reports.size() && (n < 256 || t.reports.size() - t.sent > keep_ / 2); n++) w.send(t.at, bytes(t.reports[t.sent++]));
+      for (int n = 0; t.sent < t.reports.size() && n < 256; n++) w.send(t.at, bytes(t.reports[t.sent++]));
       t.waiting = t.sent < t.reports.size();
       if (t.waiting) waiting_[left++] = who;
     }
@@ -324,6 +335,7 @@ class RepairNode : public Node {
       for (u64 n = first_; n <= last_; n++) io(kept_[n & (kept_.size() - 1)]);
     }
   }
+  void forget_as(const RepairNode& other) { first_ = std::max(first_, other.first_); }
   void start(World&, std::string_view stored) override {
     each_command(stored, [&](const Command& c) { follow(c, true); });
   }

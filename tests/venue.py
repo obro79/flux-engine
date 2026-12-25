@@ -470,14 +470,18 @@ def snapshot(rig, rnd):
     point = ["random"]
     crowd = play(rig, rnd, 150_000, during)
     assert len(how) == len(points), how
-    if rig.venue.poll() is not None:
-        rig.start()
+    if rig.venue.poll() is None:
+        rig.kill()  # It may still be on its way to the point where it has to die.
+    rig.start()
     rig.ready()
     assert ask_for_all() == before, "a trader heard something else after the restarts"
-    left = len(list((rig.dir / "log").glob("V-*.log")))
+    files = lambda: len(list((rig.dir / "log").glob("V-*.log")))  # noqa: E731
+    end = time.time() + 20  # Taking the snapshots that the dead ones did not get to can take a while.
+    while (left := files()) > 7 and time.time() < end:  # In use, what the last two snapshots need, and three made ahead.
+        time.sleep(0.05)
     truth = settle(rig, crowd)
-    made = len(list((rig.dir / "log").glob("V-*.log")))
-    assert left < made / 2, f"{left} of {made} log files were still there"
+    made = files()
+    assert left <= 7 < made / 2, f"{left} of {made} log files were still there"
     assert truth["snapshots"] > 0 and "from a snapshot" in rig.log()
     return {"kills": how, "log_files": [made, left], **truth}
 
@@ -771,6 +775,68 @@ def hung(rig, rnd):
     return rig.audit()
 
 
+def forgotten(rig, rnd):
+    """A trader's program starts again and its oldest reports are no longer kept. It stops and says why, or, if it
+    was told to, goes on without them. Then it owns orders that it never heard of, and finds and cancels them all."""
+    rig.kill()
+    rig.options = ("--keep-reports", 1000)
+    rig.start()
+    rig.ready()
+    s = call(rig.port, 1)
+    for at in range(1, 2001, 100):  # Far fewer at once than are kept.
+        s.sendall(b"".join(command(LIMIT if i <= 30 else CANCEL, i, 1, price=i) for i in range(at, at + 100)))
+        answers(s, 100)
+    options = ("--role", "move", "--trader", 1, "--count", 10)
+    stops = rig.run("venue_client", *options, stdout=subprocess.PIPE, text=True)
+    assert stops.wait(10) == 1
+    why = "the exchange no longer keeps reports 1 to 1000 of this trader"
+    assert why in rig.log(), rig.log()
+    goes_on = rig.run("venue_client", *options, "--lost-reports", "go-on", stdout=subprocess.PIPE, text=True)
+    said, _ = goes_on.communicate(timeout=10)
+    assert goes_on.returncode == 0 and json.loads(said)["answered"] == 10, rig.log()
+    assert "without reports 1 to 1000" in rig.log() and "canceling 30 orders" in rig.log(), rig.log()
+    rig.kill()
+    truth = rig.audit()
+    assert rig.book == [], "an order that nobody knows of is still open"
+    return truth
+
+
+def other_options(rig, rnd):
+    """The exchange starts again and is told to keep more reports than before, then fewer. Its old snapshots are still
+    good, and the replay of the whole log says so. A damaged one is only reported: no start would use it."""
+    rig.kill()
+    rig.options = ("--keep-reports", 1000, "--snapshot-ms", 0)
+    rig.start()
+    rig.ready()
+    s = call(rig.port, 1)
+    for at in range(1, 15_001, 100):  # More than a file holds.
+        s.sendall(b"".join(command(CANCEL, i, 1) for i in range(at, at + 100)))
+        answers(s, 100)
+    snapshots = lambda: sorted((rig.dir / "log").glob("*.snapshot"))  # noqa: E731
+    end = time.time() + 10
+    while not snapshots() and time.time() < end:
+        time.sleep(0.01)
+    rig.kill()
+    for keep in (100_000, 10):
+        rig.options = ("--keep-reports", keep)
+        rig.start()
+        rig.ready()
+        s, hello, reports = come_back(rig.port, 1)
+        # What the snapshot no longer has does not come back. From there on all are kept.
+        assert len(reports) == 10 if keep == 10 else 1000 < len(reports) < 15_000, len(reports)
+        s.sendall(command(CANCEL, hello.order + 1, 1))
+        answers(s, 1)
+        rig.kill()
+        truth = rig.audit()
+        assert (truth["snapshots"], truth["unused"]) == (1, 0), rig.log()
+    raw = bytearray(snapshots()[0].read_bytes())
+    raw[len(raw) // 2] ^= 1
+    snapshots()[0].write_bytes(raw)
+    truth = rig.audit()
+    assert (truth["snapshots"], truth["unused"]) == (1, 1), truth
+    return truth
+
+
 def power(rig, rnd):
     """The machine loses power, again and again. At most the last second may be gone, and the exchange must start."""
     rig.kill()
@@ -831,11 +897,11 @@ def power(rig, rnd):
     # A file finished long ago that can not be read, or not all of it, is no power cut. Then it must not start,
     # except from a snapshot, which has no need of that file.
     first = log / "V-00000001.log"
-    if os.geteuid():  # Root may read it anyway.
-        first.chmod(0)
+    first.chmod(0)
+    if not os.access(first, os.R_OK):  # Root may read anything.
         rig.venue = rig.run("venue", "--dir", log, "--file-mb", 1, "--snapshots", "no")
         assert rig.venue.wait(10) == 1, "it started without the beginning of its log"
-        first.chmod(0o644)
+    first.chmod(0o644)
     first.write_bytes(first.read_bytes()[:500_000].ljust(first.stat().st_size, b"\0"))
     rig.venue = rig.run("venue", "--dir", log, "--file-mb", 1, "--snapshots", "no")
     assert rig.venue.wait(10) == 1, "it started with a hole in its log"
@@ -892,7 +958,7 @@ def sweep(rig, rnd, orders=300_000):
     return {"taken_between": between, "median_ms": middle, "worst_ms": {k: round(max(v), 1) for k, v in waits.items()}}
 
 
-ALL = (kill, snapshot, lose, rude, hung, power, crowd, spam, flood, sweep)
+ALL = (kill, snapshot, lose, rude, hung, forgotten, other_options, power, crowd, spam, flood, sweep)
 TESTS = {test.__name__: test for test in ALL}
 
 if __name__ == "__main__":

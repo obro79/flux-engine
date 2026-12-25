@@ -18,6 +18,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 MATCH, VENUE, SNAP = "match.hpp", "venue.hpp", "venue_snapshot.hpp"
+DISK, LOG, FEED = "disk.hpp", "log.hpp", "feed.hpp"
 LAST_REPORT = "return n > forgotten_ ? (*this)[n - 1].session : kept_.empty() ? 0 : kept_.front().previous;"
 BUGS = [
     (
@@ -56,7 +57,7 @@ BUGS = [
         "io(t.taken), io(t.program), io.list(t.replaced)",
         "io(t.taken), io.list(t.replaced)",
     ),
-    ("who was replaced is left out", VENUE, "io(t.program), io.list(t.replaced), ", "io(t.program), "),
+    ("who was replaced is left out", VENUE, "io(t.program), io.list(t.replaced), t.", "io(t.program), t."),
     ("the count of forgotten reports is left out", VENUE, "io(forgotten_), io.list(kept_);", "io.list(kept_);"),
     (
         "the session of the last forgotten report is not known",
@@ -99,7 +100,7 @@ BUGS = [
     ),
     ("deletes log files unasked", SNAP, "  if (!logs) return;\n", ""),
     ("no check for damage", SNAP, "if (crc32(r.in.data(), r.in.size()) != sum) throw", "if (false) throw"),
-    ("no check that it belongs to the log", SNAP, "      LogReader(dir, name, s->at).resume();", "      //"),
+    ("no check that it belongs to the log", SNAP, "  LogReader(dir, name, s.at).resume();", "  //"),
     (
         "its place is one record too far",
         SNAP,
@@ -113,6 +114,70 @@ BUGS = [
         'fprintf(stderr, "snapshot %s is not used: %s\\n", path.c_str(), e.what());',
         "return nullptr;",
     ),
+    # From here on: bugs that these tests once missed, or that were real.
+    (
+        "only the first 64 traders",
+        VENUE,
+        "for (auto& t : trader_) {\n      io(t.taken)",
+        "for (auto& t : trader_) {\n      if (&t - trader_.data() < 64) io(t.taken)",
+    ),
+    (
+        "program names are cut to 32 bits",
+        VENUE,
+        "io(t.taken), io(t.program)",
+        "t.program = i64(u32(t.program)), io(t.taken), io(t.program)",
+    ),
+    (
+        "prices are cut to 16 bits",
+        MATCH,
+        "o.before = o.after = 0;\n          io(o);",
+        "o.before = o.after = 0, o.price &= 65535;\n          io(o);",
+    ),
+    (
+        "only the low byte of what has traded",
+        MATCH,
+        "o.before = o.after = 0;\n          io(o);",
+        "o.before = o.after = 0, o.filled &= 255;\n          io(o);",
+    ),
+    (
+        "repair answers under an old name",
+        VENUE,
+        "io(session_), io(first_), io(last_);",
+        "io(session_), io(first_), io(last_), live_ = true;",
+    ),
+    (
+        "keeps what an earlier run was told to keep",
+        VENUE,
+        "if constexpr (Io::kReads) t.reports.trim(keep_);",
+        "",
+    ),
+    (
+        "a failed snapshot counts",
+        SNAP,
+        "        save(dir_, name_, {before, state_of(venue_), state_of(repair_)}, step_);\n        older_ = std::exchange(saved_, before);",
+        "        older_ = std::exchange(saved_, before);\n        save(dir_, name_, {before, state_of(venue_), state_of(repair_)}, step_);",
+    ),
+    (
+        "a failed snapshot keeps its room",
+        SNAP,
+        'std::filesystem::remove(path_of(dir_, name_, 0) + ".new", none);',
+        "",
+    ),
+    ("reads what another version wrote", SNAP, "if (magic != kMagic) throw", "if (false) throw"),
+    ("the new name is not on the disk", DISK, "  sync_disk(File(to.substr(0, to.rfind('/')), O_RDONLY).fd);\n", ""),
+    ("no pause between two snapshots", SNAP, "due_ = began + choice_.every;", "due_ = 0;"),
+    ("falls behind if saving is slow", SNAP, "if (choice_.every) due_ = std::max(due_, now + (now - began));", "(void)now;"),
+    ("old files only go after a new snapshot", SNAP, "if (older_.seq) delete_old(", "if (false) delete_old("),
+    ("after a restart old files only go after a new snapshot", SNAP, "older_ = s->at;", "older_ = {};"),
+    ("a hole far back is not found", LOG, "u64 from = known.seq ? known.file : last", "u64 from = last"),
+    ("damage before the snapshot cuts the log", LOG, "known.seq && i == from && good_head", "false && good_head"),
+    (
+        "goes on without reports unasked",
+        FEED,
+        "go_on_without(u64 /*first*/, u64 /*last*/) { return false; }",
+        "go_on_without(u64 /*first*/, u64 /*last*/) { return true; }",
+    ),
+    ("a program that has traded goes on without reports", FEED, "if (ready_ || !go_on_without", "if (!go_on_without"),
 ]
 
 

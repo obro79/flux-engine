@@ -160,6 +160,7 @@ class Matcher {
   std::vector<u32> free_;
   OrderIndex index_;
   std::array<Side, 2> side_;
+  std::array<u32, kTraders> waiting_{};  // How many orders each trader has here.
   std::vector<Event>* out_ = nullptr;
 
   void say(What what, Why why, const Order& o, u64 request, u64 qty, bool maker = false) {
@@ -196,6 +197,7 @@ class Matcher {
     q.qty += o.open;
     if (q.count++ == 0) side_[o.side].prices.insert(o.price);
     index_.insert(OrderIndex::key(o.trader, o.id), i);
+    waiting_[o.trader]++;
   }
   void remove(u32 i) {
     const Order& o = order_[i];
@@ -207,6 +209,7 @@ class Matcher {
     q.qty -= o.open;
     if (--q.count == 0) side_[o.side].prices.erase(o.price);
     index_.erase(OrderIndex::key(o.trader, o.id));
+    waiting_[o.trader]--;
     free_.push_back(i);
   }
 
@@ -320,6 +323,7 @@ class Matcher {
   }
   u32 best(u8 side) const { return side ? side_[1].prices.lowest() : side_[0].prices.highest(); }
   size_t resting() const { return order_.size() - 1 - free_.size(); }
+  u32 waiting(u16 trader) const { return waiting_[trader]; }
 
   // Writes the book into a snapshot, or reads one into this empty book. The orders
   // at each price, oldest first, are all there is to know. Which place in the array

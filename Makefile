@@ -29,7 +29,7 @@ run_fuzz_%: $(OUT)/fuzz_%
 	$< -max_total_time=$(FUZZ_SECONDS) -timeout=60 -artifact_prefix=$(OUT)/$*. $(OUT)/found/$* tests/fuzz_seeds/$*
 fuzz: $(FUZZERS:%=run_fuzz_%)
 .PRECIOUS: $(OUT)/fuzz_%
-$(OUT)/%: tests/%.cpp $(wildcard src/*.hpp)
+$(OUT)/%: tests/%.cpp $(wildcard src/*.hpp tests/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
 $(OUT)/%: live/%.cpp $(wildcard src/*.hpp)

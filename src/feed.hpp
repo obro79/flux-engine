@@ -206,6 +206,9 @@ class FeedNode : public Node {
 // A program that starts with an empty memory first hears its whole history. Only
 // then is it ready: it knows what it owns and which command numbers are used up.
 //
+// The exchange keeps only the newest reports. If some that the program needs are
+// gone, it is asked whether it can go on without them. Unless it says yes, it stops.
+//
 // A program that hung may have been replaced by a new one. When it wakes up the
 // exchange refuses it, and it stops with TakenOver.
 //
@@ -220,6 +223,11 @@ class TraderNode : public Node {
   bool ready() const { return ready_; }  // Send nothing before this.
   size_t waiting() const { return pending_.size(); }
   u64 seen() const { return seen_; }
+  u64 last() const { return last_; }  // The number of its newest command.
+  // How many of its orders are in the book, as of the last report. Known once ready, and
+  // also right for a program that went on without some reports: then some of them may be
+  // orders it never heard of. Each has the number of one of its commands.
+  u32 open() const { return open_; }
 
   u64 submit(World& w, Command c) {
     c.trader = who_, c.id = ++last_, c.program = program_, c.magic = kCommandMagic;
@@ -254,13 +262,14 @@ class TraderNode : public Node {
     if (r.magic != kReportMagic || r.trader != who_) return;
     if (r.what == What::Welcome) {
       lost_ = asked_ = false;
-      history_ = r.request;
+      if (r.request >= seen_) history_ = r.request, open_ = r.open;  // Else an old welcome that comes late.
+      if (!ready_) last_ = r.order;
       if (seen_ >= history_) ready_ = true;
       resent_ = r.order;
       return resend(w, r.order);
     }
     if (r.what == What::Refused) {
-      if (r.why == Why::UnknownReport) throw std::runtime_error("this trader was told things that the exchange's log no longer has");
+      if (r.why == Why::UnknownReport) return unknown(w, r);
       if (r.why == Why::TakenOver) throw TakenOver();
       if (r.why == Why::NotLoggedIn && !lost_) login(w);
       // One lost command makes every later one refused. Answer only the first.
@@ -280,6 +289,7 @@ class TraderNode : public Node {
     if (r.request) answered(r);
     seen_++;
     session_ = r.session;
+    if (seen_ > history_) open_ += u32(r.what == What::Accepted) - u32(r.what == What::Canceled || (r.what == What::Traded && !r.open));
     if (seen_ == history_) ready_ = true;
     quiet_until(w);
     on_report(w, r);
@@ -287,16 +297,28 @@ class TraderNode : public Node {
 
  protected:
   virtual void on_report(World&, const Report&) {}  // Every report, once, in order.
+  // Reports `first` to `last` are gone for good. True: go on with the one after them.
+  virtual bool go_on_without(u64 /*first*/, u64 /*last*/) { return false; }
 
  private:
   static constexpr i64 kQuiet = 50'000'000, kIdle = 1'000'000'000;
   void next_machine() { at_ = kExchange + (at_ - kExchange + 1) % machines_; }
   bool busy() const { return !ready_ || !pending_.empty(); }
   void quiet_until(World& w) { w.wake_at(w.now() + (asked_ || busy() ? kQuiet : kIdle)); }
+  // The exchange can not go on from our last report. There are two reasons.
+  void unknown(World& w, const Report& r) {
+    if (r.qty == seen_ && r.previous == session_) return;  // We asked twice, and went on after the first no.
+    if (r.qty <= seen_) throw std::runtime_error("this trader was told things that the exchange's log no longer has");
+    // Only a program that has sent nothing yet can go on: among what is gone may be answers.
+    if (ready_ || !go_on_without(seen_ + 1, r.qty))
+      throw std::runtime_error("the exchange no longer keeps reports " + std::to_string(seen_ + 1) + " to " + std::to_string(r.qty) + " of this trader");
+    seen_ = r.qty, session_ = r.previous;
+    login(w);
+  }
   // Every command gets one answer, in order. So this is either history from before
   // this program was ready, or the answer to the oldest command still waiting.
   void answered(const Report& r) {
-    if (!ready_) return void(last_ = r.request);
+    if (!ready_) return;
     if (pending_.empty() || pending_.front().id != r.request || r.program != program_) throw TakenOver();
     pending_.pop_front();
   }
@@ -310,6 +332,7 @@ class TraderNode : public Node {
   std::deque<Command> pending_;
   u64 last_ = 0, seen_ = 0, resent_ = 0;
   u64 history_ = 0;  // How many reports there were when we were last welcomed.
+  u32 open_ = 0;     // Orders in the book, after report history_ or the last one seen.
   i64 session_ = 0;  // Of the last report seen.
   i64 program_ = 0;
   bool ready_ = false;

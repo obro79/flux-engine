@@ -32,7 +32,7 @@ struct Outside : World {  // Keeps all that a node sends and logs.
   void flush() override {}
 };
 
-constexpr u32 kRoom = 300;
+constexpr u32 kRoom = 300;  // Is full most of the time.
 struct Both {  // All that a restart has to bring back.
   VenueNode venue;
   RepairNode repair;
@@ -57,10 +57,10 @@ struct Traffic {
     if (roll < 5 && rnd.below(3) == 0) program[c.trader] = i64(rnd.below(1000));  // Sometimes one that was replaced long ago.
     c.program = program[c.trader];
     c.side = u8(rnd.below(2));
-    c.price = 1000 + u32(rnd.below(30)) - (c.side ? 10 : 20);
+    c.price = 1000 + u32(rnd.below(6)) - (c.side ? 2 : 4);  // Few prices, so that much trades and lines are long.
     c.qty = u32(rnd.below(40));
     c.id = id[c.trader] + 1;
-    c.target = c.id - std::min(c.id, 1 + rnd.below(30));
+    c.target = c.id - std::min(c.id, 1 + rnd.below(rnd.below(2) ? 3 : 30));
     return c;
   }
   // Gives one message to the exchange. A login names the trader's true last report, or one from anywhere.

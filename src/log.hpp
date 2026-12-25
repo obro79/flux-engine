@@ -238,9 +238,10 @@ class LogReader {
 
 class LogWriter {
  public:
-  LogWriter(std::string dir, char name, u64 file_bytes)
+  // `known` is the last record of a snapshot, if there is one. Nobody reads what is before it.
+  LogWriter(std::string dir, char name, u64 file_bytes, const Place& known = {})
       : dir_(std::move(dir)), name_(name), bytes_(file_bytes & ~u64(7)), lock_(dir_, {name}, "another recorder owns this log") {
-    recover();
+    recover(known);
     tidy();
   }
   u64 seq() const { return next_ - 1; }
@@ -358,16 +359,17 @@ class LogWriter {
 
   // Finds where to go on after a crash. A killed recorder leaves an unfinished
   // record, which is wiped. Anything else wrong means something worse, such as a
-  // power cut. Then the log is cut there, and says so. Only the last two files in
-  // use are read. Older ones were on the disk before roll() went on.
-  void recover() {
+  // power cut. Then the log is cut there, and says so. All after `known` is read, which
+  // is what a restart reads too. Without it only the last two files in use are read.
+  // Older ones were on the disk long ago, and readers check those.
+  void recover(const Place& known) {
     const Lock reading(dir_, "", "", LOCK_SH);  // Prune may not delete them meanwhile.
     const auto files = log_files(dir_, name_);
     if (files.empty()) return void(map_ = make_file(path(1), bytes_));
     const u64 last = last_in_use(dir_, name_);
-    u64 from = last > files.front() ? last - 1 : last;
+    u64 from = known.seq ? known.file : last > files.front() ? last - 1 : last;
     // Further back if that one does not say which number it begins with.
-    for (Rec r; from > files.front() && !good_head(map_log(path(from)), 0, r);) from--;
+    for (Rec r; !known.seq && from > files.front() && !good_head(map_log(path(from)), 0, r);) from--;
     next_ = from == 1;  // Any other file may begin with any number.
     Stop stop = Stop::NextFile;
     for (u64 i = from; stop == Stop::NextFile; i++) {
@@ -377,6 +379,7 @@ class LogWriter {
       retire();
       old_ = std::exchange(map_, std::move(m));  // It may not be on the disk yet. tidy() sees to it.
       index_ = i, at_ = 0;
+      if (Rec r; known.seq && i == from && good_head(map_, known.offset, r)) at_ = known.offset, next_ = r.seq;
       stop = walk(map_, at_, next_);
     }
     // Guessing the number could use one twice. Someone has to look.

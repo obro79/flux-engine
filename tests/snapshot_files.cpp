@@ -6,6 +6,9 @@
 //   build/snapshot_files [WORLDS] [FIRST SEED]
 #include "disk_copy.h"
 // What the program asks to save goes into the copy. The real disk is not waited for.
+#include <dirent.h>
+
+#include <set>
 #undef msync
 #undef fsync
 #undef fcntl
@@ -17,8 +20,17 @@ inline int noted_msync(void* p, size_t n, int) {
   d.put(file, std::string(static_cast<char*>(p), n), size_t(static_cast<char*>(p) - start));
   return 0;
 }
+// A new name survives a power cut once its folder was saved.
+inline std::set<std::string> named;
 inline int noted_fsync(int fd) {
-  return copied_whole(fd, [] { return 0; });
+  struct stat s;
+  if (fstat(fd, &s) || !S_ISDIR(s.st_mode)) return copied_whole(fd, [] { return 0; });
+  std::lock_guard g(DiskCopy::all().m);
+  named.clear();
+  DIR* all = fdopendir(openat(fd, ".", O_RDONLY));
+  while (const dirent* f = readdir(all)) named.insert(f->d_name);
+  closedir(all);
+  return 0;
 }
 template <class... Rest>
 int noted_fcntl(int fd, int what, Rest... rest) {
@@ -33,7 +45,6 @@ int noted_fcntl(int fd, int what, Rest... rest) {
 #include <fstream>
 #include <iterator>
 #include <optional>
-#include <set>
 
 #include "snapshot_world.hpp"
 using namespace flux;
@@ -93,7 +104,8 @@ struct Machine {
     return from;
   }
   void life() {
-    LogWriter log(dir, 'V', 64 << 10);  // 680 commands.
+    const auto known = snapshot::newest(dir, 'V');
+    LogWriter log(dir, 'V', 64 << 10, known ? known->at : Place{});  // 682 commands.
     CHECK(log.seq() <= truth.size());
     truth.resize(log.seq());
     Both nodes(choice);
@@ -162,8 +174,9 @@ struct Machine {
           truth.push_back(c);
         });
         used = w.log.size();
-        // The log writer can mend its last two files, so no more than that may be unsaved.
-        if (rnd.below(300) == 0 || n % 600 == 0) log.sync(n % 600 == 0);
+        // Without a snapshot the log writer mends only its last two files, so no more than that may be unsaved.
+        const bool all = n % 600 == 0 && snapshot::all(dir, 'V').empty();
+        if (rnd.below(300) == 0 || all) log.sync(all);
         for (u64 k = rnd.below(100) ? rnd.below(2) : ~u64(0); k && taker.next(repair); k--) {}  // It is mostly behind.
       }
       while (rnd.below(2) && taker.next(repair)) {}
@@ -176,10 +189,18 @@ struct Machine {
   // deleted just now may be back. (The log writer above still runs, and may save more
   // before it ends. So this comes first and is put in place after it has gone.)
   std::map<std::string, std::string> after_cut;
+  std::vector<fs::path> nameless;  // These never got their names.
   void lose_power() {
     cuts++;
+    DiskCopy::all().m.lock();
+    const auto safe_names = named;
+    DiskCopy::all().m.unlock();
     for (auto& f : fs::directory_iterator(dir)) {
       if (!f.path().string().ends_with(".log") && !f.path().string().ends_with(".snapshot")) continue;
+      if (!safe_names.contains(f.path().filename()) && rnd.below(2)) {
+        nameless.push_back(f.path());
+        continue;
+      }
       std::string now = read_file(f), safe = read_file(disk / std::to_string(inode(f)));
       safe.resize(now.size());
       for (size_t at = 0; at < now.size(); at += 4096)
@@ -188,6 +209,7 @@ struct Machine {
     }
   }
   void settle() {
+    for (auto& f : std::exchange(nameless, {})) fs::remove(f);
     if (after_cut.empty()) return;
     for (auto& f : fs::directory_iterator(graves))
       if (!fs::exists(fs::path(dir) / f.path().filename()) && rnd.below(2)) fs::create_hard_link(f, fs::path(dir) / f.path().filename());
@@ -202,7 +224,7 @@ struct Machine {
   void damage() {
     auto there = snapshot::all(dir, 'V');
     if (there.empty()) return;
-    if (!all_logs()) there = {there.back()};
+    if (!all_logs()) there.erase(there.begin(), there.end() - 1);
     for (u64 seq : there) {
       const std::string path = snapshot::path_of(dir, 'V', seq);
       std::string text = read_file(path);
@@ -252,6 +274,107 @@ void another_log() {
     CHECK(snapshot::all(m.dir, 'V').size() == 1 && log_files(m.dir, 'V').front() == 1);
   }
 }
+// The rest are aimed at one thing each. The log gets plain orders, up to number `end`.
+constexpr u32 kFile = 682;  // So many fill a file.
+void add(Machine& m, LogWriter& log, u32 end) {
+  for (u32 n = u32(log.seq()) + 1; n <= end; n++) {
+    const Command c{n, n, 0, 0, 1000, n, 1, Act::Limit, 0, kCommandMagic};
+    Rec r{};
+    r.len = sizeof c, r.kind = Frame, r.t = c.t;
+    log.add(r, reinterpret_cast<const char*>(&c));
+    m.truth.push_back(c);
+  }
+}
+const snapshot::Choice kEach{10, 10, 0, true, kRoom};
+auto quiet = [](const char*) {};
+using Numbers = std::vector<u64>;
+
+// One page of a finished log file never got to the disk. Before the newest snapshot
+// that costs nothing. After it the log is cut there, however many files ago that was,
+// and the exchange starts.
+void lost_page(u64 file, u32 snapshots, u64 left) {
+  Machine m;
+  snapshot::Taker taker(m.dir, 'V', nullptr, kEach, quiet);
+  {
+    LogWriter log(m.dir, 'V', 64 << 10);
+    add(m, log, snapshots * kFile + 1);
+    while (taker.next(9)) {}
+    add(m, log, 5 * kFile + 500);
+  }
+  write_file(log_path(m.dir, 'V', file), read_file(log_path(m.dir, 'V', file)).replace(8192, 4096, 4096, 0));
+  const auto known = snapshot::newest(m.dir, 'V');
+  LogWriter log(m.dir, 'V', 64 << 10, known->at);
+  CHECK(known->at.seq == snapshots * kFile && log.seq() == left && log.damage().empty() == (left == m.truth.size()));
+  m.truth.resize(left);
+  Both nodes(kEach);
+  CHECK(m.start(nodes, left));
+}
+// Somebody read the old files each time they should have gone. When they fill the disk, no
+// snapshot can be written any more. They still have to go, also after a restart.
+void leftovers(bool restart) {
+  Machine m;
+  LogWriter log(m.dir, 'V', 64 << 10);
+  std::optional<snapshot::Taker> taker(std::in_place, m.dir, 'V', nullptr, kEach, quiet);
+  {
+    const Lock reader(m.dir, "", "", LOCK_SH);
+    add(m, log, 4 * kFile + 1);
+    while (taker->next(99)) {}
+  }
+  CHECK(snapshot::all(m.dir, 'V').size() == 4 && log_files(m.dir, 'V').front() == 1);
+  if (restart) taker.emplace(m.dir, 'V', snapshot::newest(m.dir, 'V'), kEach, quiet);
+  fs::create_directories(snapshot::path_of(m.dir, 'V', 0) + ".new/x");  // In the way.
+  add(m, log, 5 * kFile + 1);
+  while (taker->next(99)) {}
+  CHECK((snapshot::all(m.dir, 'V') == Numbers{3 * kFile, 4 * kFile}) && log_files(m.dir, 'V').front() == 3);
+}
+// The third snapshot fails half way. It leaves nothing behind and does not count: the
+// last two good ones stay.
+void failed_snapshot() {
+  Machine m;
+  LogWriter log(m.dir, 'V', 64 << 10);
+  int saves = 0;
+  snapshot::Taker taker(m.dir, 'V', nullptr, kEach, [&](const char* step) {
+    if (step == std::string_view("written") && ++saves == 3) throw std::runtime_error("the disk is full");
+  });
+  auto after = [&](u32 files, const Numbers& left, u64 first) {
+    add(m, log, files * kFile + 1);
+    while (taker.next(99)) {}
+    CHECK(snapshot::all(m.dir, 'V') == left && log_files(m.dir, 'V').front() == first && !fs::exists(snapshot::path_of(m.dir, 'V', 0) + ".new"));
+  };
+  after(2, {1 * kFile, 2 * kFile}, 1);
+  after(3, {1 * kFile, 2 * kFile}, 1);
+  after(4, {2 * kFile, 4 * kFile}, 2);
+}
+// Saving takes longer than the log needs to fill a file. Then not every file gets a
+// snapshot, or the log would grow ahead of us for ever. And never two within `every`.
+// `saving` and `filling`: how many us each of them takes at least.
+void pause_between(i64 every, u32 saving, u32 filling, size_t most) {
+  Machine m;
+  LogWriter log(m.dir, 'V', 64 << 10);
+  add(m, log, 30 * kFile + 1);
+  size_t saves = 0;
+  snapshot::Taker taker(m.dir, 'V', nullptr, {10, 10, every, false, kRoom}, [&](const char* step) {
+    if (step == std::string_view("named")) saves++, usleep(saving);
+  });
+  for (u32 n = 1; taker.next(99); n++)
+    if (n % kFile == 0) usleep(filling);
+  CHECK(saves && saves <= most);
+}
+// Written by a version of this program that means something else by the same bytes.
+void another_version() {
+  Machine m;
+  LogWriter log(m.dir, 'V', 64 << 10);
+  add(m, log, kFile + 1);
+  snapshot::Taker taker(m.dir, 'V', nullptr, kEach, quiet);
+  while (taker.next(99)) {}
+  CHECK(snapshot::newest(m.dir, 'V'));
+  const std::string path = snapshot::path_of(m.dir, 'V', kFile);
+  std::string text = read_file(path);
+  text[1]++;
+  const u32 sum = crc32(text.data(), text.size() - sizeof sum);
+  write_file(path, text.replace(text.size() - sizeof sum, sizeof sum, bytes(sum)));
+  CHECK(!snapshot::newest(m.dir, 'V'));
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -259,7 +382,11 @@ int main(int argc, char** argv) {
   seed = argc > 2 ? strtoull(argv[2], nullptr, 10) : 1;
   if (!freopen("/dev/null", "w", stderr)) return 1;  // Many complaints about damage, all of them expected.
   try {
-    another_log();
+    another_log(), another_version();
+    lost_page(5, 5, 5 * kFile + 500), lost_page(3, 2, 2 * kFile + 85);
+    leftovers(false), leftovers(true);
+    failed_snapshot();
+    pause_between(1, 100'000, 0, 6), pause_between(3'600'000'000'000, 0, 10'000, 1);
     for (u64 i = 0; i < worlds; i++, seed++) files();
   } catch (const std::exception& e) {
     return printf("seed %llu: %s\n", (unsigned long long)seed, e.what()), 1;

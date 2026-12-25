@@ -8,6 +8,9 @@
 //   --role load    send --count random orders as fast as the exchange answers, or
 //                  --most a second
 //
+// The exchange keeps only the newest reports of each trader. If some are gone before we
+// heard them we stop, or with --lost-reports go-on cancel all our orders and begin again.
+//
 // If the exchange runs on two machines, --port and --repair-port name both: 7101,7111
 #include "feed.hpp"
 #include "venue_net.hpp"
@@ -117,7 +120,28 @@ struct RepairWorld : Clock {
 
 struct Trader : TraderNode {
   std::function<void(const Report&)> heard;
+  bool go_on = false;    // Without reports that are gone.
+  bool missed = false;   // We did. So some orders may be open that we never heard of.
+  u64 maybe = ~u64(0);   // Commands up to this one may be such orders.
+  bool begun = false;    // None is left.
   using TraderNode::TraderNode;
+  bool go_on_without(u64 first, u64 last) override {
+    if (go_on) fprintf(stderr, "venue_client: going on without reports %llu to %llu\n", (unsigned long long)first, (unsigned long long)last);
+    return missed = go_on;
+  }
+  // Without some reports we can not name all our orders. So before anything else we
+  // cancel every one: try each number that one can have, newest first, until none is open.
+  void begin(World& w, u64 window) {
+    if (begun || !ready()) return;
+    if (!missed) return void(begun = true);
+    if (maybe > last()) maybe = last(), fprintf(stderr, "venue_client: canceling %u orders from before\n", open());
+    for (; maybe && open() && waiting() < window; maybe--) {
+      Command c{};
+      c.act = Act::Cancel, c.target = maybe;
+      submit(w, c);
+    }
+    begun = !(maybe && open()) && !waiting();
+  }
   void on_report(World&, const Report& r) override {
     if (heard) heard(r);
   }
@@ -147,7 +171,7 @@ struct Feed : FeedNode {
 
 int main(int argc, char** argv) try {
   Args args(argc, argv, {{"role", "watch"}, {"port", "7101"}, {"repair-port", "7102"}, {"feed-port-a", "7103"}, {"feed-port-b", "7104"}, {"trader", "1"}, {"rate", "1000"},
-                         {"count", "0"}, {"most", "0"}, {"window", "256"}, {"seed", "1"}, {"record", ""}, {"lose-a", "0"}, {"lose-b", "0"}, {"lose-both", "0"}, {"spin", "0"}, {"until", "0"}});
+                         {"count", "0"}, {"most", "0"}, {"window", "256"}, {"seed", "1"}, {"record", ""}, {"lose-a", "0"}, {"lose-b", "0"}, {"lose-both", "0"}, {"spin", "0"}, {"until", "0"}, {"lost-reports", "stop"}});
   stop_on_signals();
   const std::string role = args.str("role");
   const bool watch = role == "watch", move = role == "move", react = role == "react", load = role == "load";
@@ -167,6 +191,9 @@ int main(int argc, char** argv) try {
 
   OrderWorld orders(numbers(args.str("port")));
   Trader trader(u16(args.num("trader")), u32(orders.ports.size()));
+  const std::string lost = args.str("lost-reports");
+  if (lost != "stop" && lost != "go-on") throw std::runtime_error("--lost-reports is stop or go-on");
+  trader.go_on = lost == "go-on";
   Feed feed;
   RepairWorld repair(numbers(args.str("repair-port")));
   std::array<int, 2> line{-1, -1};
@@ -181,7 +208,7 @@ int main(int argc, char** argv) try {
   } asked{};
   u64 sent = 0, answered = 0, rejected = 0, traded = 0, thrown = 0;
   feed.rose = [&](u32 price, i64 cause) {
-    if (!react || !trader.ready() || asked.id || now_ns() - cause > 50'000'000) return;  // One at a time.
+    if (!react || !trader.begun || asked.id || now_ns() - cause > 50'000'000) return;  // One at a time.
     Command c{};
     c.act = Act::Ioc, c.side = 1, c.price = price, c.qty = 1;
     i64 now = now_ns();
@@ -190,6 +217,7 @@ int main(int argc, char** argv) try {
     sent++;
   };
   trader.heard = [&](const Report& r) {
+    if (trader.missed && !trader.begun) return;
     if (r.what == What::Traded) traded++;
     if (r.request) answered++;
     if (r.what == What::Rejected) rejected++;
@@ -229,9 +257,9 @@ int main(int argc, char** argv) try {
         }
       repair.run(feed);
     }
-    if (!watch) orders.run(trader);
+    if (!watch) orders.run(trader), trader.begin(orders, window);
     i64 now = now_ns();
-    if (move && trader.ready() && now >= due && trader.waiting() < window && (!count || sent < count)) {
+    if (move && trader.begun && now >= due && trader.waiting() < window && (!count || sent < count)) {
       Command c{};
       if (resting) c.act = Act::Cancel, c.target = resting;
       else c.act = Act::PostOnly, c.price = 1000, c.qty = 100;
@@ -242,9 +270,9 @@ int main(int argc, char** argv) try {
       if (due < now - 100'000'000) due = now;
       orders.flush_now();
     }
-    if (load && trader.ready() && !began) began = now;
+    if (load && trader.begun && !began) began = now;
     const u64 due_by_now = most ? u64(double(now - began) / 1e9 * double(most)) + 1 : count;
-    while (load && trader.ready() && sent < std::min(count, due_by_now) && trader.waiting() < window) {
+    while (load && trader.begun && sent < std::min(count, due_by_now) && trader.waiting() < window) {
       Command c{};
       u64 roll = rnd.below(100);
       c.act = roll < 45 ? Act::Limit : roll < 55 ? Act::Ioc : roll < 90 ? Act::Cancel : Act::Replace;
