@@ -3,16 +3,16 @@ MARCH ?= -march=native
 CXXFLAGS ?= -O2 -g
 FLAGS := -std=c++20 -pthread -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror $(MARCH) $(CXXFLAGS)
 OUT ?= build
-PROGRAMS := recorder engine tool exchange venue venue_client pair safe
+PROGRAMS := recorder engine tool exchange venue venue_client pair safe itch_tool
 
 all: $(PROGRAMS:%=$(OUT)/%)
-$(OUT)/%: src/%.cpp $(wildcard src/*.hpp)
+$(OUT)/%: src/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $< -o $@
 # Fuzzing: any bytes at all, wherever bytes from outside come in. Linux has a tool
 # for it, libFuzzer. Apple's compiler does not, so there tests/fuzz_main.cpp does the
 # same in a simpler way. This rule has to come before the next one.
-FUZZERS := parse log checkpoint orders feed pair
+FUZZERS := parse log checkpoint orders feed pair itch mold
 FUZZ_SECONDS ?= 20
 FUZZ_FLAGS := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 ifeq ($(shell uname),Darwin)
@@ -20,7 +20,7 @@ FUZZ_FLAGS += -fsanitize-coverage=inline-8bit-counters tests/fuzz_main.cpp
 else
 FUZZ_FLAGS += -fsanitize=fuzzer
 endif
-$(OUT)/fuzz_%: tests/fuzz_%.cpp $(wildcard src/*.hpp tests/fuzz_*) tests/match.cpp
+$(OUT)/fuzz_%: tests/fuzz_%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp tests/fuzz_*) tests/match.cpp
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $(FUZZ_FLAGS) -Isrc $< -o $@
 # libFuzzer keeps what it finds in the first folder, so that is not the one with our seeds.
@@ -29,13 +29,13 @@ run_fuzz_%: $(OUT)/fuzz_%
 	$< -max_total_time=$(FUZZ_SECONDS) -timeout=60 -artifact_prefix=$(OUT)/$*. $(OUT)/found/$* tests/fuzz_seeds/$*
 fuzz: $(FUZZERS:%=run_fuzz_%)
 .PRECIOUS: $(OUT)/fuzz_%
-$(OUT)/%: tests/%.cpp $(wildcard src/*.hpp tests/*.hpp)
+$(OUT)/%: tests/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp tests/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-$(OUT)/%: live/%.cpp $(wildcard src/*.hpp)
+$(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-TESTS := unit threads crashes match feed snapshot snapshot_files pair_node
+TESTS := unit threads crashes match feed snapshot snapshot_files pair_node nasdaq_prices
 HELPERS := pair_load pair_reader look
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
