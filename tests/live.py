@@ -304,6 +304,10 @@ def outside(build):
         run.signal("B", KILL)
         shows("B", "Stopped")
         v.refused("recorder")
+        hear, run.heard_from_look = run.heard_from_look, lambda line: hear(line | {"ready": False})
+        assert shows("engine", "Not answering")["market"] is None  # It lives, but it has not caught up.
+        run.heard_from_look = hear
+        shows("engine", "Working")
         run.signal("engine", STOP)
         assert shows("engine", "Not answering")["market"] is None
         run.signal("engine", KILL)
@@ -461,6 +465,7 @@ def slow(build):
         # One answer on the board is not what the logs say.
         time.sleep(0.5)
         run.signal("engine", STOP)
+        time.sleep(0.1)  # For it to really stand still.
         with open(run.dir / "board", "r+b") as f:  # The first slot: its version, and then Quote in src/engine.hpp.
             f.seek(8 + 40)
             cost = int.from_bytes(f.read(8), "little")

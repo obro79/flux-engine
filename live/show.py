@@ -121,12 +121,17 @@ class Show:
         except Ended:
             pass
         except Exception as error:  # Whatever went wrong, the page must not go on as if it had not.
-            note(f"after a kill: {error!r}")
+            note(f"after a kill: {error!r}. The last words of the programs:\n{self.last_words()}")
             try:
                 self.start_again(side, moment)
             except Exception as again:
                 note(f"it could not be started again: {again!r}")
             moment["step"] = "failed"
+
+    def last_words(self):
+        """The end of what the programs printed. Their folder is deleted when the page stops."""
+        with contextlib.suppress(FileNotFoundError):
+            return (self.run.dir / "stderr").read_text()[-1500:]
 
     def start_again(self, side, moment):
         """The job failed. Its part must not stay dead for that, or nobody could press the button again."""
@@ -190,7 +195,13 @@ class Show:
         hold(run, now_ns() - (time.monotonic() - began) * 1e9)
         moment["step"] = "returning"
         run.bring_back(old)
-        wait(run, lambda: run.whole() and run.released[old].seq >= self.behind.get(old, 1), 30, 0.05)
+
+        def level():
+            if not run.alive(old):
+                raise RuntimeError(f"{old} stopped again by itself")
+            return run.whole() and run.released[old].seq >= self.behind.get(old, 1)
+
+        wait(run, level, 30, 0.05)
         moment |= {**run.check_told(list(OTHER)), "back": True}
 
     # What is true now.
@@ -207,7 +218,7 @@ class Show:
         if why:
             note(why)
             if "itself" in why:  # Its last words are in this file, which is about to be deleted.
-                note((self.run.dir / "stderr").read_text()[-1500:])
+                note(self.last_words())
             self.tell({"phase": "ended", "why": why})
             time.sleep(0.5)  # So that every page has it.
             self.quitting.set()
@@ -378,7 +389,7 @@ class Show:
             return "mend", f"A recorder missed messages after the check at {at}. Nothing is known about those."
         if m.get("back"):
             return "good", f"Recorder A was back at {at}. None of {m['messages']:,} messages since the kill was missing."
-        alone = " A recording can not be joined, so A stays off." if recorded else ""
+        alone = " In a recording, A stays off." if recorded else ""
         return "good", f"Recorder B had all {m['messages']:,} messages since the kill, checked at {at}.{alone}"
 
     def leader_words(self, m):
