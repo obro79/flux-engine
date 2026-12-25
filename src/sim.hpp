@@ -19,10 +19,22 @@
 //   clock drift       A machine's clock runs fast or slow. No two agree on the
 //                     time even without this. A drift that begins or ends while
 //                     the machine is busy or frozen does so right after.
-// Not pretended: altered messages, storage that forgets what was flushed or
-// keeps the end of a flush that was cut short, full disks, threads inside a
-// node, and two nodes sharing one machine. In one very long piece of work a
-// fault never lands later than just before the 128th call to the World.
+//   clock jumps       Forwards or back, with no time gone by. Also in the middle
+//                     of its work.
+//   message altered   Bits flipped, or cut short. The scenario says what the real
+//                     connection makes of it: pack() and unpack().
+//   disk lies         It says that a flush is done, and has kept nothing. The next
+//                     honest flush keeps it all. A loss of the machine before that
+//                     shows the lie. told() is what the program was promised.
+//   disk goes bad     A piece of what was safely stored changes. A running program
+//                     does not notice. The next start finds it.
+//   disk is full      A write throws, perhaps after a part of it. A program that lets
+//                     that through ends, and is started again every tenth of a second.
+//   program runs wild What that means the node has to say. It asks wild().
+// Not pretended: storage that keeps the end of a flush that was cut short, threads
+// inside a node, and two nodes sharing one machine. An altered message is lost alone,
+// and does not take the rest of its connection along. In one very long piece of work
+// a fault never lands later than just before the 128th call to the World.
 #pragma once
 #include <algorithm>
 #include <deque>
@@ -35,8 +47,11 @@
 namespace flux::sim {
 class Sim : World {
   struct Dead {};  // Thrown out of a World call to stop a program in the middle of its work.
+  struct NoRoom : std::runtime_error {
+    NoRoom() : std::runtime_error("no room on the disk") {}
+  };
   // Strike: a fault picks its moment. Overdue: it has waited for that long enough.
-  enum What : u8 { Arrive, Ready, Restart, NewSpeed, Strike, Overdue };
+  enum What : u8 { Arrive, Ready, Restart, NewSpeed, Strike, Overdue, Spoil };
   struct Event {
     i64 at;
     u64 order;  // Ties go to whichever was planned first.
@@ -55,7 +70,8 @@ class Sim : World {
     std::string name;
     std::unique_ptr<Node> node;  // Empty while it is down.
     std::string disk;
-    size_t flushed = 0;
+    size_t flushed = 0, told = 0;  // Bytes that are safe, and that the program was told are safe.
+    u32 liar = kNone;              // The fault that makes those two differ.
     u64 life = 0, lives = 0;
     i64 up_at = 0;       // Not before this.
     i64 busy = 0;        // Working until this.
@@ -120,6 +136,16 @@ class Sim : World {
   T* node(NodeId id) const { return static_cast<T*>(m_[id].node.get()); }
   std::string_view disk(NodeId id) const { return m_[id].disk; }
   u64 lives(NodeId id) const { return m_[id].lives; }  // Goes up each time it starts.
+  // How many bytes the program was told are safe. At a start, `mend` can compare this with
+  // what is there: if those are not all whole, the disk broke its word.
+  size_t told(NodeId id) const { return m_[id].told; }
+  // How many messages this node should send at a time, if its program runs wild now. Or 0.
+  u32 wild(NodeId id) {
+    const u32 i = suffers(Wild, id, time());
+    if (i == kNone) return 0;
+    hit_[i] = true;
+    return u32(faults_[i].amount);
+  }
   u64 deaths() const { return deaths_; }  // Programs killed and machines lost, so far.
   const std::string& failure() const { return failure_; }
   u64 digest() const { return digest_; }  // Two runs with one digest did the same things.
@@ -132,6 +158,10 @@ class Sim : World {
   u64 most_events = 2'000'000;
   std::function<void(NodeId)> before_loss;  // A last look at the storage of a machine about to lose some.
   std::function<std::string(std::string_view)> describe;  // Turns a message into words for the trace.
+  // What goes over the line for a message, and what the other end makes of it: false if
+  // it notices and drops it. Without these an altered message arrives as it is.
+  std::function<std::string(NodeId from, NodeId to, std::string_view)> pack;
+  std::function<bool(NodeId from, NodeId to, std::string& bytes)> unpack;
 
  private:
   // --- What a node may do.
@@ -142,11 +172,12 @@ class Sim : World {
     counts_.messages++;
     u64 nth = sent_[self_ * m_.size() + to]++;
     u64 luck = mix(seed_, u64(self_) << 32 | to, nth);
-    bool lost = false, twice = false;
+    bool lost = false, twice = false, odd = false;
     i64 extra = 0;
+    std::string other;  // What arrives, if it was altered.
     for (size_t i = 0; i < faults_.size(); i++) {
       const Fault& f = faults_[i];
-      if (f.what > Split || !f.touches(self_, to, cur_)) continue;
+      if (f.what >= Kill || !f.touches(self_, to, cur_)) continue;
       u64 mine = mix(luck, f.luck);
       bool hit = f.what >= Delay || i64(mine % 1000) < f.amount;
       if (!hit) continue;
@@ -155,19 +186,23 @@ class Sim : World {
         extra += i64(mix(mine) % u64(f.amount));
       else if (f.what == Repeat)
         twice = true;
+      else if (f.what == Garble)
+        odd = true, other = alter(other.empty() ? pack ? pack(self_, to, text) : std::string(text) : other, mine);
       else
         lost = true;
     }
+    if (odd) counts_.altered++, digest_ = mix(digest_, crc32(other.data(), other.size()));
+    const bool noticed = odd && unpack && !unpack(self_, to, other);
     digest_ = mix(digest_ ^ crc32(text.data(), text.size()), u64(cur_), to);
-    note(lost ? "sends, lost," : "sends", self_, text, to);
-    if (lost) return void(counts_.lost++);
+    note(lost ? "sends, lost," : noticed ? "sends, altered, so it is dropped," : odd ? "sends, altered," : "sends", self_, text, to);
+    if (lost || (noticed && !twice)) return void(counts_.lost++);
     // With no fault, a link keeps its order.
     i64 at = cur_ + 50 * kUs + i64(luck % u64(50 * kUs));
     if (extra)
       at += extra, counts_.late++;
     else
       at = std::max(at, last_[self_ * m_.size() + to] + 1), last_[self_ * m_.size() + to] = at;
-    push(at, Arrive, to, put(text));
+    if (!noticed) push(at, Arrive, to, put(odd ? other : text));
     if (twice) counts_.repeated++, push(at + i64(mix(luck) % u64(20 * kMs)), Arrive, to, put(text));
   }
   void wake_at(i64 time) override {
@@ -176,21 +211,41 @@ class Sim : World {
   }
   void append(std::string_view record) override {
     call();
+    if (u32 i = suffers(Full, self_, cur_); i != kNone) {
+      if (!record.empty()) m_[self_].disk += record.substr(0, mix(faults_[i].luck, WhereFull, m_[self_].disk.size()) % record.size());
+      full(i);
+    }
     m_[self_].disk += record;
     digest_ = mix(digest_, crc32(record.data(), record.size()));
   }
   void flush() override {
     call(true);
     cur_ += 50 * kUs;
-    m_[self_].flushed = m_[self_].disk.size();
+    Machine& m = m_[self_];
+    if (u32 i = suffers(Full, self_, cur_); i != kNone && m.flushed < m.disk.size()) full(i);
+    m.told = m.disk.size();
+    if (u32 i = suffers(Lie, self_, cur_); i != kNone) return void(m.liar = i);
+    m.flushed = m.told;
   }
-  // Every call to the World is a chance to die or freeze just before it.
+  [[noreturn]] void full(u32 fault) {
+    hit_[fault] = true;
+    note("finds the disk full", self_);
+    throw NoRoom();
+  }
+  // The fault of this kind that this machine has at that moment.
+  u32 suffers(Trouble what, NodeId id, i64 t) const {
+    for (u32 i = 0; i < faults_.size(); i++)
+      if (faults_[i].what == what && faults_[i].a == id && t >= faults_[i].at && t < faults_[i].until) return i;
+    return kNone;
+  }
+  // Every call to the World is a chance to die, or for time to go wrong, just before it.
   void call(bool flushing = false) {
     Machine& m = m_[self_];
     if (++calls_ > most_events) check(false, "it never settles: too many calls in one piece of work"), throw Dead{};
     if (m.armed == kNone) return;
     const Fault& f = faults_[m.armed];
     if ((f.at_flush && !flushing) || m.calls_left-- > 0) return;
+    if (f.what == Jump) return jump(self_, cur_);
     if (f.what != Freeze) throw Dead{};
     freeze(self_, cur_);
   }
@@ -220,7 +275,8 @@ class Sim : World {
     last_.resize(m_.size() * m_.size());
     for (u32 i = 0; i < faults_.size(); i++) {
       const Fault& f = faults_[i];
-      if (f.what == Kill || f.what == Power || f.what == Freeze) push(f.at, Strike, f.a, i);
+      if (f.what >= Kill && f.what <= Jump) push(f.at, Strike, f.a, i);
+      if (f.what == Rot) push(f.at, Spoil, f.a, i);
       if (f.what == Drift) push(f.at, NewSpeed, f.a), push(f.until, NewSpeed, f.a);
     }
   }
@@ -231,6 +287,7 @@ class Sim : World {
         if (m.node || m.up_at == kNever) return;
         if (t_ < m.up_at) return push(m.up_at, Restart, e.who);
         if (m.mend) m.disk.resize(m.mend(m.disk)), m.flushed = std::min(m.flushed, m.disk.size());
+        m.told = m.flushed;
         m.node = m.make();
         m.life++, m.lives++;
         m.busy = t_;
@@ -258,11 +315,18 @@ class Sim : World {
         note(m.ppm ? "clock drifts" : "clock is right again", e.who);
         return plan_wake(e.who);
       }
+      case Spoil: {  // What it does until `busy` is already decided, so not before that.
+        if (m.busy > t_) return put_off(e, m.busy);
+        if (!spoil(m.disk, m.flushed, faults_[e.index])) return;
+        hit_[e.index] = true;
+        digest_ = mix(digest_, crc32(m.disk.data(), m.disk.size()));
+        return note("has a bad place on its disk now", e.who);
+      }
       case Strike:
       case Overdue: return trouble(e);
     }
   }
-  // A kill, a lost machine or a freeze. It is armed, and then strikes at its moment.
+  // A kill, a lost machine, a freeze or a jump. It is armed, and then strikes at its moment.
   void trouble(const Event& e) {
     Machine& m = m_[e.who];
     const Fault& f = faults_[e.index];
@@ -283,6 +347,7 @@ class Sim : World {
   // The armed fault happens now, between two pieces of work.
   void strike(NodeId id) {
     Machine& m = m_[id];
+    if (faults_[m.armed].what == Jump) return jump(id, t_);
     if (faults_[m.armed].what != Freeze) return die(id);
     freeze(id, m.node ? m.busy = t_ : m.up_at);  // If it is down, it starts when the freeze is over.
   }
@@ -293,6 +358,15 @@ class Sim : World {
     if (f.until > clock) note("freezes", id), clock = f.until, hit_[m.armed] = true;
     m.armed = kNone;
   }
+  void jump(NodeId id, i64 from) {
+    Machine& m = m_[id];
+    m.clock_local = local(m, from) + faults_[m.armed].amount;
+    m.clock_true = from;
+    hit_[m.armed] = true;
+    m.armed = kNone;
+    note("clock jumps", id);
+    plan_wake(id);
+  }
   // Also for a program that is already down: its machine may be lost now, or stay down longer.
   void die(NodeId id) {
     Machine& m = m_[id];
@@ -301,6 +375,22 @@ class Sim : World {
     hit_[m.armed] = was_up || lost || f.until > m.up_at;
     deaths_ += was_up || lost;
     m.armed = kNone;
+    end(id);
+    if (lost) {
+      if (before_loss) before_loss(id);
+      const std::string promised = m.told > m.flushed ? m.disk.substr(0, m.told) : "";
+      lose_unflushed(m.disk, m.flushed, f);
+      m.flushed = m.disk.size();
+      if (!m.disk.starts_with(promised)) hit_[m.liar] = true, note("was lied to by its disk", id);
+      digest_ = mix(digest_, crc32(m.disk.data(), m.disk.size()));
+      new_clock(m, id, time());
+    }
+    note(lost ? "loses its machine" : was_up ? "is killed" : "stays down", id);
+    start_again(id, f.until);
+  }
+  // The program is gone, and what it had in memory.
+  void end(NodeId id) {
+    Machine& m = m_[id];
     m.node.reset();
     m.life++;
     m.busy = time();
@@ -309,15 +399,10 @@ class Sim : World {
     for (u32 i : m.inbox)
       if (i != kWakeUp) free_.push_back(i);
     m.inbox.clear();
-    if (lost) {
-      if (before_loss) before_loss(id);
-      lose_unflushed(m.disk, m.flushed, f);
-      m.flushed = m.disk.size();
-      digest_ = mix(digest_, crc32(m.disk.data(), m.disk.size()));
-      new_clock(m, id, time());
-    }
-    note(lost ? "loses its machine" : was_up ? "is killed" : "stays down", id);
-    m.up_at = std::max(m.up_at, f.until);
+  }
+  void start_again(NodeId id, i64 when) {
+    Machine& m = m_[id];
+    m.up_at = std::max(m.up_at, when);
     if (m.up_at != kNever) push(std::max(time() + 1, m.up_at), Restart, id);
   }
   void offer(NodeId id, u32 thing) {
@@ -359,6 +444,10 @@ class Sim : World {
       m_[id].busy = cur_ + cost;
     } catch (const Dead&) {
       if (failure_.empty()) die(id);
+    } catch (const NoRoom&) {
+      deaths_++;
+      end(id), note("ends, for want of room", id);
+      start_again(id, time() + 100 * kMs);
     } catch (const std::exception& e) {
       check(false, "a node threw: " + std::string(e.what()));
     }
