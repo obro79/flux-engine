@@ -220,6 +220,11 @@ class Door {
     }
     if (polls_[0].revents) admit();
   }
+  // On everybody, and what they sent and we did not read is thrown away.
+  void hang_up() {
+    for (auto& [id, p] : open_) p->flush();  // Answers that are ready are still true.
+    open_.clear(), held_ = 0;
+  }
   void flush() {
     const i64 now = now_ns();
     const bool full = held_ > kFull;

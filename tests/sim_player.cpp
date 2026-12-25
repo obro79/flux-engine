@@ -111,6 +111,7 @@ struct Machine : Node {  // What venue.cpp and safe.cpp do around the exchange.
   Via out{[this](World& w, NodeId to, std::string_view m) { say(w, to, m); }};
   virtual VenueNode& venue() = 0;
   virtual bool keeps(NodeId from, const Command& c) = 0;
+  virtual bool hangs_up() { return false; }  // On everybody.
   virtual u64 done() const = 0;  // Commands that have happened here.
   virtual Command command(u64 n) const = 0;
   void say(World& w, NodeId to, std::string_view m) {
@@ -123,10 +124,15 @@ struct Machine : Node {  // What venue.cpp and safe.cpp do around the exchange.
     lines[connection].closed = true;
   }
   void start(World& w, std::string_view stored) override { venue().start(out.to(w), stored); }
-  void wake(World& w) override { venue().wake(out.to(w)); }
+  void tidy(World& w) {
+    if (!hangs_up()) return;
+    for (auto& [connection, line] : lines)
+      if (!line.closed) close(w, connection);
+  }
+  void wake(World& w) override { venue().wake(out.to(w)), tidy(w); }
   void receive(World& w, NodeId from, std::string_view m) override {
     out.to(w);
-    if (from != kPlayer) return venue().receive(out, kExchange + from - kMachine, m);
+    if (from != kPlayer) return venue().receive(out, kExchange + from - kMachine, m), tidy(w);
     Envelope e;
     memcpy(&e, m.data(), sizeof e);
     lines[e.connection].in.take(e.n, m.substr(sizeof e), [&](std::string_view order) {
@@ -143,6 +149,7 @@ struct Two : Machine {
   Two(NodeId id, pair::Config c) : node(id, c, kRoom, 3) {}
   VenueNode& venue() override { return node; }
   bool keeps(NodeId from, const Command& c) override { return node.keeps(from, c); }
+  bool hangs_up() override { return node.take_lost_lead(); }
   u64 done() const override { return node.applied(); }
   Command command(u64 n) const override { return node.command(n); }
 };
