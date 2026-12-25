@@ -222,7 +222,10 @@ struct Flow {
         case 2: c.qty = 0; break;
         case 3: c.qty = kMaxQty + u32(rnd.below(2)); break;
         case 4: c.side = u8(rnd.below(256)); break;
-        case 5: c.act = Act(rnd.below(256)); break;
+        case 5:  // Those from outside have other rules, and a test of their own: outside.cpp.
+          do c.act = Act(rnd.below(256));
+          while (from_outside(c));
+          break;
         case 6: c.stock = u16(std::array<u32, 4>{0, kStocks, u32(kStocks + c.stock), 65'535}[rnd.below(4)]); break;
       }
     }

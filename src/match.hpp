@@ -17,7 +17,10 @@
 #pragma once
 #include <algorithm>
 #include <bit>
+#include <map>
 #include <random>
+#include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 #include "common.hpp"
@@ -35,10 +38,13 @@ inline constexpr u32 kMaxOrders = 1u << 22;  // Waiting at once, in all stocks t
 // hold up everyone for as long as the book is deep.
 inline constexpr u32 kMaxTrades = 1000;
 
-enum class Act : u8 { Limit, Market, Ioc, PostOnly, Cancel, Replace, Login, Begin };  // The core refuses the last two.
-enum class What : u8 { Accepted, Traded, Canceled, Replaced, Rejected, LevelSet, Welcome, Refused };  // Nor does it send the last two.
+// The core refuses Login and Begin. What comes after them is from outside, see Wish.
+enum class Act : u8 { Limit, Market, Ioc, PostOnly, Cancel, Replace, Login, Begin,
+                      Gate, Day, List, Account, OpenDay, EndDay, Enter, Refuse, Swap, Reduce, Modify, MassCancel, Block, Unblock, Query };
+enum class What : u8 { Accepted, Traded, Canceled, Replaced, Rejected, LevelSet, Welcome, Refused, Modified, Done };  // Nor does it send Welcome and Refused.
 enum class Why : u8 { None, Asked, NoMoreToTrade, OwnOrder, AlreadyFilled, BadPrice, BadQty, BadCommand, UnknownOrder, WouldTrade, BookFull,
-                      AlreadyDone, NumberGap, NotLoggedIn, UnknownReport, TooManyTrades, TakenOver, UnknownStock, OtherStock };
+                      AlreadyDone, NumberGap, NotLoggedIn, UnknownReport, TooManyTrades, TakenOver, UnknownStock, OtherStock,
+                      BadSwap, DayOver, Blocked, NotTaken };
 
 // What a trader sends, what the log keeps and what the core reads are one struct.
 struct Command {
@@ -59,6 +65,40 @@ static_assert(sizeof(Command) == 48);
 // one about stock 0x4d43.
 inline constexpr u16 kCommandMagic = 0x3243;
 static_assert(kCommandMagic != 0x31444d43 >> 16);
+
+// Orders from outside follow the rules of OUCH, not ours. The program nasdaq_gate turns each
+// message into one command (nasdaq/rules.hpp), and this says what is special about it. It
+// has the place of `program`. Such a trader is an Account, and sends no commands of our own.
+//
+//   Enter     like Limit, Market, Ioc or PostOnly. `id` is a channel and, below it, a number
+//             of 32 bits. In each channel numbers only have to rise. A command with one that is
+//             not higher than the last is a repeat: nothing happens, and there is no event.
+//   Swap      a new order takes the place of `target`, always at the back of its line. The
+//             quantity counts all that the chain has traded. If the old order is gone nothing
+//             happens. If the new one makes no sense, the old one is canceled.
+//   Reduce    `target` may trade `qty` in all from now on. It keeps its place in line.
+//   Modify    the same, and it becomes another kind of sale.
+//   MassCancel, Block, Unblock, Query, and Refuse, which only uses up a number.
+struct Wish {
+  u8 more;     // How many Tails follow in the log.
+  Act kind;    // Enter and Swap: Limit, Market, Ioc or PostOnly.
+  u8 sale;     // 0 as `side` says, 1 short, 2 short and exempt, 3 swap: as it was. MassCancel: a bit for each: buy, sell, short, exempt. 0 is all.
+  bool bad;    // Swap: only take the old order away. MassCancel: only this group.
+  u16 group;   // The trader's name for some orders. 0: none.
+  u16 code;    // Refuse: the reason, for whoever writes the answer.
+};
+static_assert(sizeof(Wish) == sizeof(Command::program) && std::has_unique_object_representations_v<Wish>);
+inline bool from_outside(const Command& c) { return c.act >= Act::Gate && c.act <= Act::Query; }
+inline Wish wish(const Command& c) { return __builtin_bit_cast(Wish, c.program); }  // Not every library has std::bit_cast.
+inline void set_wish(Command& c, const Wish& w) { c.program = __builtin_bit_cast(i64, w); }
+// The message itself follows its command in the log, in pieces of the same size, because
+// what the trader wrote is part of the answer. The core never looks at them.
+struct Tail {
+  char text[sizeof(Command) - 2];
+  u16 magic;
+};
+inline constexpr u16 kTailMagic = 0x3254;
+static_assert(sizeof(Tail) == sizeof(Command) && kTailMagic != kCommandMagic);
 
 struct Event {
   u64 order;    // The trader's id for the order this is about. Rejected: the command's target.
@@ -304,13 +344,25 @@ class Matcher {
     u16 trader, stock;
     u8 side;
     bool post;
-    u8 zero[6];
+    u16 zero;
+    u32 note;  // From outside: the group, and in the last two bits which kind of sale it is.
   };
   Orders orders_;
   Prices prices_;
   std::vector<std::array<u32, 2>> root_ = std::vector<std::array<u32, 2>>(kStocks);  // Of each stock: who buys, who sells.
   std::array<u32, kTraders> waiting_{};  // How many orders each trader has here.
   std::vector<Event>* out_ = nullptr;
+
+  // From outside.
+  std::array<u8, kTraders> outside_{};  // 1: an Account. 2: may enter nothing now.
+  std::map<u32, u32> last_;             // The highest number used, by trader << 8 | channel.
+  std::unordered_map<u64, u32> note_;   // Of the waiting orders whose note is not 0, by key.
+  u8 day_ = 0;                          // 1 once it has begun, 2 when it is over.
+  u32 note_of(u64 key) const {
+    if (note_.empty()) return 0;
+    const auto i = note_.find(key);
+    return i == note_.end() ? 0 : i->second;
+  }
 
   void say(What what, Why why, const Order& o, u64 request, u64 qty, bool maker = false) {
     out_->push_back({o.id, request, qty, o.price, o.open, o.trader, what, why, o.side, maker, o.stock});
@@ -344,7 +396,7 @@ class Matcher {
   Order order(u32 i) const {
     const Waiting& w = orders_[i];
     const Level& q = prices_[w.level];
-    return {w.key << 16 >> 16, q.price, w.open, w.filled, u16(w.key >> 48), q.stock, q.side, bool(w.post), {}};
+    return {w.key << 16 >> 16, q.price, w.open, w.filled, u16(w.key >> 48), q.stock, q.side, bool(w.post), 0, note_of(w.key)};
   }
 
   // The last in line at its price. Returns the level, which the caller has to report.
@@ -359,6 +411,7 @@ class Matcher {
     q.qty += o.open;
     q.count++;
     waiting_[o.trader]++;
+    if (o.note) note_[Orders::key(o.trader, o.id)] = o.note;
     return l;
   }
   // The same: the level may be empty now, and stays until it is reported.
@@ -373,6 +426,7 @@ class Matcher {
     q.qty -= w.open;
     q.count--;
     waiting_[w.key >> 48]--;
+    if (!note_.empty()) note_.erase(w.key);
     orders_.erase(i);
     return l;
   }
@@ -424,7 +478,7 @@ class Matcher {
     if (Why bad = check(market ? 1 : c.price, c.qty); bad != Why::None) return reject(c, bad);
     if (rests && orders_.full()) return reject(c, Why::BookFull);
     if (c.act == Act::PostOnly && meets(c.stock, c.side, c.price)) return reject(c, Why::WouldTrade);
-    Order in{c.id, market ? 0 : c.price, c.qty, 0, c.trader, c.stock, c.side, c.act == Act::PostOnly, {}};
+    Order in{c.id, market ? 0 : c.price, c.qty, 0, c.trader, c.stock, c.side, c.act == Act::PostOnly, 0, 0};
     say(What::Accepted, Why::None, in, c.id, c.qty);
     trade_then_rest(in, rests, market ? (c.side ? 1 : kPrices - 1) : c.price);
   }
@@ -467,13 +521,140 @@ class Matcher {
     }
   }
 
+  // ---- From outside. Whatever is wrong with a command, it does nothing: the log may hold anything.
+  static constexpr u64 kNumbers = u64(1) << 40;  // Channels of 8 bits, numbers of 32.
+  static constexpr u8 kAnySale = 3;
+  bool higher(const Command& c) const {
+    const auto i = last_.find(u32(c.trader) << 8 | u32(c.id >> 32));
+    return u32(c.id) > (i == last_.end() ? 0 : i->second);
+  }
+  void use(const Command& c) { last_[u32(c.trader) << 8 | u32(c.id >> 32)] = u32(c.id); }
+  void refuse(const Command& c, Why why, u64 code = 0) { out_->push_back({c.id, c.id, code, c.price, 0, c.trader, What::Rejected, why, u8(c.side & 1), false, c.stock}); }
+  void done(const Command& c, u64 what = 0) { out_->push_back({0, c.id, what, 0, 0, c.trader, What::Done, Why::None, 0, false, c.stock}); }
+  static bool may_rest(Act kind) { return kind == Act::Limit || kind == Act::PostOnly; }
+  void outside(const Command& c) {
+    const Wish w = wish(c);
+    if (c.act == Act::Day) return void(day_ = std::max<u8>(day_, 1));
+    if (c.act == Act::EndDay) return day_ == 1 ? end_day() : void();
+    if (c.trader == 0 || c.trader >= kTraders) return;
+    // Somebody who has orders of our own could not tell them from those.
+    if (c.act == Act::Account && !waiting_[c.trader]) outside_[c.trader] |= 1;
+    if (!outside_[c.trader] || c.id >= kNumbers || c.target >= kNumbers) return;
+    switch (c.act) {
+      case Act::Refuse:
+        if (higher(c)) use(c), refuse(c, Why::NotTaken, w.code);
+        return;
+      case Act::Enter: return enter_from_outside(c, w);
+      case Act::Swap: return swap(c, w);
+      case Act::Reduce:
+      case Act::Modify: return reduce(c, w);
+      case Act::MassCancel:
+        if (higher(c)) use(c), done(c), cancel_all(c, w);
+        return;
+      case Act::Block:
+      case Act::Unblock:
+        if (higher(c)) use(c), outside_[c.trader] = c.act == Act::Block ? 3 : 1, done(c);
+        return;
+      case Act::Query: {
+        const auto i = last_.find(u32(c.trader) << 8 | u32(c.id >> 32));
+        return done(c, i == last_.end() ? 0 : i->second);
+      }
+      default: return;
+    }
+  }
+  void go_in(Order& in, Act kind) {  // It was accepted, and is told what becomes of it.
+    if (kind == Act::PostOnly && meets(in.stock, in.side, in.price)) {
+      const u32 left = std::exchange(in.open, 0);
+      return say(What::Canceled, Why::WouldTrade, in, 0, left);
+    }
+    trade_then_rest(in, may_rest(kind), kind == Act::Market ? (in.side ? 1 : kPrices - 1) : in.price);
+  }
+  void enter_from_outside(const Command& c, const Wish& w) {
+    if (!higher(c)) return;
+    use(c);
+    const Why bad = w.kind > Act::PostOnly || c.side > 1 || w.sale > 2 || (w.sale && !c.side) ? Why::BadCommand : check(w.kind == Act::Market ? 1 : c.price, c.qty);
+    if (day_ != 1) return refuse(c, Why::DayOver);
+    if (outside_[c.trader] & 2) return refuse(c, Why::Blocked);
+    if (c.stock == 0 || c.stock >= kStocks) return refuse(c, Why::UnknownStock);
+    if (bad != Why::None) return refuse(c, bad);
+    if (may_rest(w.kind) && orders_.full()) return refuse(c, Why::BookFull);
+    Order in{c.id, w.kind == Act::Market ? 0 : c.price, c.qty, 0, c.trader, c.stock, c.side, w.kind == Act::PostOnly, 0, u32(w.group) << 2 | w.sale};
+    say(What::Accepted, Why::None, in, c.id, c.qty);
+    go_in(in, w.kind);
+  }
+  void swap(const Command& c, const Wish& w) {
+    const u32 i = orders_.find(Orders::key(c.trader, c.target));
+    if (!i || !higher(c) || c.id >> 32 != c.target >> 32) return;
+    if (outside_[c.trader] & 2) return use(c), refuse(c, Why::Blocked);
+    Order in = order(i);
+    const bool fits = w.sale == kAnySale || (in.side ? c.side == 1 && w.sale < 3 : c.side == 0 && !w.sale);
+    if (w.bad || !fits || w.kind > Act::PostOnly || check(w.kind == Act::Market ? 1 : c.price, c.qty) != Why::None) return end(i, 0, Why::BadSwap);
+    use(c);
+    say_level(remove(i));
+    in.price = w.kind == Act::Market ? 0 : c.price, in.open = c.qty > in.filled ? c.qty - in.filled : 0, in.post = w.kind == Act::PostOnly;
+    if (w.sale != kAnySale) in.note = (in.note & ~3u) | w.sale;
+    say(What::Replaced, Why::None, in, c.id, c.qty);
+    in.id = c.id;
+    if (in.open) go_in(in, w.kind);
+  }
+  void reduce(const Command& c, const Wish& w) {
+    const u32 i = orders_.find(Orders::key(c.trader, c.target));
+    if (!i) return;
+    Order o = order(i);
+    const u32 left = c.qty > o.filled ? c.qty - o.filled : 0, less = o.open - left;
+    if (c.act == Act::Reduce) {
+      if (left >= o.open) return;  // It may do no more than that anyway.
+      if (!left) return end(i, 0, Why::Asked);
+    } else if (left > o.open || w.sale > 2 || c.side != o.side || (w.sale && !o.side)) {
+      return;
+    }
+    o.open = left;
+    say(c.act == Act::Reduce ? What::Canceled : What::Modified, c.act == Act::Reduce ? Why::Asked : Why::None, o, 0, less);
+    if (!left) return say_level(remove(i));
+    if (c.act == Act::Modify) {
+      o.note = (o.note & ~3u) | w.sale;
+      if (o.note) note_[Orders::key(o.trader, o.id)] = o.note;
+      else note_.erase(Orders::key(o.trader, o.id));
+    }
+    if (!less) return;
+    const u32 l = orders_[i].level;
+    orders_[i].open = left, prices_[l].qty -= less;
+    say_level(l);
+  }
+  // Walks through the books, so it takes longer the more orders others have there.
+  void cancel_all(const Command& c, const Wish& w) {
+    std::vector<u32> go;
+    u32 left = waiting_[c.trader];
+    for (u16 stock = std::max<u16>(c.stock, 1); left && stock < kStocks; stock++) {
+      each_waiting(stock, [&](u32 i) {
+        if (orders_[i].key >> 48 != c.trader) return;
+        left--;
+        const Order o = order(i);
+        if (w.bad && o.note >> 2 != w.group) return;
+        if (!w.sale || w.sale >> (o.side + (o.note & 3)) & 1) go.push_back(i);
+      });
+      if (c.stock) break;
+    }
+    for (u32 i : go) end(i, 0, Why::Asked);
+  }
+  void end_day() {
+    day_ = 2;
+    std::vector<u32> go;
+    for (u16 stock = 1; stock < kStocks; stock++)
+      each_waiting(stock, [&](u32 i) {
+        if (outside_[orders_[i].key >> 48]) go.push_back(i);
+      });
+    for (u32 i : go) end(i, 0, Why::DayOver);
+  }
+
  public:
   explicit Matcher(u32 orders = kMaxOrders) : orders_(orders), prices_(orders) {}
   // Adds this command's events to `out`. Ids run from 1 to 2^48 - 1, and
   // the caller must not repeat one, whatever stock it is for.
   void apply(const Command& c, std::vector<Event>& out) {
     out_ = &out;
-    if (c.act > Act::Replace) reject(c, Why::BadCommand);
+    if (from_outside(c)) outside(c);
+    else if (c.act > Act::Replace || outside_[c.trader]) reject(c, Why::BadCommand);  // One can have been on its way when the trader became an Account.
     else if (c.stock == 0 || c.stock >= kStocks) reject(c, Why::UnknownStock);
     else if (c.act <= Act::PostOnly) enter(c);
     else if (c.act == Act::Cancel) cancel(c);
@@ -488,6 +669,12 @@ class Matcher {
   size_t levels() const { return prices_.levels(); }  // Prices with orders, in all stocks.
   size_t pages() const { return prices_.pages(); }    // Always fewer than levels, or none.
   u32 waiting(u16 trader) const { return waiting_[trader]; }
+  bool is_outside(u16 trader) const { return trader < kTraders && outside_[trader]; }
+  // Whose turn it is when somebody comes to trade with this side: price and quantity. 0 if nobody waits.
+  std::pair<u32, u32> front(u16 stock, u8 side) const {
+    const u32 l = prices_.best(root_[stock][side], side);
+    return l ? std::pair(prices_[l].price, orders_[prices_[l].first].open) : std::pair(0u, 0u);
+  }
 
   // Writes the books into a snapshot, or reads one into this empty core. The orders
   // at each price, oldest first, are all there is to know. Which place in the array
@@ -496,6 +683,9 @@ class Matcher {
   void carry(Io& io) {
     u64 n = resting();
     io(n);
+    for (u8& x : outside_) io(x);
+    io(day_);
+    carry_numbers(io);
     if constexpr (Io::kReads) {
       for (Order o; n; n--) {
         io(o);
@@ -507,6 +697,17 @@ class Matcher {
     } else {
       for (u16 stock = 1; stock < kStocks; stock++)
         each_waiting(stock, [&](u32 i) { io(order(i)); });
+    }
+  }
+
+  template <class Io>
+  void carry_numbers(Io& io) {
+    u64 n = last_.size();
+    io(n);
+    if constexpr (Io::kReads) {
+      for (std::array<u32, 2> x; n; n--) io(x), last_[x[0]] = x[1];
+    } else {
+      for (auto& [who, number] : last_) io(std::array<u32, 2>{who, number});
     }
   }
 

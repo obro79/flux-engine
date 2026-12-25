@@ -19,7 +19,7 @@ inline size_t command_size(const char* p, size_t have) {
     if (from_version_1(c) && !said.exchange(true)) fprintf(stderr, "turned away a client from before there were stocks. It has to be built again\n");
     throw std::invalid_argument("not a command");
   }
-  return sizeof c;
+  return whole_size(c);
 }
 inline size_t ask_size(const char* p, size_t have) {
   Packet h;

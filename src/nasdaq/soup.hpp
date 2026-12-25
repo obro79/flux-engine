@@ -106,29 +106,42 @@ inline void put_accepted(std::string& out, std::string_view session, u64 number)
   put_packet(out, Type::LoginAccepted, pad_left(session, kSession) + pad_left(std::to_string(number), kNumber));
 }
 
-// One session: every message the server has said in it. All of it stays in memory.
-class Stream {
+// One session: every message the server has said in it, numbered from 1. Where they are kept
+// is up to whoever makes one.
+class Messages {
   std::string name_;
-  std::vector<std::string> messages_;
   bool over_ = false;
 
  public:
-  explicit Stream(std::string name) : name_(std::move(name)) {
+  explicit Messages(std::string name) : name_(std::move(name)) {
     if (name_.empty() || name_.size() > kSession || name_.find(' ') != std::string::npos)
       throw std::invalid_argument("a session is named by 1 to 10 letters and digits, not \"" + name_ + "\"");
   }
+  virtual ~Messages() = default;
   void add(std::string_view message) {
     if (over_) throw std::logic_error("the session is over");
     if (message.size() > kMaxMessage) throw std::length_error("a SoupBinTCP message has at most 65534 bytes");
-    messages_.emplace_back(message);
+    put(message);
   }
   // Nothing more will come. Whoever is logged in still gets the rest, but nobody can log in
   // any more. So call this when every client has had time to come back for what it missed.
   void end() { over_ = true; }
   bool over() const { return over_; }
   const std::string& name() const { return name_; }
-  u64 next() const { return messages_.size() + 1; }
-  const std::string& at(u64 number) const { return messages_.at(number - 1); }
+  virtual u64 next() const = 0;
+  virtual std::string_view at(u64 number) const = 0;  // Good until the next call of anything here.
+
+ protected:
+  virtual void put(std::string_view message) = 0;
+};
+class Stream : public Messages {  // In memory.
+  std::vector<std::string> messages_;
+  void put(std::string_view message) override { messages_.emplace_back(message); }
+
+ public:
+  using Messages::Messages;
+  u64 next() const override { return messages_.size() + 1; }
+  std::string_view at(u64 number) const override { return messages_.at(number - 1); }
 };
 
 enum class Closed : u8 {
@@ -206,10 +219,15 @@ struct Account {
   std::string user, password;
 };
 
-// The server's end of one connection. The account and the stream must outlive it.
+// Who may log in, and to what. Both must outlive the connection.
+struct Seat {
+  const Account* account;
+  const Messages* stream;
+};
+// The server's end of one connection.
 class Server : public Connection {
-  const Account& account_;
-  const Stream& stream_;
+  const std::vector<Seat> seats_;
+  const Seat* seat_ = nullptr;  // The one that is taken.
   i64 started_;
   u64 next_ = 0;  // The number of the next message for this client. 0: not logged in.
   static constexpr size_t kAhead = 1 << 16;  // Waiting for the socket. A slow reader costs no more memory than this and one message.
@@ -223,17 +241,21 @@ class Server : public Connection {
     // The document does not say on which side these two have their spaces, so both are right.
     const std::string_view session = trim(p.substr(kUser + kPassword, kSession));
     const std::optional<u64> number = read_number(trim(p.substr(kUser + kPassword + kSession)));
-    if (!same_word(p.substr(0, kUser), account_.user) || !same_word(p.substr(kUser, kPassword), account_.password)) return refuse(Reject::NotAuthorized);
-    if (stream_.over() || (!session.empty() && session != stream_.name()) || !number) return refuse(Reject::SessionNotAvailable);
+    const auto seat = std::find_if(seats_.begin(), seats_.end(), [&](const Seat& s) { return same_word(p.substr(0, kUser), s.account->user) && same_word(p.substr(kUser, kPassword), s.account->password); });
+    if (seat == seats_.end()) return refuse(Reject::NotAuthorized);
+    const Messages& stream = *seat->stream;
+    if (stream.over() || (!session.empty() && session != stream.name()) || !number) return refuse(Reject::SessionNotAvailable);
     // Somebody who has more than there is gets told the true next number, and can see that something was lost.
-    next_ = *number ? std::min(*number, stream_.next()) : std::max<u64>(stream_.next() - 1, 1);
-    put_accepted(out_, stream_.name(), next_);
+    seat_ = &*seat;
+    next_ = *number ? std::min(*number, stream.next()) : std::max<u64>(stream.next() - 1, 1);
+    put_accepted(out_, stream.name(), next_);
   }
 
  public:
-  Server(const Account& account, const Stream& stream, i64 now, Times times = {}) : Connection(times), account_(account), stream_(stream), started_(now) {
-    now_ = last_sent_ = last_heard_ = now;
-  }
+  Server(std::vector<Seat> seats, i64 now, Times times = {}) : Connection(times), seats_(std::move(seats)), started_(now) { now_ = last_sent_ = last_heard_ = now; }
+  Server(const Account& account, const Messages& stream, i64 now, Times times = {}) : Server(std::vector<Seat>{{&account, &stream}}, now, times) {}
+  Server(const Server&) = delete;
+  const Account* who() const { return seat_ ? seat_->account : nullptr; }  // Nobody before the login.
   bool logged_in() const { return next_ && why_ == Closed::No; }
   u64 next() const { return next_; }
 
@@ -256,8 +278,9 @@ class Server : public Connection {
       return;
     }
     if (!still_there(now)) return;
-    while (next_ < stream_.next() && out_.size() < kAhead) put_packet(out_, Type::SequencedData, stream_.at(next_++));
-    if (stream_.over() && next_ == stream_.next()) {
+    const Messages& stream = *seat_->stream;
+    while (next_ < stream.next() && out_.size() < kAhead) put_packet(out_, Type::SequencedData, stream.at(next_++));
+    if (stream.over() && next_ == stream.next()) {
       put_packet(out_, Type::EndOfSession);
       return close(Closed::SessionOver, true);
     }
