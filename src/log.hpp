@@ -264,7 +264,8 @@ class LogWriter {
   // Forces what is written so far onto the disk, on another thread. A page
   // being saved cannot be written to, so the page in use is left for next time:
   // saving it would freeze the live path for about a millisecond. `all` saves it
-  // too, and waits. So does a log too quiet to have finished a page since.
+  // too, waits, and fails if anything was ever lost. A log too quiet to have
+  // finished a page since saves it too.
   void sync(bool all = false) {
     tidy();
     if (syncing_.valid() && !all && !ready(syncing_)) return;
@@ -281,6 +282,7 @@ class LogWriter {
     if (syncing_.valid()) finish(syncing_);
     for (auto& f : retiring_) finish(f);
     retiring_.clear();
+    if (lost_) throw std::runtime_error(std::string("log ") + name_ + " is not all on the disk");
   }
 
  private:
@@ -302,6 +304,7 @@ class LogWriter {
       f.get();
     } catch (const std::exception& e) {
       complain(e.what(), "Some of this log may not survive a power cut");
+      lost_ = true;
     }
   }
   void complain(const std::string& what, const char* so) {
@@ -390,6 +393,7 @@ class LogWriter {
   u64 next_ = 1;       // The number of the next record.
   size_t synced_ = 0;  // Every page before this one has been sent to the disk.
   i64 retry_ = 0;
+  bool lost_ = false;   // Did the disk ever refuse to save something?
   bool asked_ = false;  // Has tidy() been called since the last change of file?
   Lock lock_;
   Map map_, old_;

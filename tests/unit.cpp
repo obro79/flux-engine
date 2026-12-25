@@ -1,10 +1,21 @@
 // Small tests with no processes: torn files, damaged messages, saved state.
+#include <sys/mman.h>
 #include <sys/resource.h>
+#include <unistd.h>
 
+#include <atomic>
+#include <cerrno>
 #include <map>
 #include <random>
 #include <thread>
 
+// Saving a mapped file goes through here, so a test can have a slow or a broken disk.
+std::atomic<int> disk{0};  // 1: it takes until this changes. 2: it fails.
+inline int test_msync(void* p, size_t n, int how) {
+  while (disk == 1) usleep(100);
+  return disk == 2 ? (errno = EIO, -1) : msync(p, n, how);
+}
+#define msync test_msync
 #include "shared.hpp"
 using namespace flux;
 
@@ -267,6 +278,27 @@ int a_file_of_somebody_else() {
   } catch (const std::runtime_error&) {
   }
   CHECK(!std::filesystem::exists(log_path(d.path, 'A', 1) + ".damaged"));
+  return 0;
+}
+
+// Whoever waits for the disk has to hear that something was not saved, also if a later try works.
+int a_failed_save_is_told() {
+  Dir d;
+  LogWriter w(d.path, 'A', 4096);
+  w.add(rec("x"), "x");
+  w.sync(true);
+  bool told = false;
+  disk = 2;
+  w.add(rec("y"), "y");
+  w.sync();        // This one fails later, and nobody asks.
+  usleep(50'000);
+  disk = 0;        // The next one works, but proves nothing about the last.
+  try {
+    w.sync(true);
+  } catch (const std::runtime_error&) {
+    told = true;
+  }
+  CHECK(told);
   return 0;
 }
 
@@ -954,7 +986,7 @@ int main() {
            {"published checksum", published_checksum}, {"killed mid write", killed_mid_write}, {"damage is kept", damage_is_kept}, {"holes are noticed", holes_are_noticed},
            {"restart every record", restart_every_record}, {"reader survives a repair", reader_survives_a_repair},
            {"one writer only", one_writer_only}, {"files roll over", files_roll_over}, {"files are ready unasked", files_are_ready_unasked},
-           {"a file of somebody else", a_file_of_somebody_else}, {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
+           {"a file of somebody else", a_file_of_somebody_else}, {"a failed save is told", a_failed_save_is_told}, {"book against map", book_against_map}, {"damaged messages", damaged_messages}, {"numbers", numbers},
            {"quick numbers", quick_numbers}, {"quick crc", quick_crc}, {"kept digits", kept_digits}, {"reused rows", reused_rows},
            {"lost messages are noticed", lost_messages_are_noticed}, {"a new list mends a book", a_new_list_mends_a_book}, {"a new shape is noticed", a_new_shape_is_noticed}, {"the right copy is used", the_right_copy_is_used},
            {"no half written answers", no_half_written_answers},
