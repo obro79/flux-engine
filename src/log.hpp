@@ -78,11 +78,11 @@ inline Map map_log(const std::string& path, bool write = false) {
   if (fstat(fd, &s) || s.st_size < 8) return close(fd), Map();
   return Map(fd, size_t(s.st_size), write);
 }
-// Reads a header, if a whole and undamaged one is there.
+// Reads a header, if it is undamaged and the whole record fits in the file.
 inline bool good_head(const Map& m, size_t at, Rec& r) {
   if (at + sizeof r > m.size()) return false;
   memcpy(&r, m.data() + at, sizeof r);
-  return head_crc(r) == r.head && r.len <= kMaxPayload;
+  return head_crc(r) == r.head && r.len <= kMaxPayload && at + record_size(r.len) <= m.size();
 }
 // The last file in use, or zero if there are no files. Those made ahead are all
 // zeros. One that cannot be read, or is missing before a later one, is in use.
@@ -115,7 +115,7 @@ Stop walk(const Map& m, size_t& at, u64& next, F each = [](const Rec&, size_t) {
     const u64 w = m.word(at);
     if (w == kNextFile) return Stop::NextFile;
     if (!w) return more_after(m, at, next) ? Stop::Damage : Stop::End;
-    if (!good_head(m, at, r) || at + record_size(r.len) > m.size() || (next && r.seq != next)) return Stop::Damage;
+    if (!good_head(m, at, r) || (next && r.seq != next)) return Stop::Damage;
     next = r.seq;
     if (crc32(m.data() + at + sizeof r, r.len, kSeed) != r.crc) return Stop::Damage;
     each(r, at);
@@ -147,7 +147,7 @@ class LogReader {
     u64 w;
     while ((w = map_.word(at_)) == kNextFile) next_file();
     if (!w) return wait(), false;
-    bool good = good_head(map_, at_, r) && at_ + record_size(r.len) <= map_.size();
+    bool good = good_head(map_, at_, r);
     bool ours = r.stream >= kStreams || (mine >> (r.stream % kAssets) & 1);
     payload = good && ours ? map_.data() + at_ + sizeof r : nullptr;
     if (payload) good = crc32(payload, r.len, kSeed) == r.crc;
