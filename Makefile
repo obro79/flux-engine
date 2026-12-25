@@ -9,7 +9,7 @@ all: $(PROGRAMS:%=$(OUT)/%)
 $(OUT)/%: src/%.cpp $(wildcard src/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $< -o $@
-# The programs that play a day into the exchange.
+# The programs that play a day into the exchange, and judge it.
 $(OUT)/%: src/day/%.cpp $(wildcard src/*.hpp src/day/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $< -o $@
