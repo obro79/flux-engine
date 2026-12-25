@@ -28,7 +28,7 @@
 namespace flux {
 static_assert(std::endian::native == std::endian::little);
 inline constexpr u16 kReportMagic = 0x5052;
-inline constexpr u32 kCommandMagic = 0x31444d43, kPacketMagic = 0x31544b50;
+inline constexpr u32 kPacketMagic = 0x31544b50;
 
 struct Report {
   u64 number;   // This trader's reports are numbered from 1. 0 for Welcome and Refused, which are not kept.
