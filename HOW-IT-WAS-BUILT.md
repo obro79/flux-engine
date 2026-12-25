@@ -59,7 +59,7 @@ it threw out its own replacement (`d8b61d1`). Now a replaced program stays out f
 
 - **Checks went stale.** `tests/safe_bugs.py` plants 41 bugs. After a merge one of them no longer compiled, and after a later change to the code another was no longer noticed.
   Commit `edb8753` repaired both: the first builds again, and the second has a scenario aimed at it. On December 24 those two were run alone on Linux, and both were noticed. No full run of the 41 since then is recorded.
-  `tests/pair_bugs.py` still has the first fault: entry 25 of 64 does not compile, so a full run stops there. Its recorded results, all 64 noticed, are from before that.
+  `tests/pair_bugs.py` had the first fault too, and it is repaired. No full run of it since then is recorded either.
 - **Tests that failed only on a busy machine.** All agents shared one laptop, and several tests waited for a fixed time. Many commits since then make them wait for an event.
 - **Agents broke each other's work.** One changed the shared memory layout (`f8f1519`) while another wrote a crash test that used it (`f717a1a`). `afff137` made the test build again.
 - **The documents claimed too much.** Agents later checked all three pages against the code, and what nobody could trace was taken out. That includes this page's own table of review counts,

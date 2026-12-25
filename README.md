@@ -23,6 +23,7 @@ Each row is a test that runs the real programs. [The second page](TESTS-AND-SPEE
 | The market data programs are killed one at a time, at random moments | No message is missing from both logs. The books end equal to the fake exchange's own | `break_it.py kill` |
 | Messages are lost or damaged on one feed | The other copy of the book is used. The broken one is thrown away, not patched | `break_it.py lie header` |
 | The leading copy is killed, frozen or cut off under load, while the other is level with it | The other takes over. No report that a trader was told becomes untrue | `safe.py kill freeze cut` |
+| Every order of messages, timers, crashes and one blank disk, for small cases | A released order is never replaced. This found a hole that random tests had missed. It covers small cases and is not a proof | `make every-order` |
 | Power is cut (imitated; the test of the two copies needs macOS) | One machine can lose about the last second of answered orders. A trader who knows more than the log is told so. Two copies that wait for the disk, and were level, lose nothing they told | `venue.py power`, `build/feed`, `safe.py power` |
 
 ## How fast it is
@@ -49,12 +50,15 @@ python3 tests/break_it.py             # break the market data programs
 python3 tests/venue.py                # break the exchange
 python3 tests/safe.py --kills 20      # break the exchange that runs as two copies
 make sim                              # thousands of random faults, repeatable from a seed
+make every-order                      # every order of events, for small cases of the failover rules. 2 minutes, 4 cores
+make fuzz                             # any bytes at all, wherever bytes come in from outside
 make demo                             # break it yourself, on a page: http://127.0.0.1:8600
+make live                             # the engine and the exchange at work, on a page
 ```
 
 These commands listen on 127.0.0.1 only. The tests are timed, so a very busy machine can fail them. Do not run them as root: a few checks need file permissions to count.
 CI runs all but the demo on Linux (Intel and ARM) and macOS. Some of the imitated power cuts are skipped on Linux.
-It does not run the three scripts that plant bugs, and one of those stops early, at a planted bug that no longer compiles ([more](DESIGN.md#10-decisions-run-in-a-pretend-world-and-the-tests-are-tested)).
+It does not run the scripts that plant bugs.
 
 ## What it does not do
 
@@ -64,8 +68,8 @@ It does not run the three scripts that plant bugs, and one of those stops early,
   If that one is then lost too, trading stops until it is back. If its disk is lost, so is what it told alone.
 - **The two copies need changes to run on two machines.** Only the link between them takes an address. Traders and prices stay inside one computer.
 - The exchange has one instrument, no passwords and no encryption. Whoever can connect can claim to be any trader.
-- The exchange keeps every report in memory, and a restart reads its whole log. So it grows and starts more slowly all day.
-- The cost of an order leaves out exchange fees, and fees can decide which exchange is cheapest.
+- The exchange as two copies keeps its whole log in memory, and a restart reads all of it. On one machine it restarts from a snapshot, and a trader can ask for its newest 100,000 reports, not older ones.
+- The cost of a whole order counts one fee for each exchange, as a share of the money (`--fees-ppm`, zero if not given). Best prices are shown before fees. Fixed fees and volume discounts are left out.
 - It uses ordinary sockets, not network cards that skip the operating system.
 
 ## Where to look

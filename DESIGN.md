@@ -18,7 +18,7 @@ Other programs read the log while it is written, and they must never see half a 
 
 A `write()` for each record would cost a system call per message, and a reader could see part of one. A queue in shared memory makes the writer wait or drop something when it is full, and a reboot empties it. A database is made for finding and changing rows, and here records are only added and read in order.
 
-The price: a mapped file on a full disk kills the program that writes to it, so space is set aside first. And a long log makes a long restart. The engine has checkpoints for that. The exchange has none.
+The price: a mapped file on a full disk kills the program that writes to it, so space is set aside first. And a long log makes a long restart. The engine has checkpoints for that, and the exchange on one machine has snapshots. The two copies still read the whole log.
 
 ## 2. A file is whole and on the disk before it has a name
 
@@ -64,7 +64,7 @@ The price: one wait for the disk at each start. And the exchange on one machine 
 
 `shared.hpp`. Other programs read the engine's answers from shared memory. With a mutex, a reader that is paused while holding it stops the engine. So each slot is a seqlock: one writer, and a version number that is odd during a write. A reader that sees the number change tries again.
 
-The data is copied as relaxed atomic words. The writer has a release fence after the odd number and a release store at the end. The reader has an acquire load before the copy and an acquire fence after it. Plain bytes would be a data race in C++, even though bad copies are thrown away. No bug led to this choice. It is here because it is easy to write in a way that works on Intel and fails on ARM. One test reads two million times against a writer. No thread sanitizer is run.
+The data is copied as relaxed atomic words. The writer has a release fence after the odd number and a release store at the end. The reader has an acquire load before the copy and an acquire fence after it. Plain bytes would be a data race in C++, even though bad copies are thrown away. No bug led to this choice. It is here because it is easy to write in a way that works on Intel and fails on ARM. One test reads two million times against a writer. `make tsan` runs a stress test under a thread sanitizer.
 
 The price: a reader sees the newest answer, not each one, and it may have to try again.
 
@@ -84,13 +84,17 @@ The price: a reader sees the newest answer, not each one, and it may have to try
 - When the copy that follows dies, every answer waits for about 0.2 seconds, until the leader gives up on it and the witness has stored "only me". Raft with three machines goes on with the third.
 - After one loss, plain Raft still has every committed entry on two machines. This has it on one. After 0.2 seconds of silence the leader goes on alone, and what it says then rests on one disk.
 - If the only copy that the note allows is gone, the exchange stops, even if that copy had told nobody anything new. If its disk is lost, that is for good. There is no command to force it.
-- The rule is not Raft's, so Raft's proofs do not cover it. There is an argument in the comments at the top of `pair.hpp`, random tests, and no model check. With a third machine to spare, plain Raft is the better choice.
+- The rule is not Raft's, so Raft's proofs do not cover it. There is an argument in the comments at the top of `pair.hpp`, random tests, and a check of every order of events for small cases. That is not a proof. With a third machine to spare, plain Raft is the better choice.
 
 What broke the promise was mostly about disks.
 
 *A witness forgot.* The first rules did not cover a witness that is killed, reads back a note that was never forced to the disk, confirms it, and then loses power (`fe11198` rebuilt them). Now nothing is said that rests on bytes that are not on the disk, also after a restart. (`--store memory` leaves the disk out on purpose. Then a machine that restarts counts as one with an empty disk, and if both copies lose power the exchange stays down.)
 
 *An empty disk.* A machine with a new disk has forgotten its votes. If it is let in like a slow follower, it can win and lose everything. So what an empty disk stores does not count until the witness has confirmed that leader again, and it may not vote or lead until a leader has filled it (`76f9161`).
+
+*A late word from a disk that is gone.* A confirmation sent before the disk was replaced could arrive after the leader had learned that the new disk is empty. Then the leader took the old disk for back, and an order that was final could be replaced by another. Hundreds of thousands of random runs had not found it. `make every-order` runs the real code through every order of events within small limits, and found it in 7 seconds (`31ba069`, fixed in `7d779a8`).
+
+*A clock that was looked at twice.* A repair for a leader that hears nobody read the time twice in one step. On Linux the second time is always a little later, and the leader never went on alone. The pretend clock stood still within a step, so no simulation could see it. Now one of them moves at every look (`51a24f0`).
 
 ## 9. A takeover is a new session, and an old leader cannot pass old prices for good
 
@@ -108,11 +112,11 @@ The price: each answer waits for the other copy. And both must run the same vers
 
 `node.hpp`, `sim*.hpp`. The worst bugs need several accidents in the right order, and real programs cannot repeat them. So the code that decides for the exchange and the two copies has no sockets, files or clocks. It gets a `World` with `now`, `send`, `wake_at`, `append` and `flush`. The simulator hands it a pretend one, where delays, losses, kills and power cuts follow a seed. A run that fails is cut down to a short list of faults.
 
-Tests that pass prove little, so three scripts plant bugs, one at a time, and see if a test fails. `tests/sim_planted.py` has 107 for the simulator itself, `tests/pair_bugs.py` 64 for the two copies, and `tests/safe_bugs.py` 41 for the exchange on top. Results are recorded only for the 64, in `tests/pair_bugs.txt`: all noticed. The code has changed since, and one of the 64 no longer compiles, which stops a full run there. CI does not run the three scripts. Some plants that reviewers got past the tests are in [how it was built](HOW-IT-WAS-BUILT.md#what-the-reviewers-found).
+Tests that pass prove little, so three scripts plant bugs, one at a time, and see if a test fails. `tests/sim_planted.py` has 107 for the simulator itself, `tests/pair_bugs.py` 67 for the two copies, and `tests/safe_bugs.py` 41 for the exchange on top. The only results on record are from an earlier version of the second script, with 64 (`tests/pair_bugs.txt`): all noticed. CI does not run the three scripts. Some plants that reviewers got past the tests are in [how it was built](HOW-IT-WAS-BUILT.md#what-the-reviewers-found).
 
 What broke was the simulator itself. After one fix, a single random number chose both the moment when a machine died and what its disk lost, so most combinations never came up (`b7e232f`). A simulator can go blind like that and still report no failures, so bugs are planted in it too.
 
-The price: the recorder and the market data engine are not built this way, so the simulator does not cover them. They have unit tests and tests on the real programs. The pretend world has no full disks, no limit on how much a line carries, and no threads. A model checker would test the design and not this code. For the two copies it would be the best next step.
+The price: the recorder and the market data engine are not built this way, so the simulator does not cover them. They have unit tests and tests on the real programs. The pretend world has no full disks, no limit on how much a line carries, and no threads. So `tests/every_order.cpp` goes the other way for the two copies: small cases, but every order of events, on the same code ([8](#8-two-copies-and-a-witness-not-plain-raft)).
 
 ## The others, one line each
 
@@ -142,6 +146,5 @@ The price: the recorder and the market data engine are not built this way, so th
 - With two copies, only one batch is on its way at a time. If they wait for the disk, full speed depends on how many orders are waiting ([speed](TESTS-AND-SPEED.md#speed)).
 - A trader's program that hangs before its first login looks new when it wakes up, and wins over its replacement.
 - The live tests use a fake exchange that speaks only Kraken's format. The other three formats rest on unit tests and one recording.
-- `venue.py flood` failed in 1 of 9 runs on one Linux machine: the exchange grew by 319 MB, and the test allows 200. The cause was not found.
-- Core pinning for Linux is written, and nothing tests it. No speed was measured on Linux.
+- No speed on this page was measured on Linux.
 - Power cuts were imitated. A drive that lies about what it saved was not tested.
