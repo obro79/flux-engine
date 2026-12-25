@@ -335,6 +335,12 @@ int lost_messages_are_noticed() {
   std::string torn = coinbase(1), row = R"({"side":"bid","event_time":"x","new_quantity":"7"},)";
   torn.insert(torn.find("\"updates\":[") + 11, row);
   CHECK(feed(b, Coinbase, torn) == Result::Bad && !b.valid);
+  b = {};  // Two events in one message, and the second is lost.
+  feed(b, Coinbase, coinbase(0, "snapshot"));
+  std::string two = coinbase(1);
+  two.insert(two.size() - 2, "," + two.substr(two.find("{\"type\""), two.size() - 2 - two.find("{\"type\"")));
+  Book whole = b;
+  CHECK(feed(whole, Coinbase, two) == Result::Updated && feed(b, Coinbase, two.substr(0, two.rfind(",{\"type\""))) == Result::Bad);
 
   const char *hello = R"({"event":"subscribed","channel":"book","chanId":7,"symbol":"tBTCUSD"})", *snap = "[7,[[1,1,1],[2,1,-1]],1]";
   for (auto text : {"[7,[1,2,1],3]", "[7,[1,2,1],1]", "[7,\"hb\",3]"}) {
