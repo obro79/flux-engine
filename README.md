@@ -52,7 +52,7 @@ python3 tests/safe.py --kills 20      # break the exchange that runs as two copi
 make sim                              # thousands of random faults, repeatable from a seed
 make every-order                      # every order of events, for small cases of the failover rules. 2 minutes, 4 cores
 make fuzz                             # any bytes at all, wherever bytes come in from outside
-python3 tests/day_stage.py            # a made-up trading day with faults: can its verdict be fooled? 5 minutes
+python3 tests/day_stage.py            # a made-up trading day with faults: can its verdict be fooled? 7 minutes
 make day                              # play such a day and kill the exchange, on a page: http://127.0.0.1:8610
 python3 day/run.py day/scenarios/two-kills.txt   # the same from a file, without a page
 make demo                             # break it yourself, on a page: http://127.0.0.1:8600

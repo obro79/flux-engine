@@ -2,7 +2,7 @@
 
     python3 tests/day_stage.py              every test
     python3 tests/day_stage.py nothing bug  the ones you name
-    python3 tests/day_stage.py --short      what CI runs, about 5 minutes
+    python3 tests/day_stage.py --short      what CI runs, about 6 minutes
 
 The exchange has its own tests. Here the question is whether this can be fooled: whether a
 fault that never came, a player that slept or a lying exchange could still end in KEPT.
@@ -233,15 +233,14 @@ def nothing():
 def asleep():
     """The player itself stands still for two seconds. Then the run says nothing about the exchange."""
     def nap():
-        while not (found := [p for p in processes() if "build/player " in p and folder in p]):
-            time.sleep(0.05)
+        found = wait_for("the player", lambda: [p for p in processes() if "build/player " in p and folder in p])
         time.sleep(5)
         os.kill(int(found[0].split()[0]), signal.SIGSTOP)
         time.sleep(2)
         os.kill(int(found[0].split()[0]), signal.SIGCONT)
 
     with tempfile.TemporaryDirectory(prefix="flux-stage-") as folder:
-        thread = threading.Thread(target=nap)
+        thread = threading.Thread(target=nap, daemon=True)  # If the day never begins, this must not keep the test alive.
         thread.start()
         result, _ = play("", keep=Path(folder) / "kept")
         thread.join()
