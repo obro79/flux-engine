@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import zlib
 from pathlib import Path
 
@@ -172,6 +173,31 @@ def twice():
     return {"answers_again_ms": kill["answers_again_ms"], "disk_mb": round(used / 1e6), "worked_out_mb": round(need / 1e6)}
 
 
+def mixed():
+    """What the notes say about each fault when several go on. The end of the witness stops nobody, so no later
+    answer belongs to it. A loss of prices goes on when another one ends. And a part that stays dead does not
+    hold up the end of the day: that used to wait for ever."""
+    text = """
+        09:29:52 lose 100% of prices on line A, for 1 s
+        500 ms later lose 100% of prices on line A, for 3 s
+        09:29:53 kill the witness, back after 1 s
+        09:29:56 freeze the leader, for 1 s
+        09:29:59 kill the leader
+    """
+    result, _ = play(text)
+    expect(runs.KEPT, result)
+    short, long, witness, frozen, last = result["faults"]
+    assert [short["what"], long["what"], witness["to"], frozen["what"]] == ["lose", "lose", "the witness", "freeze"], result["faults"]
+    assert long["packets"] > 1.5 * short["packets"] > 0, "the second loss ended with the first"
+    assert "answers_again_ms" not in witness, "an answer after the leader froze was put down to the end of the witness"
+    assert last["answers_again_ms"] < 3000 and last["proof"]
+    began = time.monotonic()
+    result, _ = play("09:29:55 kill the follower\n09:29:57 kill the leader, back after 1 s")
+    assert result["word"] == runs.NOT_KNOWN and "never held the same log" in " ".join(result["why"]), result["why"]
+    assert result["lost"] == 0 and result["faults"][1]["to"] == "nobody"
+    return {"packets": [short["packets"], long["packets"]], "seconds_with_one_copy": round(time.monotonic() - began)}
+
+
 def nothing():
     """A kill that hits somebody else, a freeze that does, and a loss that loses nothing. None may end in KEPT."""
     hit, lose, seen = runs.Machines.hit, runs.Follower.lose, {}
@@ -306,6 +332,36 @@ def leaves():
                     p.kill()
                     p.wait()
                     p.stdout.close()
+    seen |= early_and_late()
+    return seen
+
+
+def early_and_late():
+    """kill -9 before anything runs, while the day is written, and after all has run, while the judge works."""
+    seen = {}
+    with tempfile.TemporaryDirectory() as other:
+        slow = Path(other) / "build"
+        slow.mkdir()
+        for program in ("safe", "pair", "player", "venue_client"):
+            (slow / program).symlink_to(BUILD / program)
+        (slow / "judge").write_text('#!/bin/sh\n# A judge with much to read.\nsleep 20 # $*\n')
+        (slow / "judge").chmod(0o755)
+        for what, length, there in (("the day is written", "600 s", "/tape"), ("the judge works", "14 s", "build/judge")):
+            with tempfile.TemporaryDirectory(prefix="flux-stage-") as folder:
+                (Path(other) / "s.txt").write_text(HEAD.replace("14 s", length))
+                command = [sys.executable, ENGINE / "day/run.py", Path(other) / "s.txt", "--build", slow]
+                p = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=os.environ | {"TMPDIR": folder})
+                began = lambda: any(Path(folder).glob("*/tape")) if there == "/tape" else any(there in x for x in processes() if folder in x)  # noqa: B023, E731
+                try:
+                    wait_for(what, began, 60)
+                    p.kill()
+                    p.wait()
+                    began = time.monotonic()
+                    wait_for(f"nothing to be left when {what}", lambda: not [x for x in processes() if folder in x] + os.listdir(folder), 10)  # noqa: B023
+                    seen[what] = round(time.monotonic() - began, 1)
+                finally:
+                    p.kill()
+                    p.wait()
     return seen
 
 
@@ -374,6 +430,10 @@ def page():
         v.wait("green again", lambda s: len(v.states) > pressed and len(s["faults"]) == 2 and green(s))
         turned = [s for s in v.states[pressed:] if s.get("faults")]
         assert turned[0]["checked"]["sure"] != "good" and turned[0]["lost"]["sure"] != "good", "green right after a fault"
+        away = [s for s in turned if "dead" in s["parts"]]
+        assert away and all(s["checked"]["sure"] != "good" for s in away), "green for both logs while one copy was dead"
+        part = [s for s in away if s["checked"]["sure"] == "part"]
+        assert part and all(s["checked"]["behind"].get("logs", "~") < s["checked"]["upto"] for s in part[1:]), "it does not say how far the logs were compared"
         dark = [s for s in turned if "dead" in s["parts"] and (s["silent_ms"] or 0) > 150]
         assert dark and all(s["lost"]["sure"] != "good" for s in dark), "green while nobody was answered"
         end = v.wait("the end", lambda s: s["phase"] in ("over", "failed"), 90)
@@ -383,9 +443,32 @@ def page():
         file = end["scenario"]
         assert "09:29:5" in file and "50 ms later" in file and len(scenario.parse(file).faults) == 2, file
         assert v.press("kill")[0] == 409
+        stale = [s for s in v.states if s["phase"] == "judging" and "good" in (s["lost"]["sure"], s["checked"]["sure"], s["stops"]["sure"])]
+        assert not stale, "green when nobody looked any more"
         assert v.press("again", "same")[0] == 200
+        code, said = v.press("again", "new")
+        assert code == 409, "another window took the day away from the first one"
         v.wait("the same day again", lambda s: s["phase"] == "playing" and s.get("scenario") == file)
         return {"states": len(v.states), "longest_ms": end["verdict"]["longest_ms"]}
+    finally:
+        server.stage.close()
+        server.shutdown()
+        server.server_close()
+
+
+def fails():
+    """A program of the day itself breaks, so there is no verdict. The last numbers must not stay green."""
+    stage = load_stage()
+    server = stage.serve(0, BUILD, scenario.parse(HEAD), planned=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        v = Visitor(server.server_port)
+        v.wait("green", lambda s: all(s.get(k, {}).get("sure") == "good" for k in ("lost", "checked", "stops")))
+        server.stage.run.followers[0].p.kill()
+        end = v.wait("the end", lambda s: s["phase"] == "failed")
+        assert end["verdict"]["word"] == runs.NOT_KNOWN and "a price follower ended" in end["verdict"]["why"][0], end["verdict"]
+        assert "good" not in [end[k]["sure"] for k in ("lost", "checked", "stops")], "green after a day without a verdict"
+        return {}
     finally:
         server.stage.close()
         server.shutdown()
@@ -422,6 +505,8 @@ def tells():
     sure = load_stage().Stage.sure
 
     class FakeRun:
+        phase = "playing"
+
         class machines:  # noqa: N801
             quiet = 200 * runs.MS
 
@@ -431,12 +516,33 @@ def tells():
     assert at(99.9, [], 101) == "good" and at(99.9, [], 105) == "old"
     assert at(99.9, [kill], 101) == "before" and at(100.1, [kill], 101) == "before" and at(100.3, [kill], 101) == "good"
     assert at(104, [lose], 106) == "before" and at(105.1, [lose], 106) == "good"
+    FakeRun.phase = "ending"
+    assert at(99.9, [], 101) == "old"
+    pressed_twice()
     assert notes.lost({1: 10, 2: 5}, {1: 7, 2: 9}) == 3 and notes.lost({1: 10}, {}) == 10
     return {}
 
 
-TESTS = {t.__name__: t for t in (words, tells, day, misfit, twice, nothing, asleep, stopped, bug, disk, leaves, page, nobody)}
-SHORT = ("words", "tells", "day", "misfit", "nothing", "bug", "twice", "page")
+def pressed_twice():
+    """Two windows press "lose prices" before the first loss has begun. The second one is refused."""
+    module, pressed = load_stage(), []
+    stage = object.__new__(module.Stage)
+    stage.lock, stage.presses, stage.losing_until = threading.RLock(), 0, 0
+    breaker = types.SimpleNamespace(done=[], waiting=0, open=[])
+    tape = types.SimpleNamespace(last=0)
+    stage.run = types.SimpleNamespace(
+        phase="playing", breaker=breaker, tape=tape, due=lambda _: runs.now_ns() + 60 * SECOND, press=lambda *group: pressed.append(group)
+    )
+    stage.press("lose", "A")
+    try:
+        stage.press("lose", "A")
+        raise AssertionError("prices were lost twice at the same time")
+    except module.Refused:
+        assert len(pressed) == 1
+
+
+TESTS = {t.__name__: t for t in (words, tells, day, misfit, twice, mixed, nothing, asleep, stopped, bug, disk, leaves, page, fails, nobody)}
+SHORT = ("words", "tells", "day", "misfit", "nothing", "bug", "twice", "mixed", "page", "fails")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

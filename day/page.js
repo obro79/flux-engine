@@ -28,7 +28,10 @@ function tally(id, value, rest, tone, note) {
   put($(`${id}Note`), note);
 }
 // "good" from the server means: checked after the last fault, and not long ago.
-const AGE = { good: "", old: ". This check is old", before: ". Not checked since the last fault" };
+const AGE = { good: "", part: "", old: ". This check is old", before: ". Not checked since the last fault" };
+const WHAT = { answers: "answers", prices: "prices", logs: "both logs" };
+const BEHIND = { logs: "One copy was away, so the two logs only up to", prices: "Prices only up to" };
+const named = (parts) => upper(parts.map((k) => WHAT[k]).join(", ") || "–");
 function showTally(s) {
   const { lost, stops, checked, broken } = s;
   const wait = s.real ? "Checked at the end of the day" : "Not checked yet";
@@ -37,14 +40,15 @@ function showTally(s) {
   else tally("lost", "–", "", "", wait);
   if (stops && checked) {
     const some = stops.count === 1 ? "1 stop" : `${stops.count} stops`;
-    const age = AGE[checked.sure];
+    const age = AGE[stops.sure];
     // A stop that goes on is longer than anything the checker can know.
     if (s.phase === "playing" && s.silent_ms > Math.max(150, stops.longest_ms)) tally("stop", seconds(s.silent_ms), "so far", s.silent_ms > s.allow_ms ? "bad" : "old", "Going on right now");
-    else if (stops.count) tally("stop", seconds(stops.longest_ms), "", stops.longest_ms > s.allow_ms ? "bad" : tone(checked), `${some} so far. From the last answer to the next${age}`);
-    else tally("stop", "None", "", tone(checked), `Up to ${time(checked.upto)}${age}`);
-    const all = checked.answers && checked.prices && checked.logs;
-    const parts = [checked.answers && "answers", checked.prices && "prices", checked.logs && "both logs"].filter(Boolean);
-    tally("checked", broken ? "A mistake" : upper(parts.join(", ") || "–"), "", broken ? "bad" : all ? tone(checked) : "old", broken ?? `Up to ${time(checked.upto)}${age}`);
+    else if (stops.count) tally("stop", seconds(stops.longest_ms), "", stops.longest_ms > s.allow_ms ? "bad" : tone(stops), `${some} so far. From the last answer to the next${age}`);
+    else tally("stop", "None", "", tone(stops), `Up to ${time(checked.upto)}${age}`);
+    const behind = checked.behind ?? {};
+    const parts = Object.keys(WHAT).filter((k) => checked[k] && !behind[k]);
+    const notes = Object.entries(behind).map(([k, t]) => `. ${BEHIND[k]} ${time(t)}`);
+    tally("checked", broken ? "A mistake" : named(parts), "", broken ? "bad" : parts.length === 3 ? tone(checked) : "old", broken ?? `Up to ${time(checked.upto)}${age}${notes.join("")}`);
   } else {
     tally("stop", "–", "", "", wait);
     tally("checked", broken ? "A mistake" : "–", "", broken ? "bad" : "", broken ?? wait);
@@ -57,7 +61,7 @@ function showFinal(s) {
   tally("lost", whole(v.lost), `of ${whole(v.of)}`, v.lost ? "bad" : known ? "good" : "old", "The whole day");
   const some = v.stops === 1 ? "1 stop" : `${v.stops} stops`;
   tally("stop", v.stops ? seconds(v.longest_ms) : "None", "", v.longest_ms > s.allow_ms ? "bad" : known ? "good" : "old", `${some}. This day allows ${seconds(s.allow_ms)}`);
-  tally("checked", "Answers, prices, both logs", "", v.word === "BROKEN" ? "bad" : known ? "good" : "old", `${whole(v.answers)} reports and ${whole(v.prices)} price changes`);
+  tally("checked", named(Object.keys(WHAT).filter((k) => v[k])), "", v.word === "BROKEN" ? "bad" : known ? "good" : "old", `${whole(v.answers)} messages to traders and ${whole(v.prices)} price changes`);
 }
 
 // The bars.
@@ -142,7 +146,10 @@ function now(s) {
   if (gone.length && leads >= 0) return ["mend", `${says} ${NAMES[leads]} answers the orders.`];
   if (gone.length) return ["mend", says];
   if (parts.includes("returning")) return ["mend", "A copy is catching up with the log."];
-  const last = s.faults?.[0];
+  if (silent > 1000) return ["mend", `All three work, but nobody has been answered for ${seconds(silent)}.`];
+  const losing = s.faults?.find((f) => f.what === "lose" && f.came && !f.over);
+  if (losing) return ["mend", `All three work. Some ${losing.to} are being thrown away on their way out.`];
+  const last = s.faults?.find((f) => f.came);
   if (!last) return ["good", "Everything works. Break something."];
   if (last.what === "kill" && last.again_ms) return ["good", `All three work again. After the last kill, the next answer came in ${seconds(last.again_ms)}.`];
   return ["good", "All three work."];
@@ -151,17 +158,19 @@ function now(s) {
 // What was broken, and the proof from outside.
 
 const DONE = { kill: "Killed", freeze: "Froze", lose: "Lost" };
+const TRIED = { kill: "Tried to kill", freeze: "Tried to freeze", lose: "Tried to lose" };
 function showFaults(faults) {
   $("empty").hidden = faults.length > 0;
   $("faults").replaceChildren(
     ...faults.slice(0, 12).map((f) => {
       const item = document.createElement("li");
-      item.append(tag("time", time(f.clock)), tag("b", `${DONE[f.what]} ${f.to}${f.planned ? ", planned" : ""}`));
-      const parts = [f.proof ? upper(f.proof) : f.over ? `No proof: ${f.why ?? "nothing shows that it happened"}` : "Going on"];
+      item.append(tag("time", time(f.clock)), tag("b", `${(f.came ? DONE : TRIED)[f.what]} ${f.to}${f.planned ? ", planned" : ""}`));
+      const parts = [f.proof ? upper(f.proof) : !f.came ? `No proof: ${f.why ?? "nothing shows that it happened"}` : "Going on"];
       if (f.again_ms) parts.push(`the next answer from a new leader came after ${seconds(f.again_ms)}`);
-      item.append(tag("p", `${parts.join(". Then ")}.`, f.over && !f.proof ? "bad" : ""));
+      item.append(tag("p", `${parts.join(". Then ")}.`, f.came ? "" : "bad"));
       return item;
     }),
+    ...(faults.length > 12 ? [tag("li", `And ${faults.length - 12} before that. All of them are in the file.`)] : []),
   );
 }
 

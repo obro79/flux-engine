@@ -10,8 +10,10 @@ run.py does all the work. This file looks in while it runs, and tells the page:
   checked                 how far the judge has compared, and what
 
 Nothing is shown that was not checked: a dash until then. A number is green only if the check
-covers time after the last fault, and grey when it is older than 5 seconds. With real Nasdaq
-orders nothing is judged before the end, because the log of such a day is long.
+covers time after the last fault, and grey when it is older than 5 seconds, or when the day no
+longer runs and has no verdict. Answers, prices and the two logs are checked up to different
+moments: the log of a dead copy ends where it died. With real Nasdaq orders nothing is judged
+before the end, because the log of such a day is long.
 
 A press becomes a line of the scenario. So the text at the bottom of the page is always the
 run you are looking at, and playing it again breaks the same things at the same times.
@@ -61,6 +63,11 @@ PRESSES = {
 }
 
 
+def came(n):
+    """Did this fault really come, as far as anybody can know by now?"""
+    return bool(n["proof"] or (n["end"] is None and not n.get("why")))
+
+
 class Look:
     """What can be seen of one run while it goes on."""
 
@@ -98,7 +105,7 @@ class Look:
         leader = self.run.machines.leader()
         if leader is None:
             return
-        covers = self.heard.when[-1]
+        n, covers = len(self.heard.when), self.heard.when[-1]
         said, _ = self.run.ask_judge("so-far")
         if self.run.machines.leader() != leader or not self.run.machines.alive(leader):
             return
@@ -111,12 +118,20 @@ class Look:
             print("day: the judge compared nothing:", said["word"], said["unknown"], flush=True)
             return  # It gave up before it had compared anything. Then its zeros say nothing.
         self.suspect = self.broken = None  # Each time it reads everything from the start. What is really lost stays so.
-        self.judged = said | {"covers": covers}
+        self.judged = said | {"covers": covers} | self.how_far(said, n)
+
+    def how_far(self, said, n):
+        """Up to which answer the two logs were compared with each other, and the prices with the log.
+        A copy that is dead or behind has a shorter log, and then the rest was compared with nothing."""
+        both = said["copied"] - 3 * said["sessions"]  # Each session begins with itself and two logins.
+        behind = 2 * said["changes"] - said["seen"]  # Two follow the prices. All of it may be missing at one.
+        prices = n - behind * n // max(1, said["changes"])
+        return {name: self.heard.when[min(k, n) - 1] if k > 0 else 0 for name, k in (("logs_at", both), ("prices_at", prices))}
 
     def bars(self):
         """Answers for each few milliseconds around the last fault, or just now if there was none."""
         when, now = self.heard.when, runs.now_ns()
-        faults = [n for n in list(self.run.breaker.done) if n["what"] != "lose"] if self.run.breaker else []
+        faults = [n for n in list(self.run.breaker.done) if n["what"] != "lose" and came(n)] if self.run.breaker else []
         if not faults:
             begin, span, marks = now - SECOND, SECOND, []
             step = 10 * MS
@@ -124,7 +139,7 @@ class Look:
             last = faults[-1]
             same = [n for n in faults if last["begin"] - n["begin"] < 200 * MS]  # Both halves of a double fault.
             zero = same[0]["begin"]
-            again = self.heard.next_after(last["begin"]) if last["what"] == "kill" or last["to"] != "the witness" else None
+            again = self.heard.next_after(last["begin"]) if any(n["led"] for n in same) else None
             if again and again - last["begin"] > 10 * SECOND:
                 again = None
             begin = zero - 300 * MS
@@ -152,6 +167,7 @@ class Stage:
         self.run = self.look = self.result = None
         self.plan = plan
         self.presses, self.last = 0, {}  # The last thing seen of a day that is over.
+        self.losing_until = 0  # The last press of "lose prices" lasts until then.
         self.threads = [threading.Thread(target=t, daemon=True) for t in (self.play, self.watch, self.prove)]
         for t in self.threads:
             t.start()
@@ -159,6 +175,8 @@ class Stage:
     def press(self, what, to):
         with self.lock:
             if what == "again":
+                if self.wanted.is_set():
+                    raise Refused("Somebody has just started a day.")
                 if self.state["phase"] not in ("over", "failed"):
                     raise Refused("This day is still being played.")
                 # Read again from its text, so what was pressed is planned now.
@@ -172,12 +190,15 @@ class Stage:
                 raise Refused("Nothing is being played right now.")
             if runs.now_ns() > run.due(run.tape.last) - 2 * SECOND:
                 raise Refused("The day is almost over. Play it again to break more.")
-            if any(f["what"] == what == "lose" for f in run.breaker.done if f["end"] is None):
+            if what == "lose" and (runs.now_ns() < self.losing_until or any(f["what"] == what for f in run.breaker.done if f["end"] is None)):
                 raise Refused("Prices are already being lost.")
             if what != "lose" and (run.breaker.waiting or run.breaker.open or not run.machines.the_same()):
                 raise Refused("The exchange is still recovering from the last one. Try again in a moment.")
             self.presses += 1
-            run.press(*PRESSES[what]())
+            group = PRESSES[what]()
+            if what == "lose":
+                self.losing_until = runs.now_ns() + group[0].lasts
+            run.press(*group)
             return self.presses
 
     # One day after another, each when somebody wants it.
@@ -187,9 +208,9 @@ class Stage:
             if not (self.wanted.is_set() or (self.result is None and self.viewers)):
                 self.quitting.wait(0.1)
                 continue
-            self.wanted.clear()
             with self.lock:
-                self.result, self.presses = None, 0
+                self.wanted.clear()
+                self.result, self.presses, self.losing_until = None, 0, 0
                 self.state = {"phase": "starting"}
             self.tell()
             result = self.play_one()
@@ -204,6 +225,8 @@ class Stage:
             look = Look(run)
             with self.lock:
                 self.look, self.run = look, run
+                if self.quitting.is_set():  # Somebody ended us while the day was being written.
+                    run.stopping.set()
             run.go()
             self.tell()
             result = run.result()
@@ -280,9 +303,14 @@ class Stage:
             said["lost"] = {"orders": look.lost["orders"], "of": look.lost["of"], "upto": upto(look.lost["covers"])}
             said["lost"]["sure"] = self.sure(run, done, look.lost["covers"], now)
         if j := look.judged:
-            said["stops"] = {"longest_ms": round(j["longest_stop_ns"] / MS), "count": len(j["stops"])}
-            said["checked"] = {"answers": j["reports"], "prices": j["seen"], "logs": j["copied"], "upto": upto(j["covers"])}
-            said["checked"]["sure"] = self.sure(run, done, j["covers"], now)
+            sure = self.sure(run, done, j["covers"], now)
+            said["stops"] = {"longest_ms": round(j["longest_stop_ns"] / MS), "count": len(j["stops"]), "sure": sure}
+            said["checked"] = {"answers": j["reports"], "prices": j["seen"], "logs": j["copied"], "upto": upto(j["covers"]), "sure": sure}
+            if sure == "good":
+                far = {k: j[f"{k}_at"] for k in ("logs", "prices")}
+                said["checked"]["behind"] = {k: upto(max(t, run.start_)) for k, t in far.items() if self.sure(run, done, t, now) != "good"}
+                if said["checked"]["behind"]:
+                    said["checked"]["sure"] = "part"
         if look.broken:
             said["broken"] = look.broken["why"]
         said["faults"] = [self.fault(run, look, n) for n in reversed(done)]
@@ -291,7 +319,7 @@ class Stage:
     @staticmethod
     def sure(run, done, covers, now):
         """old, or before the last fault, or good. Only the last one may be green."""
-        if now - covers > FRESH:
+        if now - covers > FRESH or run.phase != "playing":  # When it has stopped nobody looks any more. The verdict comes next.
             return "old"
         for n in done:
             # Answers from the first moments after a kill were already on their way when it came.
@@ -311,8 +339,8 @@ class Stage:
     def fault(self, run, look, n):
         begin = n["begin"]
         out = {k: n.get(k) for k in ("what", "to", "planned", "proof", "why")}
-        out |= {"line": n["line"], "clock": scenario.clock(run.market(begin))[:8], "over": n["end"] is not None}
-        if n["what"] == "kill" and (again := look.heard.next_after(begin)):
+        out |= {"line": n["line"], "clock": scenario.clock(run.market(begin))[:8], "over": n["end"] is not None, "came": came(n)}
+        if n["what"] == "kill" and n["led"] and (again := look.heard.next_after(begin)):
             out["again_ms"] = round((again - begin) / MS)
         return out
 

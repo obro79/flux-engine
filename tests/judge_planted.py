@@ -172,7 +172,7 @@ PLANTS = [
     (JUDGE, "a stop that shows later", "for (size_t i = pauses_.size(); i-- && pauses_[i].to - should > kOverdue;) {", "for (size_t i = pauses_.size(); i-- && pauses_[i].to == when;) {"),
     (JUDGE, "a stop that is the player's own", "&& v_.surely <= *notes_.allowed)", "&& false)"),
     (JUDGE, "a stop that is only in part the player's own", "lasted - (p.came - p.due)", "lasted"),
-    (JUDGE, "a stop in which the player came to nothing", "if (p.came != INT64_MAX) v_.surely", "v_.surely"),
+    (JUDGE, "a stop in which the player came to nothing", "if (p.came != INT64_MAX) v_.surely = std::max(v_.surely, lasted - (p.came - p.due));", "v_.surely = std::max(v_.surely, lasted - (p.came == INT64_MAX ? 0 : p.came - p.due));"),
     (JUDGE, "a fault while the player stood still", "meet(came, when);", "meet(should, when);"),
     (JUDGE, "a stop nobody waited in", "if (p.due == INT64_MAX) continue;", ""),
     (JUDGE, "a stop at the start", "if (any) last_answer_ = std::min(last_answer_, start_);", "last_answer_ = 0;"),
@@ -210,9 +210,9 @@ PLANTS = [
     (BOOK, "no room is enough room", "if (waits && find_.size() >= limits_.orders)", "if (false)"),
     # The exchange. The judge does not change, and has to say BROKEN about runs that were good.
     (CORE, "the exchange cancels one share too few", "    u32 left = o.open;\n    o.open = 0;\n    say(What::Canceled, why, o, request, left);", "    u32 left = o.open - (o.open > 1);\n    o.open = 0;\n    say(What::Canceled, why, o, request, left);"),
-    (CORE, "the exchange lets own orders trade", "if (maker.trader == in.trader) stop = Why::OwnOrder;", "if (false) stop = Why::OwnOrder;"),
-    (CORE, "the exchange always keeps the place", "&& open <= o.open;", ";"),
-    (CORE, "the exchange does not say that a level changed", "if (changed) say_level", "if (false) say_level"),
+    (CORE, "the exchange lets own orders trade", "if (maker.key >> 48 == in.trader) stop = Why::OwnOrder;", "if (false) stop = Why::OwnOrder;"),
+    (CORE, "the exchange always keeps the place", "&& open <= in.open;", ";"),
+    (CORE, "the exchange does not say that a level changed", "out_->push_back({0, 0, q.qty,", "if (false) out_->push_back({0, 0, q.qty,"),
     (VENUE, "the exchange does an order again", AGAIN, AGAIN.replace("c.id <= ", "c.id + 1 <= ").replace("!= newest(c.trader) + 1", "> newest(c.trader) + 1")),
     (VENUE, "the exchange counts reports from zero", "to.reports.add({said + 1,", "to.reports.add({said,"),
 ]
