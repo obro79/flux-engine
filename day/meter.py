@@ -1,4 +1,4 @@
-"""How much each program of a run uses, once a second: processor, memory and disk.
+"""How much each program of a run uses, four times a second: processor, memory and disk.
 
 A run that falls behind says that something was full, but not what. Each program here has one
 thread that does nearly all of its work, so the first one that is busy all the time is the
@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 SECOND = 10**9
+EVERY = 0.25  # Seconds. A burst at the open is over soon.
 
 
 class Mac:
@@ -84,15 +85,15 @@ class Meter(threading.Thread):
         self.system = Mac() if sys.platform == "darwin" else Linux() if sys.platform == "linux" else None
         self.before = {}  # (name, pid) -> threads
         self.last = {}  # (name, pid) -> (memory, written)
-        self.rows = []  # (when, {name: busiest thread, as a part of one core}, {name: all threads}, disk, load)
+        self.rows = []  # (when, {name: busiest thread, as a part of one core}, {name: all threads}, disk, load, how long that was)
         self.over = threading.Event()
         self.start()
 
     def run(self):
         at = self.clock()
-        while self.system and not self.over.wait(1):
+        while self.system and not self.over.wait(EVERY):
             before, at = at, self.clock()
-            self.rows.append((at, *self.work(at - before), on_the_disk(self.folder), os.getloadavg()[0]))
+            self.rows.append((at, *self.work(at - before), on_the_disk(self.folder), os.getloadavg()[0], (at - before) / SECOND))
 
     def work(self, passed):
         busiest, together, seen = {}, {}, {}
@@ -125,7 +126,7 @@ class Meter(threading.Thread):
             out[name] = {
                 "busy_half": round(busy[len(busy) // 2], 3) if busy else None,
                 "busy_most": round(busy[-1], 3) if busy else None,
-                "full_seconds": sum(b > 0.9 for b in busy),  # Nothing more would have gone through it then.
+                "full_seconds": round(sum(r[5] for r in rows if r[1].get(name, 0) > 0.9), 1),  # Nothing more would have gone through it then.
                 "cores": round(sum(every) / len(every), 3) if every else None,
                 "memory_mb": round(max(m for (n, _), (m, _) in self.last.items() if n == name) / 1e6),
                 "written_mb": round(sum(w for (n, _), (_, w) in self.last.items() if n == name) / 1e6),
@@ -133,7 +134,7 @@ class Meter(threading.Thread):
         load = [r[4] for r in rows]
         return {
             "programs": out,
-            "seconds": len(rows),
+            "seconds": round(sum(r[5] for r in rows), 1),
             "disk_mb": round(max((r[3] for r in rows), default=0) / 1e6),
             "load": [round(min(load), 1), round(max(load), 1)] if load else None,
         }

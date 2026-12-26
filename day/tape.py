@@ -58,6 +58,22 @@ class Tape:
                 yield from LINE.iter_unpack(data)
 
 
+    def crowd(self):
+        """The most orders that can wait at once, and how many traders there are. What trades is not taken off, so
+        there may be fewer. Only single bytes are looked at, or a day of millions of lines would take minutes."""
+        most = now = 0
+        traders = set()
+        with open(self.path, "rb") as f:
+            f.seek(HEAD.size)
+            for at in range(0, self.lines, 1 << 15):
+                data = f.read(min(self.lines - at, 1 << 15) * LINE.size)
+                acts = data[30 :: LINE.size]
+                now += acts.count(0) + acts.count(WAIT) - acts.count(CANCEL)
+                most = max(most, now + acts.count(CANCEL))
+                traders |= set(zip(data[28 :: LINE.size], data[29 :: LINE.size], strict=True))
+        return most, len(traders)
+
+
 def read(path):
     path = Path(path)
     try:

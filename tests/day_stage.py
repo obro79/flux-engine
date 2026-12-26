@@ -292,14 +292,15 @@ def slow():
     healed = runs.HEALED
     try:
         runs.HEALED = 0  # So the second of patience that is left is less than this day takes.
-        result, said = play("", head=HEAD.replace("14 s", "400 s").replace("speed 1", "speed 1000"))
+        result, said = play("", head=HEAD.replace("14 s", "600 s").replace("speed 1", "speed 1000"))
     finally:
         runs.HEALED = healed
     speed, used = result["speed"], result["used"]
     assert "still waits" not in " ".join(result["why"]) and result["answered"] == result["judge"]["lines"], result["why"]
     assert result["lost"] == 0 and result["judge"]["word"] in (runs.KEPT, runs.STOPPED), result["judge"]
-    assert speed["asked"] == 1000 and speed["seconds"] > 1.4 and speed["reached"] < 1000 * 0.4 / 1.4, speed
-    assert "reached" in said and used["disk_mb"] > 100, used
+    assert speed["asked"] == 1000 and speed["seconds"] > 1.6 and speed["reached"] < 1000 * 0.6 / 1.6, speed
+    need = float(said.split("may need ")[1].split()[0]) * 1000
+    assert "reached" in said and need / 4 < used["disk_mb"] < need, f"{used['disk_mb']} MB, and {need} were worked out"
     busiest = max((p["busy_most"] or 0, name) for name, p in used["programs"].items())
     if sys.platform in ("darwin", "linux"):
         assert busiest[0] > 0.3 and all(p["memory_mb"] for n, p in used["programs"].items() if n.startswith("copy")), used

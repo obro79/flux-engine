@@ -413,7 +413,7 @@ class Run:
             raise Refused(str(e)) from None
         self.plan.check_against(self.tape.first, self.tape.last)
         need, there = room_for(self.tape), free(self.dir)
-        self.say(f"disk: this run may need {need / 1e9:.1f} GB, and {there / 1e9:.1f} GB are free")
+        self.say(f"disk: this run may need {need / 1e9:.2f} GB, and {there / 1e9:.1f} GB are free")
         if there - need < KEEP_FREE:
             raise Refused("less than 2 GB would stay free on the disk, so nothing was started")
         if self.tape.real:
@@ -687,11 +687,14 @@ class Run:
 
 
 def room_for(tape):
-    """Bytes. Worked out from the sizes of the records, and compared with real runs in tests/day_stage.py."""
-    copies = 2 * (96 + 80) * tape.lines + 2 * 5 * (16 << 20)  # Two logs each, and files made ahead of time.
-    heard = 96 * (tape.lines + 2 * tape.trades) * 1.1
-    seen = 2 * 48 * (tape.lines + 2 * tape.trades) * 1.1
-    return int(copies + heard + seen + 48 * tape.lines + (64 << 20))
+    """Bytes, at the most. Worked out from the sizes of the records, and compared with real runs in tests/day_stage.py."""
+    waiting, traders = tape.crowd()
+    reports = 88 * min(100_000 * traders, tape.lines + 2 * tape.trades)
+    # A copy keeps two snapshots and may be writing a third. Each holds the orders that wait, twice.
+    snapshot = reports + 32 * min(1 << 20, 2 * tape.lines) + 64 * waiting
+    copy = 96 * tape.lines + 3 * snapshot + 10 * (16 << 20)  # And the log, the last parts of the journal, and files made ahead of time.
+    seen = 48 * (tape.lines + 2 * tape.trades) * 1.1
+    return int(2 * copy + 2 * seen + (240 + 16 + 32) * tape.lines + (64 << 20))  # The player sets aside 240 for the answers to a line.
 
 
 def tell(result, say):
@@ -718,7 +721,7 @@ def say_numbers(result, say):
         say(f"  from due to answered: half in {in_ms['p50']}, 99% in {in_ms['p99']}, 99.9% in {in_ms['p999']}, all in {in_ms['max']}")
     for name, p in used["programs"].items():
         if p["cores"] is not None:
-            say(f"  {name}: {p['memory_mb']} MB of its own, its busiest thread {p['busy_half']:.0%} of a core in half of the seconds, over 90% in {p['full_seconds']} of {used['seconds']}, all threads {p['cores']:.0%}, wrote {p['written_mb']} MB")
+            say(f"  {name}: {p['memory_mb']} MB of its own, its busiest thread {p['busy_half']:.0%} of a core in half of the time, over 90% for {p['full_seconds']} of {used['seconds']} s, all threads {p['cores']:.0%}, wrote {p['written_mb']} MB")
     say(f"  the run took {used['disk_mb']} MB of disk at most, the load of this computer was {used['load']}")
 
 
