@@ -487,18 +487,22 @@ void lying_disk_is_filled_from_the_start() {
   expect(t.copy(b)->last() + 100 > t.copy(a)->last() && !t.copy(a)->alone(), "the copy was not refilled");
 }
 // A copy that was refilled must know so after a restart, or it could never take over.
+// Twenty times, because a late message can make the leader write one more note, and that would
+// store it too.
 void refilled_copy_remembers() {
-  Town t(4);
-  NodeId a = wait_leader(t), b = a ^ 1;
-  t.go(500 * kMs);
-  t.replace_disk(b);
-  t.go(3000 * kMs);
-  expect(!t.copy(a)->alone(), "the story needs a refilled copy");
-  t.crash(a, true);
-  t.crash(b, true);
-  t.boot(b);
-  t.go(3000 * kMs);
-  expect(t.copy(b)->role() == Pair::Leader, "a copy that had everything did not take over after a restart");
+  for (u64 seed = 1; seed <= 20; seed++) {
+    Town t(seed);
+    NodeId a = wait_leader(t), b = a ^ 1;
+    t.go(500 * kMs);
+    t.replace_disk(b);
+    t.go(3000 * kMs);
+    expect(!t.copy(a)->alone(), "the story needs a refilled copy");
+    t.crash(a, true);
+    t.crash(b, true);
+    t.boot(b);
+    t.go(3000 * kMs);
+    expect(t.copy(b)->role() == Pair::Leader, "a copy that had everything did not take over after a restart");
+  }
 }
 // Copy 0 no longer hears the leader, but the witness does. Nobody may be thrown out.
 // Copy 0 is the one that loses patience first, before the note "only 1" can stop it.
