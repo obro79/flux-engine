@@ -92,6 +92,8 @@ Translated to_command(const ouch::Inbound& in, ouch::Read how, u16 trader, const
     constexpr bool enter = std::is_same_v<M, ouch::EnterOrder>, swap = std::is_same_v<M, ouch::ReplaceOrder>;
     // If the lengths do not add up we do not even know its channel, so there is no number to refuse.
     if (!readable && !options) return ignore("a message of the wrong length");
+    // The same number in another channel is another order. A guess could cancel that one.
+    if (m.options.channel_unclear) return ignore("its channel can not be told");
     if constexpr (enter) {
       c.id = number(m.options, m.user_ref_num);
       auto refuse = [&](RejectReason why) { return w = {}, w.code = u16(why), c.stock = 0, c.price = c.qty = 0, finish(Act::Refuse); };
@@ -122,6 +124,8 @@ Translated to_command(const ouch::Inbound& in, ouch::Read how, u16 trader, const
         if constexpr (std::is_same_v<M, ouch::CancelOrder>) return finish(Act::Reduce);
         else {
           if (!known(m.side)) return ignore("no such side");
+          // The answer repeats these two, and it says nothing that the document does not allow.
+          if (!known(m.options.template value<Tag::SharesLocated>()) || !ouch::tidy(m.options.template get<Tag::LocateBroker>().value_or(""))) return ignore("a locate that can not be");
           return c.side = side(m.side), w.sale = sale(m.side), finish(Act::Modify);
         }
       } else if constexpr (std::is_same_v<M, ouch::MassCancelRequest>) {

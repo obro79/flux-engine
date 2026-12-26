@@ -1,7 +1,7 @@
 """Attacks on the exchange behind Nasdaq's formats: the real programs, and clients who are not nice.
 
-    python3 tests/nasdaq_attack.py               everything below, about six minutes
-    python3 tests/nasdaq_attack.py steps twins   only these
+    python3 tests/nasdaq_deaths.py               everything below, about six minutes
+    python3 tests/nasdaq_deaths.py steps twins   only these
 
     steps    one short story of 29 messages, told again and again. Each time `venue` dies at another command: before
              it is in the log, after that, or after the answers. Or nasdaq_gate dies after another message. Every

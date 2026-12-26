@@ -53,7 +53,8 @@ python3 tests/break_it.py             # break the market data programs
 python3 tests/venue.py                # break the exchange
 python3 tests/safe.py --kills 20      # break the exchange that runs as two copies
 python3 tests/nasdaq_trade.py         # the same through Nasdaq's formats
-python3 tests/nasdaq_attack.py        # and a death at every point of one short story, and clients who are not nice
+python3 tests/nasdaq_deaths.py        # and deaths at every point of one short story, a login for each number
+python3 tests/nasdaq_attack.py        # and random orders and bytes, against another reading of the documents
 make sim                              # thousands of random faults, repeatable from a seed
 make every-order                      # every order of events, for small cases of the failover rules. 2 minutes, 4 cores
 make fuzz                             # any bytes at all, wherever bytes come in from outside

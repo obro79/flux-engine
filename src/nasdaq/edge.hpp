@@ -217,11 +217,11 @@ class Edge {
   }
 
   // ---- The answers.
+  // None after the session. Each machine ends it at another moment, by its own clock, so the log can go on after that.
   template <class M>
   void answer(Account& a, const M& m) {
     out_.clear();
     ouch::write(out_, m);
-    // The log can go on after we ended the session: the other machine ends it at another moment.
     if (!a.stream->over()) a.stream->add(out_);
   }
   // With the channel of the order, if it has one.
@@ -232,11 +232,11 @@ class Edge {
     if (const u8 channel = u8(id >> 32)) m.options.template set<ouch::Tag::UserRefIdx>(channel);
     answer(*a, m);
   }
-  // What the message asked for, as far as the answer has a place for it.
+  // What the message asked for, as far as the answer has a place for it. Channel 0 is none.
   template <class M>
   static void echo(ouch::Options& to, const ouch::Options& from) {
     for (u8 tag = 1; tag <= ouch::kLastTag; tag++)
-      if (ouch::is_in(M::kOptions, tag)) [&]<size_t... I>(std::index_sequence<I...>) {
+      if (ouch::is_in(M::kOptions, tag) && (tag != u8(ouch::Tag::UserRefIdx) || from.value<ouch::Tag::UserRefIdx>())) [&]<size_t... I>(std::index_sequence<I...>) {
         ([&] {
           if constexpr (constexpr auto T = ouch::Tag(I); !std::is_void_v<ouch::OptionType<T>>)
             if (I == tag)
@@ -355,7 +355,7 @@ class Edge {
   void modified(const Event& e, Live& l, const ouch::Inbound& asked) {
     ouch::Modified a{time_, u32(e.order), l.side, e.open, {}};
     if (const auto* m = std::get_if<ouch::ModifyOrder>(&asked)) l.side = a.side = m->side, echo<ouch::Modified>(a.options, m->options);
-    if (Account* to = find(e.trader)) answer(*to, a);
+    answer(e.trader, e.order, a);
   }
   void rejected(const Command& c, const Event& e, const ouch::Inbound& asked) {
     if (!from_outside(c)) return;

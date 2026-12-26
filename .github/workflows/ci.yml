@@ -66,6 +66,9 @@ jobs:
         run: python3 tests/nasdaq_trade.py
       - name: A death at every point of a short story, two programs with one login, one who never reads
         if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_deaths.py
+      - name: Hostile bytes, and random orders against a second reading of the documents
+        if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/nasdaq_attack.py
 
   fuzz:

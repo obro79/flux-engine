@@ -181,7 +181,7 @@ class Gate {
     soup::Server& c = *i->second;
     const bool was_in = c.logged_in();
     c.receive(now, bytes_in, [&](std::string_view m) {
-      if (ending_) return;
+      if (ending_) return;  // Its answer would come after the end.
       const u16 trader = trader_of(c);
       Translated t;
       const std::string& firm = setup_.users.at(trader).firm;
@@ -196,6 +196,13 @@ class Gate {
       if (other != id && x->logged_in() && x->who() == c.who()) x->lost();
   }
   void client_closed(u32 id) { clients_.erase(id); }
+  // Who has to go when there is no room for one more: whoever has been here longest without a
+  // login, or is gone already. Nobody who still has to hear the end of his session. 0 if there is none.
+  u32 to_make_room() const {
+    for (auto& [id, c] : clients_)
+      if (!c->who() || c->should_close()) return id;
+    return 0;
+  }
   // Null if it is gone. Whoever has the socket sends output(), calls sent(), and closes when it says so.
   soup::Server* client(u32 id) {
     const auto i = clients_.find(id);
@@ -248,7 +255,7 @@ class Gate {
   u64 sent_ = 0;  // The next message for the lines. 0: not known yet.
   i64 beat_ = 0;
   std::optional<i64> over_at_;
-  bool ending_ = false;
+  bool ending_ = false;  // The session is about to end, and nobody is listened to any more.
 
   void ping(i64 now) {
     Command c{};

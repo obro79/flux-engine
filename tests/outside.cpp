@@ -125,6 +125,7 @@ nasdaq::Edge::Make in_memory() {
 // have more, so a client must never see a stream that was not read to its end.
 void doors() {
   Outside w;
+  i64 now = 1;
   auto in_memory = [](const std::string& s, u16) -> std::unique_ptr<soup::Messages> { return std::make_unique<soup::Stream>(s); };
   size_t at = 0;
   auto read = [&](nasdaq::Gate& g, size_t to) {
@@ -136,10 +137,10 @@ void doors() {
     std::string back;
     for (auto& [to, m] : w.out)
       if (to == 20) back += m;
-    w.out.clear(), g.exchange_said(1, back);
+    w.out.clear(), g.exchange_said(now, back);
   };
   std::vector<std::string> sent;
-  auto tick = [&](nasdaq::Gate& g) { g.tick(1, 1, [](i64) { return i64(0); }, [&](std::string_view m) { sent.emplace_back(m); }); };
+  auto tick = [&](nasdaq::Gate& g) { g.tick(now, 1, [](i64) { return i64(0); }, [&](std::string_view m) { sent.emplace_back(m); }); };
   const auto setup = nasdaq::Setup::read("stock 1 AAPL\naccount A a 1 FIRM\n");
 
   auto v = std::make_unique<VenueNode>(100);
@@ -179,9 +180,49 @@ void doors() {
   CHECK(g.client(1)->logged_in());
   login(2);
   CHECK(!g.client(1)->logged_in() && g.client(1)->should_close() && g.client(2)->logged_in());
+  // When there is no room, whoever is here longest without a login goes, and nobody else.
+  CHECK(g.to_make_room() == 1);  // Not even heard of its end yet.
+  g.client_closed(1);
+  CHECK(g.to_make_room() == 0);
+  g.client_opened(3, 1), g.client_opened(4, 1);
+  CHECK(g.to_make_room() == 3);
+  g.client_closed(3), g.client_closed(4);
+  // Nobody reads what we say about a hundred thousand messages without sense. So we stop saying it.
+  auto says = [&](std::string_view m, int times) {
+    std::string all;
+    for (int i = 0; i < times; i++) soup::put_packet(all, soup::Type::UnsequencedData, m);
+    g.client_said(2, now, 1, all);
+  };
+  talk(g, *v), read(g, w.log.size());  // It has said what time it is.
+  CHECK(!g.waits());
+  says("~", 100'000);
+  CHECK(g.ignored == 100'000 && g.client(2)->output().size() < 70'000 && !g.waits());
+  g.client(2)->sent(now, g.client(2)->output().size());
   g.exchange_lost();
   CHECK(!g.open() && g.client(2)->should_close());
-  printf("ok   nobody is let in before the log was read to its end\n");
+  g.client_closed(2), g.exchange_opened(now, 3), talk(g, *v), read(g, w.log.size()), g.at_end(now), login(2);
+  CHECK(g.client(2)->logged_in());
+  // The session ends, and there is something on its way. It still gets its answer, and what comes
+  // now is not taken any more.
+  auto all_answers = [&] { talk(g, *v), read(g, w.log.size()), g.at_end(now); };
+  g.configure(nasdaq::Setup::read("stock 1 AAPL\naccount A a 1 FIRM\nend-of-day\n"));
+  for (int i = 0; i < 198; i++, w.clock = now += 50'000'000) tick(g), all_answers();
+  CHECK(g.edge().over() && !g.edge().prices().over() && g.open());
+  const u64 next = g.edge().find(1)->stream->next();
+  says("Q", 1), w.clock = now += 200'000'000, tick(g);
+  CHECK(g.waits() && !g.edge().prices().over());
+  says("Q", 1), all_answers();
+  CHECK(!g.waits() && g.edge().find(1)->stream->next() == next + 1);
+  tick(g);
+  CHECK(g.edge().prices().over() && g.client(2)->why() == soup::Closed::SessionOver);
+  // He can not log in again, so he keeps his place until he has all of it.
+  CHECK(!g.client(2)->output().empty() && g.to_make_room() == 0);
+  // The other machine can still get something into the log after this one has ended the session.
+  Command late{};
+  late.act = Act::Query, late.trader = 1, late.t = now, late.magic = kOutsideMagic;
+  g.follow(late, "");
+  CHECK(g.edge().find(1)->stream->next() == next + 1);
+  printf("ok   nobody is let in before the log was read to its end, and nothing is said after the session\n");
 }
 // One exchange with its log, one gateway, and all the time in the world.
 struct Room {
@@ -394,6 +435,38 @@ void turns() {
   }
   printf("ok   whose turn it is, as ITCH tells it, is what the core does\n");
 }
+// The time of the day comes from the clock of the exchange. The next one may run on the other
+// machine, and that one was started days earlier or later.
+void clocks() {
+  for (i64 other : {i64(20), i64(10) * 86'400}) {
+    nasdaq::Edge edge(in_memory(), 100);
+    constexpr i64 kSecond = 1'000'000'000;
+    auto put = [&](Act act, i64 t, i64 wall, std::string_view text) {
+      Command c{};
+      c.act = act, c.t = t, c.stock = act == Act::List ? 5 : 0, c.magic = kOutsideMagic;
+      const std::string whole = with_text(c, nasdaq::stamped({wall, 1, 1}, text));
+      memcpy(&c, whole.data(), sizeof c);
+      edge.follow(c, std::string_view(whole).substr(sizeof c));
+    };
+    u64 n = 0;
+    auto time_of_order = [&](i64 t) {
+      Command c{};
+      c.act = Act::Limit, c.trader = 5, c.id = ++n, c.t = t, c.price = 1000, c.qty = 1, c.stock = 5, c.magic = kCommandMagic;
+      edge.follow(c);
+      nasdaq::Big<6> time;
+      memcpy(&time, edge.prices().at(edge.prices().next() - 1).data() + 5, sizeof time);
+      return u64(time) / kSecond;
+    };
+    put(Act::Day, 10 * kSecond, 1000 * kSecond, bytes(nasdaq::DayText{0, {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'}, {}}));
+    put(Act::List, 10 * kSecond, 1000 * kSecond, "AAPL"), put(Act::OpenDay, 11 * kSecond, 1001 * kSecond, "");
+    CHECK(time_of_order(14 * kSecond) == 1004);
+    edge.follow(session_mark(other * kSecond));
+    CHECK(time_of_order((other + 2) * kSecond) == 1006);
+    put(Act::Query, (other + 3) * kSecond, 1010 * kSecond, "Q");  // Whoever is outside knows better.
+    CHECK(time_of_order((other + 4) * kSecond) == 1011);
+  }
+  printf("ok   the time of the day survives another machine's clock\n");
+}
 
 void text() {
   Random rnd{7};
@@ -561,6 +634,6 @@ void one_gate() {
 
 int main(int argc, char** argv) {
   if (argc > 3 && std::string(argv[1]) == "trace") return trace(strtoull(argv[2], nullptr, 10), strtoull(argv[3], nullptr, 10)), 0;
-  text(), files(), setup(), one_gate(), doors(), snapshots(), limits(), turns(), after_the_end(), never_reads(), other_clock();
+  text(), files(), setup(), one_gate(), doors(), snapshots(), limits(), turns(), after_the_end(), never_reads(), other_clock(), clocks();
   return 0;
 }

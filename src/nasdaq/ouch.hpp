@@ -228,6 +228,7 @@ enum class Read : u8 {
   TooLong,         // Bytes after the end of a message that has no options.
   BadAppendage,    // The lengths in the list of options do not add up. No option can be trusted.
   // Everything but the option in question was read, so the exchange can say which order it refuses.
+  // Not if it is the channel: see Options::channel_unclear.
   UnknownOption,   // It does not exist, or does not belong on this message.
   BadOption,       // It has the wrong size.
   RepeatedOption,  // It is there twice.
@@ -252,6 +253,7 @@ class Options {
  public:
   bool zero_length = false;  // No options, but their length is there and says 0. Only where the document lets both be left out.
   u16 skipped = 0;           // Options from the exchange that this program does not know. They are not written again.
+  bool channel_unclear = false;  // UserRefIdx has the wrong size, or is there twice. So nobody can say which number is meant.
 
   u8 count() const { return count_; }
   Tag tag(u8 i) const { return all_.at(i).tag; }
@@ -306,6 +308,7 @@ class Options {
         one.tag = Tag(tag);
         std::copy(value.begin(), value.end(), one.value.begin());
       }
+      if (bad != Read::Ok && Tag(tag) == Tag::UserRefIdx) channel_unclear = true;
       if (found == Read::Ok) found = bad;
     }
   }
