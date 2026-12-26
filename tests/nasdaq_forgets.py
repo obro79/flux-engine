@@ -9,7 +9,7 @@
               log than --keep-mb says so and stays closed, and the disk does not fill meanwhile
     away      two machines. A gateway that was away for too long gets the day from the other one, and
               then its machine has to lead
-    new_disk  the same with a machine whose disk is new
+    new_disk  the same with a machine whose disk is new. Once so early that the log still has its first file
     damaged   a byte of the messages changes on the disk of one gateway, and a client wants just those
     chaos     four traders on two machines, while machines, programs and disks go, and gateways stay away
 
@@ -233,6 +233,15 @@ def two_ways(a, name):
     world, fine = World(True, a.seed, options=TWO, gate_options=OFTEN), False
     try:
         bots, flood = [Bot(world, user, a.seed) for user in TRADERS], Flood(world, "FLOOD", a.seed)
+        if name == "new_disk":  # The first snapshot there is. The log that comes with it has file 1, but not its first record.
+            i = 1 - world.led()
+            while not list((world.dir / str(1 - i)).glob("R-*.snapshot")):
+                flood.send(500)
+            settle(world, bots)
+            world.new_disk(i)
+            world.start_gate(i)
+            world.wait("the gateway to have the day with the first snapshot", lambda: world.has_the_day(i), 60)
+            world.whole()
         flood.until_forgotten()
         got = 0
         for turn in range(4):

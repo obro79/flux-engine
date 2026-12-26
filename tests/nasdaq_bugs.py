@@ -92,7 +92,7 @@ LIVE = [
     ("those who never log in keep everybody out", MAIN, "clients.find(gate.to_make_room())", "clients.end()"),
 ]  # fmt: skip
 KEEPS = [
-    ("waits for ever if its log came with a snapshot", MAIN, "files.front() == 1 && !map_log(log_path(dir, name, 1))", "!map_log(log_path(dir, name, files.front()))"),
+    ("waits for ever if its log came with a snapshot", MAIN, "snapshot::all(dir, name).empty() && ", ""),
     ("never saves its state", MAIN, "if (before.seq && log.place().file != before.file) save(before, before.file);", ""),
     ("never saves when the other gateway needs it", MAIN, "if (giver.save) save(log.place(), 0);", ""),
     ("the state is of another record than it says", MAIN, "save(before, before.file);", "save(log.place(), before.file);"),

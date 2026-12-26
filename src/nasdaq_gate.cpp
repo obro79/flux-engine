@@ -179,8 +179,8 @@ void live(const Args& args, nasdaq::Disk& disk, bool again) {
   char name = 0;
   while (!stopping && !name) {
     if (std::filesystem::exists(dir)) name = !log_files(dir, 'R').empty() ? 'R' : !log_files(dir, 'V').empty() ? 'V' : 0;  // R: the released log of a pair.
-    // Nothing has happened yet? A log that came with a snapshot begins with a later file, and that one can have a hole in front.
-    if (const auto files = name ? log_files(dir, name) : std::vector<u64>(); name && (files.empty() || (files.front() == 1 && !map_log(log_path(dir, name, 1)).word(0)))) name = 0;
+    // Is the first record not there yet? If the log came with a snapshot it never will be: such a log has a hole in front.
+    if (name && snapshot::all(dir, name).empty() && !map_log(log_path(dir, name, 1)).word(0)) name = 0;
     if (!name) usleep(1000);
   }
   nasdaq::Finder finder(disk, [&](const Place& at) { return in_log(dir, name, at); }, !other.empty(), again);
