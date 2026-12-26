@@ -48,7 +48,8 @@ class Journal {
       ends.push_back(stored.size());
     }
     errno = 0;
-    if (damaged(stored)) fail(path + " is damaged at byte " + std::to_string(whole(stored)) + ", in a part that was safely stored before");
+    // A part was all on the disk before the next one had a name. So before the last one nothing can be torn.
+    if (damaged(stored) || (ends.size() > 1 && whole(stored) < ends[ends.size() - 2])) fail(path + " is damaged at byte " + std::to_string(whole(stored)) + ", in a part that was safely stored before");
     if (size_t good = whole(stored); good < stored.size()) {
       fprintf(stderr, "pair: cut a bad end of %zu bytes. Either the disk had not confirmed them yet, or what it stored last was damaged since\n", stored.size() - good);
       stored.resize(good);
@@ -202,9 +203,11 @@ inline void mend_released_log(const std::string& dir, const Pair& node, u64 file
     LogWriter log(made, 'R', file_bytes, from);
     for (u64 end = newest_released(dir, node); log.seq() < end;) add_released(log, node);
   }
-  std::string old;  // The old files are kept. An older pair's R may be the only copy left.
-  int n = 0;
-  while (old.empty() || std::filesystem::exists(old)) old = dir + "/R.old-" + std::to_string(++n);
+  // The old files are kept. An older pair's R may be the only copy left.
+  std::set<u64> before;
+  for (auto& e : std::filesystem::directory_iterator(dir))
+    if (const std::string f = e.path().filename().string(); f.starts_with("R.old-") && f.size() > 6 && f.find_first_not_of("0123456789", 6) == f.npos) before.insert(std::stoull(f.substr(6)));
+  const std::string old = dir + "/R.old-" + std::to_string(before.empty() ? 1 : *before.rbegin() + 1);
   std::filesystem::create_directory(old);
   for (u64 file : log_files(dir, 'R')) std::filesystem::create_hard_link(log_path(dir, 'R', file), log_path(old, 'R', file));
   for (u64 file : log_files(made, 'R')) std::filesystem::rename(log_path(made, 'R', file), log_path(dir, 'R', file));
@@ -212,7 +215,8 @@ inline void mend_released_log(const std::string& dir, const Pair& node, u64 file
     if (std::filesystem::equivalent(log_path(old, 'R', file), log_path(dir, 'R', file))) std::filesystem::remove(log_path(dir, 'R', file));
   std::filesystem::remove_all(made);
   // With snapshots this can happen again and again, so of the old ones only the first and the last stay.
-  for (int k = 2; k < n; k++) std::filesystem::remove_all(dir + "/R.old-" + std::to_string(k));
+  if (!before.empty()) before.erase(before.begin());
+  for (u64 k : before) std::filesystem::remove_all(dir + "/R.old-" + std::to_string(k));
   fprintf(stderr, "pair: the released log R was wrong: %s. Wrote it again from the journal. The old files are in %s\n", wrong.c_str(), old.c_str());
 }
 }  // namespace flux::pair

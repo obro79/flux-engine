@@ -25,7 +25,13 @@ class Shelf {
   }
 
  public:
-  Shelf(const std::string& dir, u64 most) : dir_(dir), most_(most) {}
+  // Nobody else writes here yet, so what is not finished is from a program that was killed.
+  Shelf(const std::string& dir, u64 most) : dir_(dir), most_(most) {
+    std::vector<std::filesystem::path> halves;
+    for (auto& e : std::filesystem::directory_iterator(dir))
+      if (e.path().filename().string().ends_with(".snapshot.new")) halves.push_back(e.path());
+    for (auto& h : halves) std::filesystem::remove(h);
+  }
   u64 reads = 1;  // The file of R that our own repair service is in.
 
   void keep(u64 seq, std::string_view whole) {
@@ -37,10 +43,11 @@ class Shelf {
     }
     put_in_place(unnamed, path(seq));
   }
-  // Read and not mapped: a page that the disk can not read is only an error then.
+  // Read and not mapped: a page that the disk can not read is only an error then. From its first
+  // byte on it is opened anew: a bad one can have been taken again under the same name.
   std::string kept(u64 seq, size_t from, size_t most) {
     try {
-      if (open_ != seq) file_ = std::make_unique<File>(path(seq), O_RDONLY), open_ = seq;
+      if (open_ != seq || !from) file_ = std::make_unique<File>(path(seq), O_RDONLY), open_ = seq;
       struct stat s;
       if (fstat(file_->fd, &s) || from >= size_t(s.st_size)) return "";
       std::string out(std::min(most, size_t(s.st_size) - from), 0);

@@ -116,6 +116,58 @@ int main() try {
   };
   expect(!starts_again(same, 4), "a released log that was ahead is right");
   expect(!starts_again(other, 2) && starts_again(other, 3), "another record came in the place of one that was released");
+
+  // The first snapshot was bad, so the start looked at it and did without. Then it is taken again.
+  Folder h;
+  Shelf again(h.dir, 0);
+  again.keep(500, std::string(300, 'b'));
+  again.kept(500, 0, 1 << 20);
+  const std::string good = h.snapshot(500, 5);
+  h.write(snapshot::path_of(h.dir, 'R', 0) + ".new", good);
+  put_in_place(snapshot::path_of(h.dir, 'R', 0) + ".new", snapshot::path_of(h.dir, 'R', 500));
+  expect(again.kept(500, 0, 1 << 20) == good, "a snapshot that was taken again is read, and not the one before under that name");
+
+  // Killed while it stored one from the other machine, each time another one.
+  for (u64 seq : {600, 700, 800}) h.write(snapshot::path_of(h.dir, 'R', seq) + ".new", "half");
+  const Shelf after(h.dir, 0);
+  int halves = 0;
+  for (auto& e : std::filesystem::directory_iterator(h.dir)) halves += e.path().extension() == ".new";
+  expect(!halves, "half a snapshot does not stay after a start");
+
+  // A machine that comes back again and again, and each time its released log is another one.
+  Folder old;
+  for (int n = 1; n <= 40; n++) {
+    const Started now({n * 1000 + 1, n * 1000 + 2});
+    pair::mend_released_log(old.dir, now.node, 1 << 16);
+    LogWriter log(old.dir, 'R', 1 << 16);
+    while (log.seq() < 2) pair::add_released(log, now.node);
+  }
+  int stay = 0;
+  for (auto& e : std::filesystem::directory_iterator(old.dir)) stay += e.path().filename().string().starts_with("R.old-");
+  expect(stay == 2 && std::filesystem::exists(old.dir + "/R.old-1"), "of the old released logs only the first and the last stay");
+
+  // The end of a part was on the disk before the next part had a name. So a bad place in it is damage,
+  // although no mark in the next one says so yet.
+  Folder j;
+  const std::string journal = j.dir + "/journal", piece = pair::stored_form(pair::kState, pair::bytes_of(pair::State{}));
+  pair::Part begins{};
+  {
+    pair::Journal w(journal, true, true);
+    w.add(piece), w.add(piece), w.add_part(pair::stored_form(pair::kPart, pair::bytes_of(begins))), w.write_out();
+  }
+  auto opens = [&] {
+    try {
+      return pair::Journal(journal, false, true).stored.size() > 2 * piece.size();
+    } catch (const std::exception&) {
+      return false;
+    }
+  };
+  expect(opens(), "a journal in two parts is read");
+  {
+    const File open(journal, O_RDWR);
+    if (pwrite(open.fd, "?", 1, off_t(piece.size() + 20)) != 1) fail("spoil it");
+  }
+  expect(!opens() && std::filesystem::exists(journal + "-2") && std::filesystem::file_size(journal) == 2 * piece.size(), "a bad place before the last part of a journal is damage, and nothing is cut");
   return bad != 0;
 } catch (const std::exception& e) {
   return printf("FAIL %s\n", e.what()), 1;

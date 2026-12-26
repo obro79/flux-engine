@@ -478,6 +478,7 @@ class Pair : public Node {
     if (m.seq != giving_.seal.seq) return;
     giving_.from = m.released;
     if (giving_.from >= giving_.seal.size) giving_ = {};  // It has all of it. Now it can compare its log with ours, as usual.
+    if (!giving_.from) giving_ = {};  // It had to begin again. Perhaps this one has gone bad on our disk, so take the newest there is by then.
   }
   void given(World& w, NodeId from, const Msg& m, std::string_view body) {
     if (m.term < state_.term || role_ == Leader || me_ == kWitness || body.size() < sizeof(Piece)) return;
@@ -519,12 +520,16 @@ class Pair : public Node {
     if (me_ == kWitness) return;
     if (!seals_.empty()) {
       u64 end = seals_.back().seq;
-      if (role_ == Leader && log_.bytes() <= config_.keep_bytes) end = std::min(end, std::max(match_, giving_.seal.seq));
+      // Never so much that it fills the log. Then no order would be taken until the other copy is back.
+      if (role_ == Leader && log_.bytes() <= std::min(config_.keep_bytes, config_.max_bytes / 2)) end = std::min(end, std::max(match_, giving_.seal.seq));
       log_.forget(std::min(end, log_.begin() + 10'000));
       probe_ = std::max(probe_, log_.begin());
+      if (giving_.seal.seq < log_.begin()) giving_ = {};  // No use any more. If its receiver is dead, it would hold on to old files for ever.
     }
-    // The next part repeats what is not released yet, so this waits while that is much.
-    if (config_.part_bytes && part_size_ >= config_.part_bytes && log_.bytes(released_, last()) <= 2 * kBatch) new_part(w, released_);
+    // The next part repeats what is not released yet, so this waits while that is much. But not for ever:
+    // when more comes than can be copied it always is much. So it is at most a quarter more to write.
+    // One piece has to fit in 4 GB.
+    if (config_.part_bytes && part_size_ >= config_.part_bytes && log_.bytes(released_, last()) <= std::clamp<size_t>(part_size_ / 4, 2 * kBatch, 1 << 30)) new_part(w, released_);
   }
   // Whoever has this part and a snapshot of all up to `seq` or further needs nothing from before.
   void new_part(World& w, u64 seq) {

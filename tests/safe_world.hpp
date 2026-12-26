@@ -157,8 +157,17 @@ struct Machine : Program {
   const u64 every, luck;  // A snapshot after so many records. 0: never.
   Via out{[](World& w, NodeId to, std::string_view m) { to < 16 ? w.send(to, m) : w.send(kTrade + to % 4, in_life((to - 16) / 4, m)); }};
   Machine(NodeId id, pair::Config c, bool syncs, const bool& f, u64 e, u64 l, Released& r) : Program(f), log(r), venue(id, c, kRoom, 3), every(e), luck(l) { out.syncs = syncs; }
+  bool* refuses = nullptr;  // Set by a start that finds no way to begin. Only a disk that breaks its word may come to that.
   void start(World& w, std::string_view stored) override {
-    venue.start(out.to(w), stored);
+    try {
+      venue.start(out.to(w), stored);
+    } catch (const Sim::NoRoom&) {
+      throw;
+    } catch (const std::runtime_error&) {
+      if (!refuses) throw;
+      *refuses = true;
+      throw StartAgain();
+    }
     if (const auto s = venue.take_saved()) {
       snapshot::put_into(repair, s->repair), snapshot::put_into(taker.repair, s->repair), snapshot::put_into(taker.venue, s->venue);
       read = taker.read = taker.taken = venue.applied();
@@ -475,8 +484,15 @@ void nobody_is_deceived(Sim& sim) {
   const Machine* m[2];
   for (NodeId i : {0u, 1u}) m[i] = sim.node<Machine>(kExchange + i);
   auto well = [](const Machine* x) { return x && !x->stopped && !x->venue.pair().blank(); };
-  if (well(m[0]) && well(m[1]))
-    for (u64 n = std::min(m[0]->venue.applied(), m[1]->venue.applied()); n; n--) sim.check(m[0]->venue.pair().entry(n).data == m[1]->venue.pair().entry(n).data, "the two machines differ, and nobody says so");
+  if (well(m[0]) && well(m[1])) {
+    const SafeVenue &a = m[0]->venue, &b = m[1]->venue;
+    // What a snapshot has replaced shows in the reports, and in all else once both are equally far.
+    for (u16 t = 1; t <= 3; t++)
+      for (size_t n = std::min(a.reports(t).size(), b.reports(t).size()); n--;) sim.check(same(a.reports(t)[n], b.reports(t)[n]), "the two machines have told other things, and nobody says so");
+    auto state = [](const SafeVenue& v) { return snapshot::state_of(const_cast<VenueNode&>(static_cast<const VenueNode&>(v))); };
+    sim.check(a.applied() != b.applied() || state(a) == state(b), "the two machines are not in the same state, and nobody says so");
+    for (u64 n = std::min(a.applied(), b.applied()); n > std::max(a.pair().begin(), b.pair().begin()); n--) sim.check(m[0]->venue.pair().entry(n).data == m[1]->venue.pair().entry(n).data, "the two machines differ, and nobody says so");
+  }
   const Machine* leader = well(m[0]) && m[0]->venue.speaks() ? m[0] : well(m[1]) && m[1]->venue.speaks() ? m[1] : nullptr;
   if (!leader) return;  // Nobody is told anything.
   for (NodeId i = 0; i < 4; i++) {

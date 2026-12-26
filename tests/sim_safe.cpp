@@ -88,7 +88,7 @@ Scenario scenario(std::string name, const Setting set) {
     sim.unpack = [&](NodeId from, NodeId to, std::string& m) { return among_us(from, to) ? unframed(sim, m, sent) : prices(from, to) || unguarded(m); };
     // With `memory` a machine never syncs. A killed program finds all it wrote. After
     // the loss of the machine nobody can tell what is missing, so nothing is used.
-    bool restarted[kNodes]{};
+    bool restarted[kNodes]{}, refuses[2]{};
     Released released[2];
     sim.before_loss = [&](NodeId id) {
       restarted[id] = true;
@@ -96,6 +96,7 @@ Scenario scenario(std::string name, const Setting set) {
     };
     auto mend = [&](NodeId i, std::string_view stored) -> size_t {
       if (i < 2 && int(mix(sim.seed(), 0xB1A + i, sim.lives(kExchange + i)) % 10) < set.blank_in_10 && sim.lives(kExchange + i)) return disks++, 0;
+      if (i < 2 && std::exchange(refuses[i], false)) return disks++, 0;  // Somebody puts in a new disk.
       if (i < 2 && set.memory && std::exchange(restarted[kExchange + i], false)) return disks++, 0;
       if (pair::damaged(stored)) {  // The program refuses to start, and somebody puts in a new disk. But not for the witness.
         sim.check(set.broken & only({Rot, Lie}), "a power cut was mistaken for damage");
@@ -118,7 +119,9 @@ Scenario scenario(std::string name, const Setting set) {
         if (sim.lives(kExchange + i) && sim.disk(kExchange + i).empty()) c.blank = ++disks;
         auto some = [&](u64 which, u64 most) { return mix(sim.seed(), 0xF0, which) % most; };
         if (set.forgets) c.keep_bytes = some(1, 2) * some(2, 8000), c.part_bytes = 1000 + some(3, 6000), c.piece = 1500 + some(4, 20'000);
-        return std::make_unique<Machine>(i, c, !set.memory, truth.memory.decided, set.forgets ? 8 + some(5, 30) : 0, sim.seed() + i, released[i]);
+        auto m = std::make_unique<Machine>(i, c, !set.memory, truth.memory.decided, set.forgets ? 8 + some(5, 30) : 0, sim.seed() + i, released[i]);
+        if (set.forgets && set.broken) m->refuses = &refuses[i];
+        return m;
       }, [&, i](std::string_view stored) { return mend(i, stored); });
     sim.add("witness", [&] {
       auto w = std::make_unique<Witness>(truth.memory.decided);
@@ -261,7 +264,8 @@ int main(int n, char** a) {
                   scenario("safe, records are forgotten", {.mortal = kMachines, .forgets = true}),
                   scenario("safe, records are forgotten, one machine may never return", {.mortal = kMachines, .stays_dead = 300, .forgets = true}),
                   scenario("safe, records are forgotten, any restart may bring a blank disk", {.mortal = kMachines, .blank_in_10 = 3, .forgets = true}),
-                  scenario("safe, records are forgotten, stored in memory only", {.mortal = kMachines, .memory = true, .forgets = true})}) {
+                  scenario("safe, records are forgotten, stored in memory only", {.mortal = kMachines, .memory = true, .forgets = true}),
+                  scenario("safe, records are forgotten, one disk breaks its word", {.mortal = kMachines, .forgets = true, .broken = only({Lie, Rot})})}) {
     if (++number < o.from) continue;
     failed += explore(s, o);
     printf("  %llu takeovers, %llu programs replaced, %llu times stopped for good, %llu jumps by snapshot, %llu snapshots given to the other machine\n  oldest prices called good: %.1f ms\n", (unsigned long long)takeovers.exchange(0),
