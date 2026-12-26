@@ -58,6 +58,12 @@ jobs:
       - name: The same for the exchange on two machines
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/safe.py --kills 20
+      - name: Every message of OUCH, asked one by one, and the table that says what we do with it
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_rules.py
+      - name: Clients written from Nasdaq's documents trade through breaks, losses and kills
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_trade.py
 
   fuzz:
     name: any bytes at all

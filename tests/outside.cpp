@@ -121,6 +121,54 @@ nasdaq::Edge::Make in_memory() {
   return [](const std::string& s, u16) { return std::make_unique<soup::Stream>(s); };
 }
 // The parts that need more orders than a test of the real programs can send.
+// When a gateway opens its doors. One exchange without a second machine: here nobody else could
+// have more, so a client must never see a stream that was not read to its end.
+void doors() {
+  Outside w;
+  auto in_memory = [](const std::string& s, u16) -> std::unique_ptr<soup::Messages> { return std::make_unique<soup::Stream>(s); };
+  size_t at = 0;
+  auto read = [&](nasdaq::Gate& g, size_t to) {
+    for (Command c; at < to; at += whole_size(c)) memcpy(&c, w.log.data() + at, sizeof c), g.follow(c, std::string_view(w.log).substr(at + sizeof c, whole_size(c) - sizeof c));
+  };
+  auto talk = [&](nasdaq::Gate& g, VenueNode& v) {
+    std::string& all = g.to_exchange();
+    for (Command c; !all.empty(); all.erase(0, whole_size(c))) memcpy(&c, all.data(), sizeof c), v.receive(w, 20, all.substr(0, whole_size(c)));
+    std::string back;
+    for (auto& [to, m] : w.out)
+      if (to == 20) back += m;
+    w.out.clear(), g.exchange_said(1, back);
+  };
+  auto tick = [&](nasdaq::Gate& g) { g.tick(1, 1, [](i64) { return i64(0); }, [](std::string_view) {}); };
+  const auto setup = nasdaq::Setup::read("stock 1 AAPL\naccount A a 1 FIRM\n");
+
+  auto v = std::make_unique<VenueNode>(100);
+  v->start(w, "");
+  {
+    nasdaq::Gate g(in_memory, 100, {});
+    g.configure(setup);
+    g.exchange_opened(1, 1), talk(g, *v);
+    CHECK(g.connected() && !g.open());
+    read(g, w.log.size()), g.at_end(1);
+    CHECK(!g.open());  // The day has no name yet.
+    tick(g), talk(g, *v), read(g, w.log.size());
+    CHECK(g.open());
+  }
+  const std::string before = w.log;
+  v = std::make_unique<VenueNode>(100);
+  v->start(w, before);
+  nasdaq::Gate g(in_memory, 100, {});
+  g.configure(setup);
+  g.exchange_opened(1, 2), talk(g, *v);
+  at = 0, read(g, before.size()), g.at_end(1);
+  CHECK(!g.open());  // Everything but the mark of the session that let us in. There is more to come.
+  read(g, w.log.size());
+  CHECK(!g.open());  // The mark, but perhaps not the end.
+  g.at_end(1);
+  CHECK(g.open());
+  g.exchange_lost();
+  CHECK(!g.open());
+  printf("ok   nobody is let in before the log was read to its end\n");
+}
 void limits() {
   std::vector<Event> e;
   nasdaq::Edge edge(in_memory(), 3000);
@@ -300,6 +348,6 @@ void one_gate() {
 
 int main(int argc, char** argv) {
   if (argc > 3 && std::string(argv[1]) == "trace") return trace(strtoull(argv[2], nullptr, 10), strtoull(argv[3], nullptr, 10)), 0;
-  text(), files(), setup(), one_gate(), snapshots(), limits();
+  text(), files(), setup(), one_gate(), doors(), snapshots(), limits();
   return 0;
 }
