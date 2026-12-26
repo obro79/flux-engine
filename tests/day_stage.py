@@ -2,7 +2,7 @@
 
     python3 tests/day_stage.py              every test
     python3 tests/day_stage.py nothing bug  the ones you name
-    python3 tests/day_stage.py --short      what CI runs, 3 minutes
+    python3 tests/day_stage.py --short      what CI runs, about 5 minutes
 
 The exchange has its own tests. Here the question is whether this can be fooled: whether a
 fault that never came, a player that slept or a lying exchange could still end in KEPT.
@@ -41,6 +41,19 @@ def play(text, build=BUILD, **more):
     lines = []
     result = runs.once(scenario.parse(HEAD + text), build, say=lines.append, **more)
     return result, "\n".join(lines)
+
+
+class Busy(Exception):
+    """This computer was too slow to play the day on time. That is no word about the exchange, so the test runs again."""
+
+
+def expect(word, result):
+    why = result["why"]
+    slow = [w for w in why if w.startswith("the player itself was")]
+    rest = [w for w in why if w not in slow and not w.startswith("trading stopped for")]
+    if result["word"] == runs.NOT_KNOWN and slow and not rest:
+        raise Busy(slow[0])
+    assert result["word"] == word, (result["word"], why)
 
 
 def refused(text):
@@ -99,21 +112,34 @@ def day():
         return {"lines": a.lines, "trades": a.trades, "longest_gap_ms": round(longest / runs.MS, 1)}
 
 
+def told_too_little(kept):
+    """A price follower whose notes end early. The judge has to say so. It used to crash."""
+    whole = (kept / "seen0").read_bytes()
+    for part in (0.1, 0.5, 0.9):
+        (kept / "short").write_bytes(whole[: int(len(whole) / 48 * part) * 48])
+        command = [BUILD / "judge", "--tape", kept / "tape", "--sent", kept / "sent", "--heard", kept / "heard", "--seen", kept / "short"]
+        command += ["--seen", kept / "seen1", "--log", kept / "0", "--log", kept / "1", "--faults", kept / "verdict.faults"]
+        command += ["--speed", "1", "--allow-ms", "3000", "--json", kept / "short.json"]
+        code = subprocess.run([str(x) for x in command], capture_output=True, check=False).returncode
+        assert code == 2, f"the judge ended with {code} when a price follower stopped early"
+
+
 def twice():
     """The same scenario twice: the same plan, the same faults with proof, the same trades. And as without any fault."""
     calm, _ = play("")
-    assert calm["word"] == runs.KEPT, calm["why"]
+    expect(runs.KEPT, calm)
     text = "09:29:55 freeze the follower, for 300 ms\n50 ms later kill the leader, back after 1 s\n09:30:00 lose 50% of prices on both lines, for 1 s\n"
     seen = []
     for _ in range(2):
         with tempfile.TemporaryDirectory() as folder:
             keep = Path(folder) / "kept"
             result, said = play(text, same_as=calm["judge"]["fingerprint"], keep=keep)
-            assert result["word"] == runs.KEPT, result["why"]
+            expect(runs.KEPT, result)
             assert result["lost"] == 0 and result["answered"] == result["judge"]["lines"]
             need = runs.room_for(tapes.read(keep / "tape"))
             used = sum(f.stat().st_blocks * 512 for f in keep.rglob("*") if f.is_file())
             assert need / 4 < used < need, f"the run used {used} bytes, and {need} were worked out"
+            told_too_little(keep)
         faults = [(n["line"], n["what"], n["planned"]) for n in result["faults"]]
         assert len(faults) == 3 and all(n["proof"] and n["orders_due"] for n in result["faults"]), result["faults"]
         kill = next(n for n in result["faults"] if n["what"] == "kill")
@@ -175,7 +201,8 @@ def asleep():
 def stopped():
     """The leader and the witness die together. Trading has to stop, and nothing may be lost."""
     result, _ = play("09:29:56 kill the leader and the witness, back after 4 s")
-    assert result["word"] == runs.STOPPED and result["lost"] == 0, (result["word"], result["why"])
+    expect(runs.STOPPED, result)
+    assert result["lost"] == 0
     assert len(result["faults"]) == 2 and all(n["proof"] for n in result["faults"])
     return {"longest_ms": round(result["judge"]["longest_stop_ns"] / runs.MS)}
 
@@ -327,7 +354,7 @@ def page():
         dark = [s for s in turned if "dead" in s["parts"] and (s["silent_ms"] or 0) > 150]
         assert dark and all(s["lost"]["sure"] != "good" for s in dark), "green while nobody was answered"
         end = v.wait("the end", lambda s: s["phase"] in ("over", "failed"), 90)
-        assert end["verdict"]["word"] == runs.KEPT, end["verdict"]
+        expect(runs.KEPT, end["verdict"])
         marks = [m["what"] for m in end["bars"]["marks"]]
         assert marks == ["freeze", "kill", "again"] and 0 in end["bars"]["counts"], end["bars"]
         file = end["scenario"]
@@ -354,7 +381,7 @@ def nobody():
     try:
         v = Visitor(server.server_port)
         end = v.wait("the end", lambda s: s["phase"] in ("over", "failed"), 120)
-        assert end["verdict"]["word"] == runs.STOPPED, end["verdict"]
+        expect(runs.STOPPED, end["verdict"])
         assert not [s["broken"] for s in v.states if s.get("broken")], "a mistake was shown that was none"
         still = [s for s in v.states if s["phase"] == "playing" and (s.get("silent_ms") or 0) > 1000]
         assert len(still) > 5, "it never saw the exchange stand still"
@@ -395,10 +422,17 @@ if __name__ == "__main__":
     options = parser.parse_args()
     failed = False
     for name in options.tests or (SHORT if options.short else TESTS):
-        began = time.monotonic()
+        began, late = time.monotonic(), []
         try:
-            result = {"passed": True, **TESTS[name]()}
+            while True:
+                try:
+                    result = {"passed": True, **TESTS[name]()}
+                    break
+                except Busy as why:
+                    late.append(str(why))
+                    if len(late) == 3:
+                        raise
         except Exception as error:
             failed, result = True, {"passed": False, "why": f"{type(error).__name__}: {error}"}
-        print(json.dumps({"test": name, "seconds": round(time.monotonic() - began), **result}), flush=True)
+        print(json.dumps({"test": name, "seconds": round(time.monotonic() - began), **result, **({"too_slow": late} if late else {})}), flush=True)
     sys.exit(failed)

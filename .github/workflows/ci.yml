@@ -52,6 +52,9 @@ jobs:
       - name: The same for the exchange on two machines
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/safe.py --kills 20
+      - name: A made-up trading day with faults, its verdict and its page
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/day_stage.py --short
 
   fuzz:
     name: any bytes at all
