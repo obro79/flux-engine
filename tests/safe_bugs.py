@@ -38,7 +38,7 @@ BUGS = [
     ("a login lost with the lead is waited for", VENUE, "    for (auto& t : trader_) t.asks = 0;\n", ""),
     ("a trader stays with one machine", FEED, "    if (asked_) next_machine();", ""),
     ("a trader with nothing to do does not notice a dead machine", FEED, "    if (asked_) next_machine();  // Asked here, and was not let in.\n    login(w, asked_ || busy());", "    if (lost_) next_machine();\n    login(w, lost_ || busy());"),
-    ("a follower goes back to an older session", FEED, "    if (h.session < session_.name) return see_age(w.now());", "    if (h.session == session_.previous && h.session) return;"),
+    ("a follower goes back to an older session", FEED, "    if (h.session < session_.name) return see_age(w.now());", "    if (h.session == session_.previous && h.session) return see_age(w.now());"),
     ("a follower keeps the old machine's clock", FEED, "    timed_ = false;  //", "    //"),
     ("a machine answers for a session that is not its own", VENUE, "      live_ = !old;", "      if (!old) live_ = true;"),
     ("a machine that follows answers questions", VENUE, "      live_ = !old;", "      live_ = true;"),

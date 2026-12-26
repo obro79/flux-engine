@@ -20,7 +20,9 @@ using u32 = uint32_t;
 using u64 = uint64_t;
 using i64 = int64_t;
 
-inline i64 now_ns() {  // Comparable between processes on one machine.
+// Comparable between processes on one machine. The system promises that nobody sets this
+// clock, so it does not jump until the computer starts again. The ages of prices rest on that.
+inline i64 now_ns() {
   timespec t;
 #if defined(__APPLE__)
   clock_gettime(CLOCK_MONOTONIC_RAW, &t);  // The plain one only counts whole microseconds here.
