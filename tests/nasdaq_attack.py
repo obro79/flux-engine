@@ -16,6 +16,7 @@ documents, and with bytes that no honest client sends.
 import argparse
 import collections
 import random
+import resource
 import shutil
 import signal
 import socket
@@ -264,8 +265,8 @@ def truth(world, seed, messages=6000):
 
 def edges(world, seed):
     a, b = world.connect(b"ONE"), world.connect(b"TWO")
-    channel = lambda n: (28, bytes([n]))
-    kinds = lambda got: [(k, f[0]) for k, f, _ in got]
+    channel = lambda n: (28, bytes([n]))  # noqa: E731
+    kinds = lambda got: [(k, f[0]) for k, f, _ in got]  # noqa: E731
 
     # The same number in two channels is two orders. If the option with the channel is broken, or says
     # two things, nobody can know which is meant. Then neither may be touched, and no number is used up.
@@ -465,6 +466,8 @@ def hostile(world, seed):
 
 def crowd(world, seed):
     """More connections than there is room for, and none of them logs in."""
+    most = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(most[0], 1000), most[1]))
     held = world.connect(b"ONE")  # Somebody who is logged in is never sent away for it.
     silent = [socket.create_connection(("127.0.0.1", world.port)) for _ in range(600)]
     assert [m[0] for m in world.connect(b"TWO", seconds=5).ask(enter(1))] == [b"A"]

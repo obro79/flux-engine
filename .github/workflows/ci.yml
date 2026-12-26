@@ -64,6 +64,9 @@ jobs:
       - name: Clients written from Nasdaq's documents trade through breaks, losses and kills
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/nasdaq_trade.py
+      - name: Hostile bytes, and random orders against a second reading of the documents
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_attack.py
 
   fuzz:
     name: any bytes at all

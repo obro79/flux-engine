@@ -279,8 +279,9 @@ class Document:
         """Trades as far as it can, and then waits in the queue or is canceled."""
         buys = o.side == b"B"
         market = o.price in (0x7FFFFFFF, 2_000_000_000)
-        fits = lambda x: x.stock == o.stock and (x.side == b"B") != buys and (market or (x.price <= o.price if buys else x.price >= o.price))
-        rank = lambda x: x.price if buys else -x.price  # self.queue is in order of time, and sorted() and min() keep it.
+        # self.queue is in order of time, and min() takes the first of equals.
+        fits = lambda x: x.stock == o.stock and (x.side == b"B") != buys and (market or (x.price <= o.price if buys else x.price >= o.price))  # noqa: E731
+        rank = lambda x: x.price if buys else -x.price  # self.queue is in order of time, and sorted() and min() keep it.  # noqa: E731
         if o.post and any(map(fits, self.queue)):
             self.tell(out, o, b"C", o.open, b"G")
             o.open = 0

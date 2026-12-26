@@ -106,8 +106,8 @@ One byte with the length of what follows, one with the number of the option, the
 | 22 | Display Quantity | 4 | Only on Restated: the new shown quantity | not said | Never sent |
 | 23 | Display Price | 8 | Only on Restated: the new shown price | not said | Never sent |
 | 24 | Group ID | 2 | The client's own name for a group of orders | 0: no group | Same |
-| 25 | Shares Located | 1 | `Y` or `N`: for a short sale, the shares have been found | `N` | Different: taken and repeated in the answers that list it. Nothing checks it |
-| 26 | Locate Broker | 4 | The broker they were found at | not said | Different: taken, and repeated on Modified. Nothing checks it |
+| 25 | Shares Located | 1 | `Y` or `N`: for a short sale, the shares have been found | `N` | Different: taken and repeated in the answers that list it. Nothing checks it. A modify with anything but `Y` or `N` is ignored |
+| 26 | Locate Broker | 4 | The broker they were found at | not said | Different: taken, and repeated on Modified. Nothing checks it, but a modify where it is no text is ignored |
 | 27 | Side | 1 | [Codes](#side) | not said | Same |
 | 28 | UserRefIdx | 1 | The channel that the UserRefNum belongs to | not said. 0 counts as left out | Same |
 | 29 | AIQ Strategy | 1 | [Codes](#self-match-prevention-aiq-option-29) | `*`: as set for the port | Different: only `*` and `W` |
@@ -426,6 +426,7 @@ OUCH 5.0. The first rows are about the format, the last about what an exchange d
 | Nothing says what happens to a message that is cut, too long, or has a wrong length inside | It is not a message. `read()` says which of these it was |
 | Nothing says what to do with an unknown option, or one that is not listed for its message | From the client: refused, because an order must not trade without a wish that we did not understand. From the exchange: skipped and counted, because the news is true all the same |
 | Nothing says whether an option may be there twice | Refused, both ways |
+| `UserRefIdx` itself has the wrong size, or is there twice | The message is ignored. The same number in another channel is another order, and a guess could cancel that one |
 | Nothing says in which order options come | Any order is read, and written again in the same order |
 | Options' length `0000` where it may be left out | Read, and written again as it came. By itself our code leaves it out |
 | The text on `M`, Modified, says that its options are absent unless a UserRefIdx was given. Its table also lists 25 and 26 | All three may be there, with or without 28 |
@@ -446,6 +447,9 @@ OUCH 5.0. The first rows are about the format, the last about what an exchange d
 | Replace has two rules for a new number that was used before: strictly rising, or just not used | Both at once: ignore it unless it is higher than the last. A number that was skipped is lower, and section 1.2 says that those are ignored |
 | A good replace is answered by Replaced "or an Atomically Replaced and Canceled message", which does not exist | Probably Replaced with order state `D` |
 | Modify with the side it already has, only to lower the quantity. The list has only changes from one kind of selling to another | `may_modify()` allows it, for buying too. The side has to be sent, so there is no other way |
+| Cancel after a replace: whether "executed in total" counts from this order or from the start of the chain | From the start of the chain, as on a replace. So never more can trade than by the other reading |
+| Modify with quantity 0 "will cancel any remaining open shares". Whether the answer is then Modified or Canceled | Modified, with 0 left. No Canceled follows |
+| The next free UserRefNum after the highest there is, 4,294,967,295 | The answer names that one again. Nothing more can be entered in this channel |
 | Modify keeps the order's place, "exception noted", and no exception is noted | It always keeps it |
 | Self match prevention is a reason on both `C` and `D`, and nothing says which is sent when | Always `D`. `C` never has reason `Q` |
 | Whether the responses to mass cancel, disable and enable can also say no | There is no message for it |
@@ -468,6 +472,8 @@ SoupBinTCP 3.00. All of these are in the code.
 | Packets that the other side can not send at that point, unknown ones, and a heartbeat with something in it | The connection is closed. One wrong length, and everything after it would be misread |
 | The longest message. None is defined | 65,534 bytes, because the length has 16 bits and counts the type |
 | A client that was cut off just before the end of the session can not log in to it again, so it can not get the last messages | As the document says. So end a session only when everyone has had time to come back |
+| The client's messages in the last moment of the session | What was taken before it still gets its answer. What comes then is not read, and does not get into the log |
+| More connections than there is room for (512), and some never log in | Whoever has been there longest without a login is closed for the new one. Who is logged in stays |
 | The client's messages after its logout, or in the same piece as its login | The first are not read. The second are |
 | Two connections of one user at once | Not said, and not checked here. It is up to whoever holds the sockets |
 
