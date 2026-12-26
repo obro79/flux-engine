@@ -101,6 +101,26 @@ class Faults:
         self.lines.append(f"{begin} {now()} {what} {whom} {proof}\n")
 
 
+def records(folder):
+    """How many records the released log in this folder has."""
+    count = 0
+    for file in sorted(folder.glob("R-*.log")):
+        b, at = file.read_bytes(), 0
+        while at + 48 <= len(b) and (n := struct.unpack_from("<I", b, at)[0]) not in (0, 0xFFFFFFFF):
+            at, count = at + 48 + (n + 7 & ~7), count + 1
+    return count
+
+
+def both_logs_whole(rig):
+    """The follower hears a moment later than the leader that a record is on both machines, and only
+    then puts it into this log. Stopped in that moment it lacks the last ones, and the judge says so."""
+    t0 = time.monotonic()
+    while records(rig.dir / "0") != records(rig.dir / "1"):
+        assert time.monotonic() < t0 + 10, "one copy never got the end of the log"
+        time.sleep(0.01)
+    return round((time.monotonic() - t0) * 1e3)
+
+
 def judge(rig, *options, **changed):
     """Runs the judge. `changed` says which notes to take from another file."""
     files = {"tape": "tape", "sent": "notes/sent", "heard": "notes/heard", "seen": "seen", "faults": "faults", **changed}
@@ -223,12 +243,14 @@ def two_machines(rnd, *options, one=True):
         run, result = player.play(rig, rnd, ports, trouble, *options, lines=30_000, seconds=20)
         rig.whole()
         follower.end(rig.dir / "seen")
+        waited = both_logs_whole(rig)
         for i in range(3):
             rig.signal(i, player.signal.SIGTERM)
         assert all(p.wait(20) == 0 for p in rig.up.values()), rig.log()
         rig.logs = [rig.dir / "0", rig.dir / "1"]
         said = judged(rig, run, result, faults, one)
         assert said["copied"] > said["lines"]
+        said["copies_equal_after_ms"] = waited
         return rig, said
     except BaseException as e:
         e.rig = rig
