@@ -39,7 +39,13 @@
 // exchange), whether a rule is wrong in both programs (only the tape's own trades can tell),
 // and whether a follower was given a wrong time.
 //
-// What it needs: see the end of this file.
+// What it needs. It reads each file once from front to back, and the system can drop what was
+// read. For itself it keeps 4 bytes for each line of the tape (8 with many connections), some 400
+// for each order that waits, and the last 4096 reports of each trader. Measured on a made-up day
+// of 10 million lines with 600,000 orders waiting at the end: 290 MB, and 330 with many connections.
+// For 300 million lines that makes 1.2 GB (2.4), and the orders that wait. The time grows with
+// the lines. On the disk a line takes about 96 bytes of log in each copy, 98 of --heard and 40 of tape and
+// --sent: 2.3 GB for those 10 million with one copy, some 70 GB for 300 million.
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
