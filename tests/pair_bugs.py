@@ -97,7 +97,7 @@ FORGETS = [
     ("old storage goes with the newest snapshot, not the one before", RULES, "parts_[1] <= seals_[0].seq", "parts_[1] <= seals_.back().seq"),
     ("old storage goes before the disk has the note of the snapshot", RULES, "bytes_of(seals_.back())));\n    flush(w);", "bytes_of(seals_.back())));"),
     ("takes a snapshot that is older than what it has", RULES, "const bool have = m.seq < log_.begin() || log_.has(m.seq, m.seq_term);", "const bool have = false;"),
-    ("takes half a snapshot for all of it", RULES, "if (have || !all_here()) return;", "if (have) return;"),
+    ("takes half a snapshot for all of it", RULES, "if (!whole) return;", "if (have) return;"),
     ("begins with a snapshot that has gone bad", RULES, "if (size == s.size && sum == s.sum) break;", "break;"),
     ("says that it has a snapshot before it is stored", RULES, "    w.keep(m.seq, coming_.bytes);\n    log_.begin_at", "    log_.begin_at"),
     ("a new part of the storage lacks the clients' last numbers", RULES, "    const auto clients = log_.newest_at(seq);\n    std::string all", "    const std::vector<Newest> clients;\n    std::string all"),

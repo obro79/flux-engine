@@ -490,11 +490,13 @@ class Pair : public Node {
     const auto clients = take_list<Newest>(body, u32(p.seal.clients));
     const bool have = m.seq < log_.begin() || log_.has(m.seq, m.seq_term);  // Rule 9. A late piece must not take away what came after it.
     if (have && m.seq >= log_.begin() && log_.sum_at(m.seq) != p.seal.log) throw std::logic_error(kForgot);
-    auto all_here = [&] { return coming_.bytes.size() == p.seal.size; };
+    bool whole = false;
     if (!have) {
       if (!(coming_.seal == p.seal)) coming_ = {p.seal, {}};
       if (p.from == coming_.bytes.size() && body.size() <= p.seal.size - p.from) coming_.bytes += body;
-      if (all_here() && crc32(coming_.bytes.data(), coming_.bytes.size()) != p.seal.sum) coming_.bytes.clear();
+      const bool all_here = coming_.bytes.size() == p.seal.size;
+      whole = all_here && crc32(coming_.bytes.data(), coming_.bytes.size()) == p.seal.sum;
+      if (all_here && !whole) coming_.bytes.clear();
     }
     Msg reply{};
     reply.kind = Say::Got;
@@ -502,7 +504,7 @@ class Pair : public Node {
     reply.released = have ? p.seal.size : coming_.bytes.size();
     reply.asked = m.asked;
     say(w, from, reply);  // No promise, only what to send next. What counts is what we confirm after the start.
-    if (have || !all_here()) return;
+    if (!whole) return;
     w.keep(m.seq, coming_.bytes);
     log_.begin_at(m.seq, m.seq_term, p.seal.log, clients);
     seals_ = {p.seal};
