@@ -595,6 +595,27 @@ void full_for_a_while() {
   venue.room = true, venue.receive(w, 17, bytes(order(1, 2, Act::Limit, 0, 500)));
   CHECK(venue.book().resting() == 2);
 }
+// Program 2 of a trader logs in, and that is lost together with the lead. Nobody ever hears of
+// program 2 again. When this machine leads once more, program 1 goes on: it was never replaced.
+void login_lost_with_the_lead() {
+  struct Pair : VenueNode {
+    using VenueNode::VenueNode;
+    bool lost = false;  // On its way into the log, and will never get there.
+    bool put_forward(World& w, const Command& c) override { return lost || VenueNode::put_forward(w, c); }
+    void leads_again(World& w) { lost = false, forget_connections(), put_forward(w, session_mark(new_name(w))); }
+  };
+  Hands w(1000);
+  Pair venue(kRoom);
+  venue.start(w, "");
+  const Command login = order(1, 0, Act::Login);
+  Command newer = login;
+  newer.program = 77;
+  venue.receive(w, 16, bytes(login));
+  venue.lost = true, venue.receive(w, 17, bytes(newer));
+  venue.leads_again(w);
+  venue.receive(w, 18, bytes(login)), venue.receive(w, 18, bytes(order(1, 1, Act::Limit, 0, 500)));
+  CHECK(venue.book().resting() == 1);
+}
 // What a follower asks for, and when: the first hole gets 200 us to be filled by
 // the other line. So does the next one, however recent the last question was. And
 // whoever is very far behind asks for a snapshot.
@@ -1099,7 +1120,7 @@ int main(int argc, char** argv) {
   forged_mark();
   half_a_command();
   two_programs();
-  named_by_the_clock(), full_for_a_while();
+  named_by_the_clock(), full_for_a_while(), login_lost_with_the_lead();
   asking();
   in_parts(false), in_parts(true), parts_that_never_happened();
   version_1();
