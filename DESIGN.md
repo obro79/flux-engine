@@ -56,7 +56,7 @@ Two versions were built, and ran in turns. The other one keeps each stock's pric
 |---|---|---|
 | A command, one stock | 0.32 µs | 0.31 µs |
 | A command, 8,000 stocks | 0.69 µs | 0.57 µs |
-| The slowest command: 1,000 trades at 1,000 prices | 0.32 ms | 0.57 ms |
+| The slowest command: 1,000 trades at 1,000 prices | 0.33 ms | 0.51 ms |
 | Memory with nothing in it | 17 MB | 1 MB |
 | Memory for 4,194,304 orders, as awkward as can be | 606 MB | 356 MB |
 
