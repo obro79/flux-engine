@@ -37,6 +37,13 @@ BUGS = [
     ("what is left after a part is cancelled", EDGE, "m.order = l.ref, m.shares = shares, say(m);", "m.order = l.ref, m.shares = l.open, say(m);"),
     ("the time of an answer comes from the clock of the machine", EDGE, "time_ = u64(std::clamp<i64>(wall_ - midnight_, 0, kLatest));\n    itch_", "time_ = u64(uintptr_t(this) % 1000000);\n    itch_"),
     ("a slow reader's messages are skipped", SOUP, "while (next_ < stream.next() && out_.size() < kAhead) put_packet(out_, Type::SequencedData, stream.at(next_++));", "for (; next_ < stream.next(); next_++) if (out_.size() < 700) put_packet(out_, Type::SequencedData, stream.at(next_));"),
+    ("an answer after the end of the session stops the program", EDGE, "if (!a.stream->over()) a.stream->add(out_);", "a.stream->add(out_);"),
+    ("the session ends while a request is on its way", GATE, "if (ending_ && !(connected_ && waits()) && ", "if (ending_ && "),
+    ("requests have no answer after the end of the day", GATE, "      if (ending_) return;\n", "      if (over_at_) return;\n"),
+    ("a login at the end of the session gets no answer", GATE, "if (i == clients_.end() || !open()) return;", "if (i == clients_.end() || !open() || ending_) return;"),
+    ("nonsense from somebody who never reads fills the memory", SOUP, "if (why_ == Closed::No && out_.size() < kAhead) put_packet(out_, Type::Debug", "if (why_ == Closed::No) put_packet(out_, Type::Debug"),
+    ("the clock of another machine counts from where ours was", EDGE, "exchange_ = wall_at_ = c.t, wall_ = midnight_ + i64(time_)", "exchange_ = c.t"),
+    ("a new gateway does not say what time it is", GATE, """      put(Act::Day, "");""", "      ;"),
 ]  # fmt: skip
 
 

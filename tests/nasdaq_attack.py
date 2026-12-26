@@ -1,21 +1,25 @@
 """Attacks on the exchange behind Nasdaq's formats: the real programs, and clients who are not nice.
 
-    python3 tests/nasdaq_attack.py               everything below, about three minutes
+    python3 tests/nasdaq_attack.py               everything below, about eight minutes
     python3 tests/nasdaq_attack.py steps twins   only these
 
     steps    one short story of 29 messages, told again and again. Each time `venue` dies at another command: before
              it is in the log, after that, or after the answers. Or nasdaq_gate dies after another message. Every
              client and the public must hear the story that is told when nothing dies, only at other times.
+    takeover the same story on two machines. The one that leads dies after each message, and in half of the runs its
+             disk is lost too. Then the other one tells the story, and the first one when it is back
     numbers  logins that ask for every number there is and for some beyond the end, with each way to name the session
     twins    two programs with one login throw each other out all the time and send the same orders
     again    a client who sends the whole day again, five times over, and hears nothing new
     mute     one who sends and never reads, first orders and then nonsense. Nobody else notices
+    ending   the session ends while everybody goes on asking for something
     frozen   nasdaq_trade.py on two machines, where the leading exchange, its gateway or both stand still for a while
 """
 
 import argparse
 import os
 import random
+import shutil
 import signal
 import socket
 import struct
@@ -61,8 +65,8 @@ def heard(exchange, user):
     return plain(decode("ouch_out", m) for m in raw(exchange, user))
 
 
-def public(exchange):
-    """All that ITCH said so far. The last answer of machine 0 says where the end is."""
+def public(exchange, i=0):
+    """All that ITCH said so far, asked for at machine i. Its last answer says where the end is."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(0.1)
     session = exchange.listener.session
@@ -72,13 +76,13 @@ def public(exchange):
     n, quiet = 1, 0
     while quiet < 3:
         exchange.tend()
-        s.sendto(encode("mold", "Request Packet", dict(session=session, sequence_number=n, requested_message_count=1000)), ("127.0.0.1", exchange.asks[0]))
+        s.sendto(encode("mold", "Request Packet", dict(session=session, sequence_number=n, requested_message_count=1000)), ("127.0.0.1", exchange.asks[i]))
         try:
             n += len(decode("mold", s.recv(65536), "Downstream Packet")[1]["messages"])
             quiet = 0
         except TimeoutError:  # There is no such message, or a program is only now coming back.
             quiet += 1
-    return plain(decode("itch", m) for m in ask_all(exchange, 0, session, n - 1))
+    return plain(decode("itch", m) for m in ask_all(exchange, i, session, n - 1))
 
 
 # Who sends what. A piece is sent in one go, and the next one waits for all its answers.
@@ -148,7 +152,7 @@ def tell(exchange, trouble=lambda sent: None):
         out[user] = plain((n, f) for _, n, f in fresh.messages)
         assert plain((n, f) for _, n, f in s.messages) == out[user] and not s.problems, f"{user} heard something else at first: {s.problems[:3]}"
         fresh.close()
-    return out | {"everybody": public(exchange)}
+    return out | {"everybody": public(exchange, next((i for i, p in exchange.gate.items() if p.poll() is None), 0))}
 
 
 def exchange_log_in(exchange, s):
@@ -196,6 +200,48 @@ def steps(rnd, seconds):
         for wait in (0, rnd.uniform(0, 0.003)):
             once(f"nasdaq_gate dies after message {n} and {wait:.4f} s", gone(n, wait))
     print(f"ok   steps: {len(truth['ALPHA'])} + {len(truth['BRAVO'])} answers and {len(truth['everybody'])} public messages, the same after a death at each of {3 * (commands - 1) + 2 * messages} points")
+
+
+def takeover(rnd, seconds):
+    def once(at, wait, blank):
+        exchange, fine = Exchange(True, 1), False
+        dead = []
+
+        def dies(n):
+            if n == at:
+                time.sleep(wait)
+                dead.append(exchange.led())
+                exchange.kill(exchange.up, dead[0])
+                exchange.kill(exchange.gate, dead[0])
+
+        try:
+            exchange.whole()
+            got = tell(exchange, dies)
+            for i in dead:
+                if blank:
+                    shutil.rmtree(exchange.dir / str(i))
+                exchange.start(i, *["--rejoin", "yes"] * blank)
+                exchange.start_gate(i)
+                exchange.whole()
+                end = time.monotonic() + 10
+                while len(back := public(exchange, i)) < len(got["everybody"]) and time.monotonic() < end:
+                    pass
+                assert back == got["everybody"], f"machine {i} is back and tells another story: {len(back)} messages"
+                exchange.kill(exchange.up, 1 - i)
+                exchange.kill(exchange.gate, 1 - i)
+                for user in ("ALPHA", "BRAVO"):
+                    assert heard(exchange, user) == got[user], f"machine {i} is back and tells {user} another story"
+            fine = True
+            return got
+        finally:
+            exchange.close(keep=not fine)
+
+    truth, messages = once(0, 0, False), sum(len(m) for _, m in STORY)
+    for n in range(1, messages + 1):
+        got = once(n, rnd.choice([0, rnd.uniform(0, 0.03)]), n % 2 == 0)
+        for who in truth:
+            assert got[who] == truth[who], f"the leader dies after message {n}, and {who} hears another story: {got[who]}"
+    print(f"ok   takeover: the same story after the death of the leader at each of {messages} points, on both machines")
 
 
 def ask(exchange, i, session, number, user="ALPHA", wait=0.1):
@@ -444,6 +490,45 @@ def mute(rnd, seconds):
         exchange.close(keep=not fine)
 
 
+def ending(rnd, seconds):
+    """The session ends while everybody goes on asking. Each gateway ends it by its own clock."""
+    for two in (False, True):
+        exchange, fine = Exchange(two, 1, linger=700), False
+        try:
+            exchange.whole()
+            all_of_them = {user: exchange.session(user) for user in USERS}
+            for s in all_of_them.values():
+                log_in(exchange, s)
+            exchange.ended = True
+            exchange.new_setup()
+            late, end = 0, time.monotonic() + 20
+            while not all(s.ended for s in all_of_them.values()):
+                for user, s in all_of_them.items():
+                    if s.ended:
+                        continue
+                    try:
+                        s.send("Account Query Request")
+                        s.enter("B", 1, "AAPL", 1000)
+                        s.poll()
+                        late += 1
+                    except ConnectionError:
+                        assert s.ended or not s.problems, s.problems
+                        try:
+                            s.login(1)
+                        except PermissionError as error:  # It ended before he could hear it.
+                            assert "S" in str(error), error
+                            s.ended = True
+                        except ConnectionError:
+                            pass
+                assert time.monotonic() < end, f"the session does not end: {exchange.log()}"
+            time.sleep(1.5)  # The other machine still gets what was sent last.
+            exchange.alive()
+            print(f"ok   ending: {'two machines' if two else 'one exchange'}, {late} times somebody asked for something until the last moment")
+            fine = True
+        finally:
+            exchange.close(keep=not fine)
+
+
 def frozen(rnd, seconds):
     asleep = []
 
@@ -478,7 +563,7 @@ def frozen(rnd, seconds):
             asleep.pop().send_signal(signal.SIGCONT)
 
 
-TESTS = [steps, numbers, twins, again, mute, frozen]
+TESTS = [steps, takeover, numbers, twins, again, mute, ending, frozen]
 
 
 def main():

@@ -149,6 +149,10 @@ A leader that is cut off can believe for a while that it leads, and the other on
 
 *The day.* It is in the log as well. `Day` names the session, `List` gives a stock its name, `Account` says which trader uses OUCH, and then `OpenDay` and `EndDay`. The first gateway whose exchange leads writes what its setup file has and the log does not. In ITCH the public hears: start of messages, directory and "trading" for each stock, start of system hours, start of market hours. A stock that is added at noon is one more `List`, and is announced before its first order. The end is the same backwards, and every waiting OUCH order is canceled.
 
+The end of the session is not in the log. Each gateway ends its streams some time after the end of the day, by its own clock. So the log can go on after that, with a refused order that came to the other machine. At first that stopped the program: a stream that is over took no more. Now it leaves such a message out, and before the end each request on its way gets its answer.
+
+The time of day in a message comes from the last thing that a gateway wrote, plus what has passed since by the clock of the exchange. The clocks of two machines have nothing in common. So after a takeover the first order in our own format could be days ahead, and as time never goes back, so was the rest of the day. Now the time stands still at a takeover, until the new gateway has said what time it is, which is the first thing it does.
+
 The price: two hops more for each order, and reading the log is a poll every millisecond. The gateway needs the log from its first record, so old files can not be deleted, and a restart takes as long as reading all of it. While it is down, its exchange leads on and nobody can reach it. Something has to start it again.
 
 ## The others, one line each

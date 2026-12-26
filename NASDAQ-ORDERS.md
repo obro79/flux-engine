@@ -23,7 +23,7 @@ Nothing here has talked to Nasdaq. The documents were the only thing to compare 
 | Time in force `6` | Needs option 15, the time to live | Refused with `0x000F`. There is no clock for orders |
 | Handling, option 17 | Each code belongs to certain cross types, see [there](#handling-option-17) | Different: there are no cross types, so only a space is taken |
 | ClOrdID | 14 letters, digits or spaces. Not checked for repeats | Same. One with anything else in it is refused with `0x000F`, and the answer leaves it out |
-| Repeats | Every message from the client can be sent again without harm | Same. An account query is answered each time |
+| Repeats | Every message from the client can be sent again without harm | Same. An account query is answered each time, and so is a modify, because neither has a number of its own |
 | Order of work | Messages of one connection are handled in the order they came | Same |
 | Two hosts | An account can be on two machines that mirror each other. Both take orders and both send every answer | Different. Two machines have the same streams under the same numbers. Only the one that leads lets anybody log in. The other closes the connection at once |
 | Replace: old order gone, or new number used before | Ignored without an answer. The new number is not used up | Same |
