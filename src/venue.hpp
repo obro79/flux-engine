@@ -106,7 +106,8 @@ class VenueNode : public Node {
     std::set<i64> replaced;  // All the ones before it. Kept for ever: nobody can tell when the last of them will wake up.
     NodeId at = 0;  // The connection on which it logged in last, or 0. Its reports go there.
     NodeId asks = 0;  // The connection of a new program, while its login is on its way into the log,
-    i64 login = 0;    // and the time that login was stamped with, which no other record has.
+    i64 login = 0;    // the time that login was stamped with, which no other record has,
+    i64 coming = 0;   // and that program.
     bool waiting = false;
   };
   Matcher book_;
@@ -167,12 +168,17 @@ class VenueNode : public Node {
   }
 
  protected:
+  // Nobody is logged in any more. Whoever owns the connections closes them.
+  void forget_connections() {
+    for (auto& t : trader_) t.at = 0;
+  }
   // The four things that differ when the log is a pair of machines (safe.hpp).
   // Puts a command at the end of the log. It has not happened before happened()
-  // is called. Our own log has it at once.
-  virtual void put_forward(World& w, const Command& c) {
+  // is called. Our own log has it at once. False: there is no room for it.
+  virtual bool put_forward(World& w, const Command& c) {
     w.append(bytes(c));
     happened(w, c);
+    return true;
   }
   // The last command of this trader that was put forward.
   virtual u64 newest(u16 trader) const { return trader_[trader].taken; }
@@ -194,8 +200,9 @@ class VenueNode : public Node {
   // one, and after a power cut the clock may stand anywhere. Then one more than the log says is
   // the name that was used before, and a follower would take the two sessions for one.
   i64 new_name(World& w, i64 after = 0) {
-    const i64 t = next_time(w, after);
-    return newest_t_ = t == w.now() ? t : t + w.now() % 1'000'000'000;
+    // One look at the clock. A real one says more the second time.
+    const i64 now = w.now(), least = std::max(newest_t_, after) + 1;
+    return newest_t_ = now >= least ? now : least + now % 1'000'000'000;
   }
   void tell(World& w, NodeId to, u16 who, What what, Why why) {
     const Trader& t = trader_[who];
@@ -243,10 +250,14 @@ class VenueNode : public Node {
     if (c.act == Act::Login) {
       if (!agrees(c)) return tell(w, from, c.trader, What::Refused, Why::UnknownReport);
       if (c.program != t.program) {  // First the log, then the welcome. Or a restart could forget who was replaced.
-        t.asks = from, t.login = c.t = next_time(w);
-        return put_forward(w, c);
+        t.asks = from, t.login = c.t = next_time(w), t.coming = c.program;
+        if (!put_forward(w, c)) t.asks = 0;  // Or we would wait for it for ever, and drop the orders of the program before it.
+        return;
       }
       t.at = from;
+      // Its first login was slow, so it sent another one, and the first has let it in. If we
+      // went on waiting for the other, we would drop its orders without a word.
+      if (t.coming == c.program) t.asks = 0;
       t.sent = c.id, t.seen = t.reports.size();
       tell(w, from, c.trader, What::Welcome, Why::None);
       if (t.sent < t.reports.size()) wants_reports(c.trader);
@@ -257,7 +268,10 @@ class VenueNode : public Node {
     if (t.asks || c.id <= newest(c.trader)) return;  // A new program is coming in, or this one is on its way. Its report will tell.
     if (c.id != newest(c.trader) + 1) return tell(w, from, c.trader, What::Refused, Why::NumberGap);
     c.t = next_time(w);
-    put_forward(w, c);
+    // There may be room again before the next order on this connection comes, and that can be
+    // another trader's. It would go ahead of this one. So nobody listens to the connection any
+    // more: whoever owns it asks keeps() after each message, and closes it.
+    if (!put_forward(w, c)) t.at = 0;
   }
   // Sends whatever has built up. When busy, many commands share one packet.
   void wake(World& w) override {

@@ -58,6 +58,9 @@ jobs:
       - name: The same for the exchange on two machines
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/safe.py --kills 20
+      - name: A made-up day played into both, with kills and freezes
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/player.py
 
   fuzz:
     name: any bytes at all

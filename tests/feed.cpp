@@ -556,6 +556,45 @@ void two_programs() {
   }
   CHECK(told && a.waiting() == 1);
 }
+// A clock goes on between two looks at it. A session is named by when it began, and orders
+// after it have times of their own. If the name is ahead of the clock, so are they all.
+void named_by_the_clock() {
+  struct Ticking : Hands {
+    using Hands::Hands;
+    i64 now() override { return clock += 40; }
+  };
+  Ticking w(1000);
+  VenueNode venue(kRoom);
+  venue.start(w, "");
+  CHECK(venue.session() <= w.clock);
+}
+// The log of two machines can be full for a while. Trader 1's order finds no room, and there is
+// room again for the next one on the same connection, which is trader 2's. If that were taken,
+// it would go ahead. And the login of a new program that finds no room has not happened, so
+// the program before it goes on.
+void full_for_a_while() {
+  struct Small : VenueNode {
+    using VenueNode::VenueNode;
+    bool room = true;
+    bool put_forward(World& w, const Command& c) override { return room && VenueNode::put_forward(w, c); }
+  };
+  Hands w(1000);
+  Small venue(kRoom);
+  venue.start(w, "");
+  const Command login = order(1, 0, Act::Login), first = order(1, 1, Act::Limit, 0, 500), other = order(2, 1, Act::Limit, 0, 500);
+  venue.receive(w, 16, bytes(login)), venue.receive(w, 16, bytes(order(2, 0, Act::Login)));
+  CHECK(venue.keeps(16, first) && venue.keeps(16, other));
+  venue.room = false, venue.receive(w, 16, bytes(first));
+  CHECK(!venue.keeps(16, first));  // So the connection is closed, with all that is still on it.
+  venue.room = true, venue.receive(w, 17, bytes(login)), venue.receive(w, 17, bytes(first));
+  CHECK(venue.keeps(17, first) && venue.book().resting() == 1);
+  Command newer = login;
+  newer.program = 77;
+  venue.room = false, venue.receive(w, 18, bytes(newer));
+  CHECK(!venue.keeps(18, newer));
+  venue.room = true, venue.receive(w, 17, bytes(order(1, 2, Act::Limit, 0, 500)));
+  CHECK(venue.book().resting() == 2);
+}
 // What a follower asks for, and when: the first hole gets 200 us to be filled by
 // the other line. So does the next one, however recent the last question was. And
 // whoever is very far behind asks for a snapshot.
@@ -1036,6 +1075,7 @@ int main(int argc, char** argv) {
   forged_mark();
   half_a_command();
   two_programs();
+  named_by_the_clock(), full_for_a_while();
   asking();
   in_parts(false), in_parts(true);
   version_1();

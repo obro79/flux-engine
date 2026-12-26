@@ -133,6 +133,8 @@ A leader that was cut off does not know it. What it says is true, but it may be 
 
 What broke: a confirmation is worth nothing if it comes from a machine that has forgotten. One with an empty disk confirmed the leader it had itself replaced, and that leader's old prices passed for good (`0d9bcf7`, fixed in `61e2bbe`).
 
+*A connection that outlived the lead.* A copy that lost the lead kept its order connections. If it led again soon, it took the rest of what they carried, and that went ahead of orders that had been dropped in between. The numbers protect the order of each trader, not the order between traders who share a connection. Now it hangs up on everybody when it loses the lead (`tests/sim_player.cpp` shows it).
+
 The price: each answer waits for the other copy. And both must run the same version of the matching code, which nothing checks.
 
 ## 10. Decisions run in a pretend world, and the tests are tested

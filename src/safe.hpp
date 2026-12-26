@@ -70,15 +70,16 @@ class SafeVenue : public VenueNode {
   u64 term_ = 0;     // The one we lead in, or 0.
   i64 mine_ = 0;     // The session we began in that term, or 0.
   std::shared_ptr<const snapshot::Saved> saved_;  // What this start began with, if anything.
+  bool lost_ = false;  // The lead, since somebody last asked.
 
   // The pair keeps each client's records in order, without holes, once. So every
   // trader is two clients of it: one for orders, whose numbers are the trader's own,
   // and one for logins and session marks, which are only counted.
   static NodeId client(const Command& c) { return is_order(c) ? c.trader : kTraders + c.trader; }
-  void put_forward(World&, const Command& c) override {
+  bool put_forward(World&, const Command& c) override {
     // A full log takes no more from traders. But without its mark a new leader could
     // not even hand over reports of what was done long ago.
-    pair_.put_forward(peers_, client(c), pair_.newest_from(client(c)) + 1, stored(c), is_session_mark(c));
+    return pair_.put_forward(peers_, client(c), pair_.newest_from(client(c)) + 1, stored(c), is_session_mark(c));
   }
   u64 newest(u16 trader) const override { return pair_.newest_from(trader); }  // Goes back by itself when records are dropped.
   i64 sure_at(World& w) override { return pair_.sure_at(w.now()); }
@@ -86,8 +87,9 @@ class SafeVenue : public VenueNode {
   // After every call to the pair: what did it change?
   void look() {
     const u64 led = pair_.role() == pair::Pair::Leader ? pair_.term() : 0;
-    if (led != std::exchange(term_, led)) {
+    if (const u64 before = std::exchange(term_, led); led != before) {
       mine_ = 0;
+      if (before) lost_ = true, forget_connections();
       if (led) {
         // Later than all that is in the log, released or not.
         Command mark = session_mark(new_name(peers_, pair_.last() > pair_.begin() ? command(pair_.last()).t : 0));
@@ -127,6 +129,12 @@ class SafeVenue : public VenueNode {
   // Whether we lead, and everything ever released has happened here.
   bool speaks() const { return mine_ && session() == mine_; }
   i64 mine() const { return mine_; }
+  // True once each time the lead was lost. Then every order connection has to be closed,
+  // before anything more is read from it. What was put forward may have been dropped, and
+  // if we lead again, the rest of what a connection carries would go ahead of that. For one
+  // trader the numbers prevent it. But a connection can carry many traders, whose orders
+  // depend on each other.
+  bool take_lost_lead() { return std::exchange(lost_, false); }
   u64 applied() const { return applied_; }
   const pair::Pair& pair() const { return pair_; }
   std::string take_refusal() { return pair_.take_refusal(); }
