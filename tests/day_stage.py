@@ -488,7 +488,7 @@ def nobody():
         v = Visitor(server.server_port)
         end = v.wait("the end", lambda s: s["phase"] in ("over", "failed"), 120)
         expect(runs.STOPPED, end["verdict"])
-        assert not [s["broken"] for s in v.states if s.get("broken")], "a mistake was shown that was none"
+        assert not (said := [s["broken"] for s in v.states if s.get("broken")]), f"a mistake was shown that was none: {said[0]}"
         still = [s for s in v.states if s["phase"] == "playing" and (s.get("silent_ms") or 0) > 1000]
         assert len(still) > 5, "it never saw the exchange stand still"
         for s in still:
