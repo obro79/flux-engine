@@ -86,7 +86,7 @@ class Soup:
         self.s = socket.create_connection(("127.0.0.1", port), 5)
         self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.messages, self.left, self.session, self.over, self.refused, self.debug = messages if messages is not None else [], b"", None, False, None, []
-        self.beat = time.monotonic()
+        self.beat, self.beats = time.monotonic(), 0
         self.packet(b"L", user.ljust(6) + password.ljust(10) + padding(session, 10) + str(number).encode().rjust(20))
 
     def packet(self, kind, data=b""):
@@ -129,6 +129,7 @@ class Soup:
                 self.over = True
             else:
                 assert kind == b"H" and not body, (kind, body)
+                self.beats += 1
         self.left = self.left[at:]
         return len(self.messages) - before
 

@@ -134,7 +134,7 @@ class Flow:
         tag = [(28, bytes([channel]))] if channel else []
         firm = d.firms[who]
         mine = [o.number for (w, _), o in d.live.items() if w == who and o.number[0] == channel]
-        what = r.choices(["enter", "replace", "cancel", "modify", "mass", "off", "on", "again"], [50, 22, 10, 10, 1, 0.5, 4, 4])[0]
+        what = r.choices(["enter", "replace", "cancel", "modify", "mass", "off", "on", "again"], [50, 22, 10, 14, 4, 0.5, 4, 4])[0]
         if len(d.live) > 80:
             what = "cancel"
         if what == "again" and not self.old[who]:
@@ -198,8 +198,8 @@ class Flow:
         number = channel, self.number(who, channel)
         firm = r.choice([firm, firm, firm, b"", b"NOPE"])
         if what == "mass":
-            stock, more = r.choice([b"", b"AAPL", b"MSFT"]), []
-            if r.random() < 0.5:
+            stock, more = r.choice([b"", b"", b"AAPL", b"MSFT"]), []
+            if r.random() < 0.7:
                 more.append((24, struct.pack(">H", r.randint(0, 2))))
             if r.random() < 0.3:
                 more.append((27, r.choice([b"B", b"S", b"T", b"E"])))
@@ -359,12 +359,19 @@ def logins(world, seed):
     # A login in single bytes, with a debug packet before it, and with an order right behind it.
     c = Soup.__new__(Soup)
     login = b"L" + b"TWO   " + b"second    " + b" " * 10 + b"1".rjust(20)
-    c.s, c.messages, c.left, c.session, c.over, c.refused, c.debug, c.beat = socket.create_connection(("127.0.0.1", world.port)), [], b"", None, False, None, [], time.monotonic()
+    c.s, c.messages, c.left, c.session, c.over, c.refused, c.debug, c.beat, c.beats = socket.create_connection(("127.0.0.1", world.port)), [], b"", None, False, None, [], time.monotonic(), 0
     c.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     for byte in b"\0\3+hi" + struct.pack(">H", len(login)) + login + struct.pack(">HB", len(enter(1)) + 1, ord("U")) + enter(1):
         c.s.sendall(bytes([byte]))
     c.login()
     assert c.session == name and c.ask() == [] or any(m[:1] == b"A" for m in c.messages)
+    # Somebody who says nothing and hears nothing gets a heartbeat for each second.
+    c = world.connect(b"THREE")
+    c.ask()
+    before, stop = c.beats, time.monotonic() + 3.5
+    while time.monotonic() < stop:
+        c.hear()
+    assert 3 <= c.beats - before <= 4, c.beats - before
     # Whatever is no login, or comes in a place where it may not, ends the connection without a word.
     for kind, data in (b"L", b""), (b"L", login), (b"L", login[2:]), (b"U", b"Q"), (b"R", b""), (b"O", b""), (b"A", b""), (b"\0", b""):
         assert closed(world, struct.pack(">H", len(data) + 1) + kind + data) == b"", (kind, data)
