@@ -14,6 +14,7 @@ book here says in which box each message belongs, and `day check` has to say the
 import os
 import random
 import re
+import resource
 import shutil
 import struct
 import subprocess
@@ -382,6 +383,7 @@ def read_tape(path):
 def play(lines, trades):
     """The tape through the rules in Python. Returns the exchange, and the lines that traded otherwise than expected."""
     exchange, other = rules.Exchange(), []
+    exchange.room = rules.ROOM  # On the branch with many stocks the room is each exchange's own.
     for number, (due, target, price, qty, want, wants, stock, trader, act, side) in enumerate(lines, 1):
         exchange.apply((due, number, target, 0, price, qty, trader, act, side, stock, 0))
         need(exchange.said[0][6] != rules.REJECTED, f"line {number} is refused")
@@ -440,6 +442,10 @@ def broken_files(program, folder, path):
         need(code == 1 and text in err, f"{name}: {code} {err}")
     code, _, err = run(program, "check", "--file", path, "--compare-every", -1)
     need(code == 1 and err, "a negative time between comparisons")
+    for option in ("--differences", "--stocks"):  # As if the disk were full. Then half a list must not look like all of it.
+        done = subprocess.run([program, "check", "--file", path, option, folder / "half"], capture_output=True, text=True,
+                              restore_signals=False, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (500, 500)))
+        need(done.returncode == 1 and done.stderr, f"{option}: half a list, and it says {done.returncode}")
 
 
 def small_cuts(program, folder):
@@ -497,7 +503,7 @@ def everything(program, source=HERE.parent / "src"):
                 first = day
             if seed in (3, 4):
                 tapes(program, folder, path, day, every)
-        broken_files(program, folder, path)
+        broken_files(program, folder, folder / "1.itch")
         small_cuts(program, folder)
         broken_core(folder, source, folder / "1.itch", first)
         days = [wild(program, folder, seed) for seed in range(1, 1 + WILD)]
