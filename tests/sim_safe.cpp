@@ -89,7 +89,11 @@ Scenario scenario(std::string name, const Setting set) {
     // With `memory` a machine never syncs. A killed program finds all it wrote. After
     // the loss of the machine nobody can tell what is missing, so nothing is used.
     bool restarted[kNodes]{};
-    sim.before_loss = [&](NodeId id) { restarted[id] = true; };
+    Released released[2];
+    sim.before_loss = [&](NodeId id) {
+      restarted[id] = true;
+      if (id == kExchange || id == kExchange + 1) released[id - kExchange] = {};
+    };
     auto mend = [&](NodeId i, std::string_view stored) -> size_t {
       if (i < 2 && int(mix(sim.seed(), 0xB1A + i, sim.lives(kExchange + i)) % 10) < set.blank_in_10 && sim.lives(kExchange + i)) return disks++, 0;
       if (i < 2 && set.memory && std::exchange(restarted[kExchange + i], false)) return disks++, 0;
@@ -110,10 +114,11 @@ Scenario scenario(std::string name, const Setting set) {
     for (NodeId i : {0u, 1u})
       sim.add("machine " + std::to_string(i), [&, i] {
         pair::Config c;
+        if (sim.disk(kExchange + i).empty()) released[i] = {};
         if (sim.lives(kExchange + i) && sim.disk(kExchange + i).empty()) c.blank = ++disks;
         auto some = [&](u64 which, u64 most) { return mix(sim.seed(), 0xF0, which) % most; };
         if (set.forgets) c.keep_bytes = some(1, 2) * some(2, 8000), c.part_bytes = 1000 + some(3, 6000), c.piece = 1500 + some(4, 20'000);
-        return std::make_unique<Machine>(i, c, !set.memory, truth.memory.decided, set.forgets ? 8 + some(5, 30) : 0, sim.seed() + i);
+        return std::make_unique<Machine>(i, c, !set.memory, truth.memory.decided, set.forgets ? 8 + some(5, 30) : 0, sim.seed() + i, released[i]);
       }, [&, i](std::string_view stored) { return mend(i, stored); });
     sim.add("witness", [&] {
       auto w = std::make_unique<Witness>(truth.memory.decided);

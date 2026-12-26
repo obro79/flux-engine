@@ -57,6 +57,7 @@ FORGETS = [
     ("the exchange does not take what is in the snapshot", SAFE, "      snapshot::put_into(static_cast<VenueNode&>(*this), saved_->venue);\n", ""),
     ("a snapshot leaves out who was replaced", VENUE, "io(t.program), io.list(t.replaced), t.", "io(t.program), t."),
     ("a snapshot leaves out the session", VENUE, "    io(session_), io(md_first_), io(newest_t_);\n    book_", "    io(md_first_), io(newest_t_);\n    book_"),
+    ("takes a snapshot of what it does not know to be released yet", SAFE, "    if (seq > applied_) return false;\n", ""),
     ("forgets what has not happened here yet", PAIR, "u64 end = seals_.back().seq;", "u64 end = last();"),
 ]  # fmt: skip
 PROGRAM, DOOR, SHELF = "safe.cpp", "venue_net.hpp", "safe_files.hpp"
@@ -82,11 +83,11 @@ REAL = [
     ("a second start changes the folder before it is refused", PROGRAM, "  const Lock only(dir,", "  if (false) Lock(dir,", "synced"),
     ("a new leader can not begin when the log is full", SAFE, "stored(c), is_session_mark(c));", "stored(c));", "full"),
     ("does not mind the journal of another machine", PAIR, "if (state_.whose != me_) throw", "if (false) throw", "swapped"),
-    ("no snapshot counts", PROGRAM, "    for (auto& w : finished.take()) venue.have_snapshot(world, w.at.seq, w.size, w.sum);\n", "", "forget"),
+    ("no snapshot counts", PROGRAM, "    for (auto& w : finished.take()) offered.push_back(w);", "", "forget"),
     ("the journal goes on in one file for ever", PROGRAM, "config.part_bytes = size_t(args.num(\"file-mb\")) << 20;", "", "forget"),
-    ("deletes nothing of the released log", SHELF, "if (bytes <= most_) return;", "return;", "forget"),
-    ("deletes what the older snapshot needs of the released log", SHELF, "n < std::min(file, reads)", "n < std::max(file, reads) + 3", "forget"),
-    ("deletes a snapshot that the pair has not heard of", SHELF, "if (seq < newest) std::filesystem::remove", "std::filesystem::remove", "forget"),
+    ("deletes nothing of the released log", SHELF, "if (bytes <= most_) return;", "return;", "shelf"),
+    ("deletes what the older snapshot needs of the released log", SHELF, "n < std::min(file, reads)", "n < std::max(file, reads)", "shelf"),
+    ("deletes a snapshot that the pair has not heard of", SHELF, "if (seq < newest) std::filesystem::remove", "std::filesystem::remove", "shelf"),
     ("after a snapshot, the released log begins with nothing before it", "pair_files.hpp", "  if (from.seq) {\n    std::filesystem::create_directory(made);", "  if (false) {\n    std::filesystem::create_directory(made);", "forget"),
     ("the repair service does not begin with the snapshot", PROGRAM, "return c.t == mine; }, saved, changes);", "return c.t == mine; }, nullptr, changes);", "forget"),
     ("starts again as a machine with a new disk", PROGRAM, "blank_ok = false, config.blank = 0)", ")", "forget"),
@@ -124,6 +125,10 @@ def found(box, program="sim_safe", *options):
 
 
 def found_for_real(box, test):
+    if test == "shelf":  # What is deleted has a test of its own.
+        ran = subprocess.run([box / "build/shelf"], capture_output=True, text=True)
+        said = re.search(r"^FAIL (.*)", ran.stdout, re.M)
+        return ran.returncode and f"shelf: {said[1] if said else 'crashed'}"
     ran = subprocess.run([sys.executable, "-B", box / "tests/safe.py", test], capture_output=True, text=True)
     for kept in re.findall(r"^  kept (.*)", ran.stdout, re.M):
         shutil.rmtree(kept)
@@ -137,7 +142,7 @@ def main():
     for bug in bugs:
         name, file, right, wrong, *test = bug
         one = "sim_feed" if bug in ONE else "sim_safe"
-        programs = ("safe", "pair", "venue", "venue_client") if bug in REAL else (one,)
+        programs = ("shelf",) if test == ["shelf"] else ("safe", "pair", "venue", "venue_client") if bug in REAL else (one,)
         box = plant(name, file, right, wrong, *programs)
         forgets = ["--from", "18"] if bug in FORGETS else []
         said = found_for_real(box, *test) if bug in REAL else found(box, one, *forgets)

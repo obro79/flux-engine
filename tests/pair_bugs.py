@@ -85,7 +85,8 @@ BUGS = [
 ]  # fmt: skip
 
 # In rules 8 and 9: how records are forgotten, and a snapshot takes their place. Only those parts of sim_pair and
-# every_order know of that. Four more were tried and turned out to be harmless:
+# every_order know of that. Five more were tried and turned out to be harmless:
+#   A copy does not look at the checksum of the whole snapshot when it is all there: each message had one on the line.
 #   A snapshot goes on being sent after the lead was lost and won again: the other copy says that it has it.
 #   A copy goes on collecting under the name of an older snapshot: the checksum of the whole is wrong, and it begins again.
 #   The journal is not synced before a new part begins: the World does that by itself.

@@ -372,7 +372,8 @@ def forget(rig, rnd, times=6):
         memory.append(max(memory_of(rig, i) for i in range(2)) >> 10)
     assert min(oldest(i) for i in range(2)) > 10, "no old file was deleted"
     assert max(disk) < 120, f"the files of a machine take {disk} MB"
-    assert all(int(pair.newest_journal(rig.dir / str(i)).name[8:] or 1) > 5 for i in range(2)), "the journal is in one piece"
+    parts = [int(pair.newest_journal(rig.dir / str(i)).name[8:] or 1) for i in range(2)]
+    assert min(parts) > 1 and max(parts) > 5, f"the journals go on in one file: parts {parts}"  # A new disk counts from 1 again.
     assert memory[-1] < memory[1] * 1.5, f"the memory of a machine grows: {memory} MB"
     return {"times_away": times, "snapshots_taken_over": rig.snapshots_taken_over(), "disk_mb": disk, "memory_mb": memory, **rig.finish()}
 

@@ -143,11 +143,15 @@ class SafeVenue : public VenueNode {
   }
   // Taken once: it can be large.
   std::shared_ptr<const snapshot::Saved> take_saved() { return std::move(saved_); }
-  // The World keeps a new snapshot of all up to that record, which has happened here.
-  void have_snapshot(World& w, u64 seq, u64 size, u32 sum) {
+  // The World keeps a new snapshot of all up to that record. False if that has not happened
+  // here yet, so it has to be offered again. The released log can be ahead of us after a kill:
+  // it still has what the program before us released, and we do not know yet that it was.
+  bool have_snapshot(World& w, u64 seq, u64 size, u32 sum) {
+    if (seq > applied_) return false;
     begin(w);
     if (seq > pair_.begin()) pair_.have_snapshot(peers_, seq, size, sum);
     end(w);
+    return true;
   }
   void receive(World& w, NodeId from, std::string_view message) override {
     begin(w);

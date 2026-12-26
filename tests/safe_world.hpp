@@ -130,9 +130,22 @@ struct Program : Node {
     }
   }
 };
+// The released log of a machine. A kill takes nothing of it, so the next life can find more in
+// there than it knows to be released.
+struct Released {
+  u64 begin = 0;
+  std::vector<Command> all;
+  u64 last() const { return begin + all.size(); }
+  const Command& at(u64 seq) const { return all.at(seq - begin - 1); }
+};
 // One machine: the thread that takes orders, the one that answers for missing changes, and the
 // one that takes snapshots. Those two read the released log a little later.
 struct Machine : Program {
+  Released& log;
+  struct {
+    u64 seq = 0, size = 0;
+    u32 sum = 0;
+  } offered;
   SafeVenue venue;  // It applies 3 commands at a time, so that it is often caught up only in part.
   RepairNode repair{8, kRoom};  // It keeps so few changes that a follower sometimes needs a snapshot.
   u64 read = 0;
@@ -143,13 +156,14 @@ struct Machine : Program {
   } taker;
   const u64 every, luck;  // A snapshot after so many records. 0: never.
   Via out{[](World& w, NodeId to, std::string_view m) { to < 16 ? w.send(to, m) : w.send(kTrade + to % 4, in_life((to - 16) / 4, m)); }};
-  Machine(NodeId id, pair::Config c, bool syncs, const bool& f, u64 e, u64 l) : Program(f), venue(id, c, kRoom, 3), every(e), luck(l) { out.syncs = syncs; }
+  Machine(NodeId id, pair::Config c, bool syncs, const bool& f, u64 e, u64 l, Released& r) : Program(f), log(r), venue(id, c, kRoom, 3), every(e), luck(l) { out.syncs = syncs; }
   void start(World& w, std::string_view stored) override {
     venue.start(out.to(w), stored);
     if (const auto s = venue.take_saved()) {
       snapshot::put_into(repair, s->repair), snapshot::put_into(taker.repair, s->repair), snapshot::put_into(taker.venue, s->venue);
       read = taker.read = taker.taken = venue.applied();
     }
+    if (log.last() < venue.applied()) log = {venue.applied(), {}};
   }
   void wake(World& w) override {
     run([&] { venue.wake(out.to(w)), take_snapshot(w); });
@@ -163,26 +177,29 @@ struct Machine : Program {
     }
   }
   void take_snapshot(World& w) {
+    while (log.last() < venue.applied()) log.all.push_back(venue.command(log.last() + 1));
+    if (offered.seq && venue.have_snapshot(out.to(w), offered.seq, offered.size, offered.sum)) offered = {};
     const u64 next = taker.taken + every;
-    if (!every || venue.applied() < next + mix(luck, next) % 20) return;
+    if (!every || offered.seq || log.last() < next + mix(luck, next) % 20) return;
     while (taker.read < next) {
-      const Command c = venue.command(++taker.read);
+      const Command& c = log.at(++taker.read);
       taker.venue.restore(c), taker.repair.follow(c, true);
     }
-    follow_to(next);  // The real one reads files. Here the pair is about to forget them.
     const std::string all = snapshot::pack({{1, 0, next, 0}, snapshot::state_of(taker.venue), snapshot::state_of(taker.repair), {}});
     out.to(w).keep(taker.taken = next, all);
-    venue.have_snapshot(out.to(w), next, all.size(), crc32(all.data(), all.size()));
+    offered = {next, all.size(), crc32(all.data(), all.size())};
+    if (venue.have_snapshot(out.to(w), offered.seq, offered.size, offered.sum)) offered = {};
   }
   void hear(World& w, NodeId from, std::string_view m) {
     if (from >= kTrade) return venue.receive(out.to(w), 16 + 4 * life_in(m) + from - kTrade, m.substr(4));
     if (from != kRepair) return venue.receive(out.to(w), from, m);
     repair.receive(w, kRepair, m);
+    while (log.last() < venue.applied()) log.all.push_back(venue.command(log.last() + 1));
     follow_to(venue.applied());
   }
   void follow_to(u64 end) {
     while (read < end) {
-      const Command c = venue.command(++read);
+      const Command& c = log.at(++read);
       repair.follow(c, c.t != venue.mine());
     }
   }

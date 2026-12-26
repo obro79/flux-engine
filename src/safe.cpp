@@ -142,6 +142,7 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
   const size_t changes = size_t(args.num("keep-changes"));
   Repair helper(int(args.num("repair-port")), dir, 'R', [&](const Rec&, const Command& c) { return c.t == mine; }, saved, changes);
   Finished finished;
+  std::vector<snapshot::Written> offered;
   snapshot::Choice choice{u64(args.num("keep-reports")), changes, args.num("snapshot-ms") * 1'000'000, false};
   choice.hand_over = [&](const snapshot::Written& w) { finished.add(w); };
   fprintf(stderr, "safe %u: started with %llu records, %llu of them from a snapshot\n", me, (unsigned long long)venue.pair().last(), (unsigned long long)venue.pair().begin());
@@ -166,7 +167,8 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
     log.tidy();
     world.door.flush();
     world.shelf.reads = helper.file();
-    for (auto& w : finished.take()) venue.have_snapshot(world, w.at.seq, w.size, w.sum);
+    for (auto& w : finished.take()) offered.push_back(w);  // After R has all that happened: now the pair may forget it.
+    std::erase_if(offered, [&](auto& w) { return venue.have_snapshot(world, w.at.seq, w.size, w.sum); });
     status.look(venue.pair(), config.quiet);
     if (std::string what = venue.take_refusal(); !what.empty()) world.complain(what);
   }
