@@ -72,7 +72,7 @@ ONE = [
     ("a session may get the name of one that the disk forgot", VENUE, "session_mark(new_name(w))", "session_mark(next_time(w))", "a disk that lies or goes bad"),
     ("a pile of old messages keeps old prices good", FEED, "return see_age(w.now());  // A straggler", "return;  // A straggler", "a disk that lies or goes bad"),
     ("uses prices with a wrong checksum", "venue_proto.hpp", " && packet_crc(h, body) == h.crc;", ";", "altered messages"),
-    ("goes on when a command could not be stored", VENUE, "    w.append(bytes(c));\n", "    try {\n      w.append(bytes(c));\n    } catch (const std::runtime_error&) {\n    }\n", "a full disk"),
+    ("goes on when a command could not be stored", VENUE, "    w.append(whole.empty() ? bytes(c) : whole);\n", "    try {\n      w.append(whole.empty() ? bytes(c) : whole);\n    } catch (const std::runtime_error&) {\n    }\n", "a full disk"),
 ]  # fmt: skip
 REAL = [
     ("answers before the disk has it", PROGRAM, "blank_ok, !memory);", "blank_ok, false);", "power"),

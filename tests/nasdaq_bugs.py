@@ -3,12 +3,15 @@
     python3 tests/nasdaq_bugs.py            every bug
     python3 tests/nasdaq_bugs.py lead line  only bugs whose name has one of these words
 
-Each bug replaces one piece of text in a copy of src/. Then outside must fail, or the same rules
+Each bug replaces one piece of text in a copy of src/. Then outside or saved must fail, or the same rules
 in Python (reference_outside.py), or sim_nasdaq within the 1,000 runs that `make sim` does. Those in
 the second table are about what a client is told, and nasdaq_attack.py has to notice them on the real programs.
+Those in the third are about what a gateway keeps, and nasdaq_forgets.py has to notice them there. No test
+here cuts the power of a real disk. saved looks at the order in which the files are synced.
 """
 
 # ruff: noqa: E501  A table of source lines reads best with one line for each.
+import os
 import re
 import shutil
 import subprocess
@@ -19,6 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 GATE, EDGE, MATCH, VENUE, SAFE, SOUP = "nasdaq/gate.hpp", "nasdaq/edge.hpp", "match.hpp", "venue.hpp", "safe.hpp", "nasdaq/soup.hpp"
 RULES, OUCH, MOLD, MAIN = "nasdaq/rules.hpp", "nasdaq/ouch.hpp", "nasdaq/mold.hpp", "nasdaq_gate.cpp"
+SAVED, FILES = "nasdaq/saved.hpp", "nasdaq/gate_files.hpp"
 BUGS = [
     ("lets clients in before the log was read to its end", GATE, "return ready_ && edge_.opened();", "return welcome_ && edge_.opened();"),
     ("does not wait for the mark of the session", GATE, "if (welcome_ && edge_.exchange() == exchange_) ready_", "if (welcome_) ready_"),
@@ -39,7 +43,8 @@ BUGS = [
     ("what is left after a part is cancelled", EDGE, "m.order = l.ref, m.shares = shares, say(m);", "m.order = l.ref, m.shares = l.open, say(m);"),
     ("the time of an answer comes from the clock of the machine", EDGE, "time_ = u64(std::clamp<i64>(wall_ - midnight_, 0, kLatest));\n    itch_", "time_ = u64(uintptr_t(this) % 1000000);\n    itch_"),
     ("a slow reader's messages are skipped", SOUP, "while (next_ < stream.next() && out_.size() < kAhead) put_packet(out_, Type::SequencedData, stream.at(next_++));", "for (; next_ < stream.next(); next_++) if (out_.size() < 700) put_packet(out_, Type::SequencedData, stream.at(next_));"),
-    ("an answer after the end of the session stops the program", EDGE, "if (!a.stream->over()) a.stream->add(out_);", "a.stream->add(out_);"),
+    ("an answer after the end of the session is still told", SOUP, "return end_ ? end_ : count() + 1;", "return count() + 1;"),
+    ("an answer after the end of the session is kept by one gateway only", SOUP, "    put(message);\n", "    if (!end_) put(message);\n"),
     ("the session ends while a request is on its way", GATE, "if (ending_ && !(connected_ && waits()) && ", "if (ending_ && "),
     ("requests have no answer after the end of the day", GATE, "if (ending_) return;", "if (over_at_) return;"),
     ("a login at the end of the session gets no answer", GATE, "if (i == clients_.end() || !open()) return;", "if (i == clients_.end() || !open() || ending_) return;"),
@@ -49,6 +54,28 @@ BUGS = [
     ("listens on while the session ends", GATE, "if (ending_) return;", ""),
     ("somebody who is logged in has to make room", GATE, "if (!c->who() || c->should_close()) return id;", "return id;"),
     ("somebody who still has to hear the end has to make room", GATE, "if (!c->who() || c->should_close()) return id;", "if (!c->logged_in()) return id;"),
+    ("tells what a bad disk says", SAVED, 'if (!b.right(bytes)) throw StartAgain{"messages on the disk are damaged"};', ""),
+    ("goes on from a record that the log has lost", SAVED, "if (!at || !in_log_(*at)) continue;", "if (!at) continue;"),
+    ("goes on from a damaged state", SAVED, "      if (!good_state(b.whole)) continue;\n", ""),
+    ("newer states of no use stay in the way", SAVED, "for (size_t k = i + 1; k < all.size(); k++) disk_.drop(all[k]);", ""),
+    ("states from before stay when it begins with the first record", SAVED, "    for (u64 seq : disk_.states()) disk_.drop(seq);\n    return Beginning{};", "    return Beginning{};"),
+    ("goes back to what just failed", SAVED, "if (auto b = again_ ? first_record() : own()) return b;", "if (auto b = own()) return b;"),
+    ("takes damaged messages from the other gateway", SAVED, 'if (!b.right(part)) return void(complaint = "the other gateway has damaged messages");', ""),
+    ("takes a damaged state from the other gateway", SAVED, "if (!full_at_ && !good_state(got_)) return", "if (false) return"),
+    ("does not look which messages it lacks", SAVED, "      if (!b.right(disk_.read(b.at, b.size))) return;\n", ""),
+    ("takes an old answer for the new one", SAVED, "h.question != asked_ || ", ""),
+    ("never makes a newer state for the other gateway", SAVED, "save |= followed > h.state;", "(void)followed, (void)save;"),
+    ("never asks for a newer state", SAVED, "if (now - full_at_ > kPatience / 2) forget_state(seq_), news_ = now;", ""),
+    ("forgets the messages that do not fill a block yet", SAVED, "w.list(full_), w.text(newest_.bytes);", 'w.list(full_), w.text("");'),
+    ("goes on with the numbers of the orders from the start", EDGE, "io(refs_), ", ""),
+    ("goes on with the numbers of the trades from the start", EDGE, "io(match_), ", ""),
+    ("forgets whose name is shown", EDGE, "io(l.named), ", ""),
+    ("forgets what time it is", EDGE, "io(wall_), ", ""),
+    ("two gateways save the same in another order", EDGE, "    std::sort(keys.begin(), keys.end());\n", ""),
+    ("a state has its name before it is finished", FILES, 'const std::string unnamed = dir_ + "/state.new";', "const std::string unnamed = path(seq);"),
+    ("the messages are not on the disk before the state", FILES, 'sync_disk(messages_.fd), step_("messages-saved");', 'step_("messages-saved");'),
+    ("the state is not on the disk before it has its name", FILES, 'sync_disk(f.fd), step_("saved");', 'step_("saved");'),
+    ("keeps only the newest state", FILES, "i + 2 < all.size()", "i + 1 < all.size()"),
 ]  # fmt: skip
 LIVE = [
     ("a replace that shows or hides the name is no new order for the public", EDGE, "if (renamed || !l.open) old_goes(stock);", "if (!l.open) old_goes(stock);"),
@@ -64,9 +91,17 @@ LIVE = [
     ("a locate without sense is repeated", RULES, 'return ignore("a locate that can not be");', "void();"),
     ("those who never log in keep everybody out", MAIN, "clients.find(gate.to_make_room())", "clients.end()"),
 ]  # fmt: skip
+KEEPS = [
+    ("waits for ever if its log came with a snapshot", MAIN, "files.front() == 1 && !map_log(log_path(dir, name, 1))", "!map_log(log_path(dir, name, files.front()))"),
+    ("never saves its state", MAIN, "if (before.seq && log.place().file != before.file) save(before, before.file);", ""),
+    ("never saves when the other gateway needs it", MAIN, "if (giver.save) save(log.place(), 0);", ""),
+    ("the state is of another record than it says", MAIN, "save(before, before.file);", "save(log.place(), before.file);"),
+    ("stops when its messages are damaged", MAIN, "    } catch (const StartAgain& s) {\n", "    } catch (const StartAgain& s) {\n      return 1;\n"),
+    ("the log keeps nothing for a gateway", "safe_files.hpp", "std::min(file, reads), most_,", "std::min(file, reads), 0,"),
+]  # fmt: skip
 
 
-def plant(live, name, file, right, wrong):
+def plant(programs, name, file, right, wrong):
     box = Path(tempfile.mkdtemp(prefix="flux-nasdaq-bug-"))
     for part in ("src", "tests"):
         shutil.copytree(HERE.parent / part, box / part)
@@ -76,17 +111,19 @@ def plant(live, name, file, right, wrong):
     (box / "src" / file).write_text(text.replace(right, wrong))
     # Without -Werror: a planted bug often leaves something unused.
     flags = "FLAGS=-std=c++20 -O2 -pthread -march=native -w"
-    subprocess.run(["make", "-s", "-j2", flags, *(["build/venue", "build/nasdaq_gate"] if live else ["build/sim_nasdaq", "build/outside"])], cwd=box, check=True)
+    subprocess.run(["make", "-s", "-j2", flags, *(f"build/{p}" for p in programs)], cwd=box, check=True)
     return box
 
 
 def found(box):
     if (box / "build/nasdaq_gate").exists():
-        ran = subprocess.run([sys.executable, "-B", box / "tests/nasdaq_attack.py", "--seed", "3", "truth", "edges", "logins", "crowd"], capture_output=True, text=True)
+        test = ["nasdaq_forgets.py", "steps", "away", "new_disk", "damaged"] if (box / "build/safe").exists() else ["nasdaq_attack.py", "--seed", "3", "truth", "edges", "logins", "crowd"]
+        env = {**os.environ, "TMPDIR": str(box)}  # What a failed test leaves goes with it.
+        ran = subprocess.run([sys.executable, "-B", box / "tests" / test[0], *test[1:]], capture_output=True, text=True, env=env)
         said = [x.strip() for x in ran.stderr.splitlines() if re.match(r"\w+(Error|Exception)\b", x) or x.lstrip().startswith("assert ")]
-        return f"nasdaq_attack.py {len(re.findall('^ok', ran.stdout, re.M)) + 1}: {said[-1][:120]}" if ran.returncode else None
+        return f"{test[0]} {len(re.findall('^ok', ran.stdout, re.M)) + 1}: {said[-1][:120]}" if ran.returncode else None
     trace = [sys.executable, "-B", box / "tests/reference_outside.py", "3000", "40", box / "build/outside"]
-    for name, how in ("outside", [box / "build/outside"]), ("reference_outside.py", trace):  # The quick ones first.
+    for name, how in ("outside", [box / "build/outside"]), ("saved", [box / "build/saved"]), ("reference_outside.py", trace):  # The quick ones first.
         ran = subprocess.run(how, capture_output=True, text=True)
         if ran.returncode:
             return f"{name}: {(ran.stdout + ran.stderr).strip().splitlines()[-1][:120]}"
@@ -103,7 +140,9 @@ def found(box):
 
 
 def main():
-    bugs = [(b in LIVE, *b) for b in BUGS + LIVE if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
+    quick, live = ("sim_nasdaq", "outside", "saved"), ("venue", "nasdaq_gate")
+    tables = (quick, BUGS), (live, LIVE), ((*live, "safe", "pair"), KEEPS)
+    bugs = [(programs, *b) for programs, table in tables for b in table if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
     missed = 0
     for bug in bugs:
         box = plant(*bug)

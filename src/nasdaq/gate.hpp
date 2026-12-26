@@ -4,9 +4,9 @@
 //   clients  <--- streams of answers ---  Gate  <--- Edge  <--- every record of the log
 //   anybody  <--- ITCH in MoldUDP64 ----  Gate
 //
-// It keeps nothing of its own. All it says comes out of the log, so nothing it says can be
-// untrue later: a record is in there only once it is final. And it can be killed at any
-// moment. The next one reads the log from the start and has the same streams.
+// It knows nothing that is not from the log, so nothing it says can be untrue later: a record is
+// in there only once it is final. And it can be killed at any moment. The next one goes on from
+// what was saved at some record (saved.hpp), reads the log from there, and has the same streams.
 //
 // When clients are let in. Not before three things are so: the exchange on this machine
 // leads and has let us in, we have read its log up to the mark with which it began to lead,

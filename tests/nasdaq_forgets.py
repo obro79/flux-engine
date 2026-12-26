@@ -345,7 +345,8 @@ def chaos(a):
             count["disk"] += 1
             world.new_disk(i)
             world.start_gate(i)
-        elif roll < 0.5 and i != world.led():
+        elif roll < 0.5:
+            i = 1 - world.led()  # Without the other one's gateway nobody could trade.
             count["away"] += 1
             world.away[i] = time.monotonic() + rnd.uniform(1, 8)
             world.kill(world.gate, i)

@@ -82,6 +82,9 @@ jobs:
       - name: Hostile bytes, and random orders against a second reading of the documents
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/nasdaq_attack.py
+      - name: The log forgets, gateways are away for too long and disks are lost, and message 1 is still the same
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_forgets.py
 
   fuzz:
     name: any bytes at all

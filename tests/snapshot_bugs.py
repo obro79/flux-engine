@@ -99,7 +99,7 @@ BUGS = [
         '"somebody reads the old files");',
         '"somebody reads the old files", LOCK_SH);',
     ),
-    ("deletes log files unasked", SNAP, "  if (!logs) return;\n", ""),
+    ("deletes log files unasked", SNAP, "  if (logs) delete_logs(", "  delete_logs("),
     ("no check for damage", SNAP, "if (crc32(r.in.data(), r.in.size()) != sum) throw", "if (false) throw"),
     ("no check that it belongs to the log", SNAP, "  LogReader(dir, name, s.at).resume();", "  //"),
     (
