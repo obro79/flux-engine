@@ -510,10 +510,14 @@ int by_hand() {
     std::unique_ptr<Player> p;
     NodeId at = 0;
     // Two orders of trader 1 that wait at the start, and the player is on its first connection.
-    Day() {
+    // `later`: and two timed ones, ten seconds apart.
+    explicit Day(Player::Config c = {.machines = 2}, bool later = false) {
       for (u32 i = 0; i < 2; i++) lines.push_back({0, 0, 1000, 5, 0, 0, 1, 1, u8(Act::PostOnly), 0});
-      head.lines = head.standing = 2;
-      p = std::make_unique<Player>(head, lines, Player::Config{.machines = 2});
+      if (later) head.first = kSec, head.last = 11 * kSec;
+      for (i64 due : {head.first, head.last})
+        if (later) lines.push_back({due, 0, 1000, 5, 0, 0, 1, 1, u8(Act::PostOnly), 0});
+      head.lines = lines.size(), head.standing = 2;
+      p = std::make_unique<Player>(head, lines, c);
       p->start(w, "");
       at = w.out.back().first;
     }
@@ -530,6 +534,19 @@ int by_hand() {
       Report r{};
       r.what = What::Accepted, r.number = r.request = r.order = n, r.session = session, r.previous = previous, r.program = p->program();
       return r;
+    }
+    bool gives_up(std::function<void()> f, std::string_view why) {
+      try {
+        f();
+      } catch (const std::runtime_error& e) {
+        return std::string_view(e.what()).find(why) != std::string_view::npos;
+      }
+      return false;
+    }
+    void refuse(Why why) {
+      Report r{};
+      r.what = What::Refused, r.why = why;
+      hear(at, r);
     }
     void go_on() {  // To what it does next, and to its newest connection.
       w.t = std::max(w.t, w.alarm);
@@ -563,6 +580,48 @@ int by_hand() {
     expect(d.at != last && Player::machine_of(d.at) != Player::machine_of(last), "it stays with a machine that no longer leads");
     d.welcome(9, 2, 2);
     expect(d.p->finished(), "everything is answered and heard, and it does not stop");
+  }
+  {
+    Day d;
+    const NodeId first = d.at;
+    d.p->wake(d.w);
+    d.w.t += kMs, d.refuse(Why::NotLoggedIn);
+    expect(d.w.alarm == kSec + 5 * kMs, "refused after 1 ms, it does not knock at the other machine 5 ms after it knocked here");
+    d.go_on();
+    expect(Player::machine_of(d.at) != Player::machine_of(first) && d.w.out.back().second.act == Act::Login, "refused, and it does not try the other machine");
+    d.w.t += 20 * kMs, d.refuse(Why::NotLoggedIn);
+    expect(d.w.alarm <= d.w.t, "it knocked long ago, and still does not go on at once");
+  }
+  {
+    Day d({.machines = 2, .most = 1});
+    d.welcome(7, 0, 0), d.go_on();
+    expect(d.w.out.size() == 2, "one line may be on its way, and it sent two");
+    d.hear(d.at, d.answer(1, 7, 0)), d.go_on();
+    expect(d.w.out.size() == 3 && d.w.out.back().second.id == 2, "the first is answered, and the second does not go out");
+  }
+  {
+    Day d({.machines = 2}, true);
+    d.welcome(7, 0, 0), d.go_on();
+    d.hear(d.at, d.answer(1, 7, 0)), d.hear(d.at, d.answer(2, 7, 7));
+    d.go_on(), d.hear(d.at, d.answer(3, 7, 7));  // The first timed one. The next is due in ten seconds.
+    const NodeId first = d.at;
+    const size_t sent = d.w.out.size();
+    d.go_on();
+    expect(d.w.out.size() == sent + 1 && d.at == first && d.w.out.back().second.act == Act::Login, "nothing was said for a second, and it does not ask whether anybody is there");
+    d.go_on();
+    expect(d.at != first && d.w.t < 3 * kSec, "it asked and got no answer, and it stays");
+  }
+  {
+    Day d;
+    d.welcome(7, 0, 0), d.go_on();
+    d.hear(d.at, d.answer(1, 7, 0)), d.hear(d.at, d.answer(2, 7, 7)), d.go_on();
+    expect(d.gives_up([&] { d.welcome(7, 1, 1); }, "has lost orders"), "the exchange has lost an order that it had answered, and the player does not say so");
+  }
+  {
+    Day d;
+    expect(d.gives_up([&] { d.welcome(7, 1, 1); }, "begins empty"), "the exchange has an order that nobody sent, and the player does not say so");
+    expect(d.gives_up([&] { d.refuse(Why::TakenOver); }, "another program"), "another program plays for the same traders, and the player does not say so");
+    expect(d.gives_up([&] { d.refuse(Why::UnknownReport); }, "can not go on"), "the exchange does not know the last report, and the player does not say so");
   }
   if (!bad) printf("by hand: passed\n\n");
   return bad;

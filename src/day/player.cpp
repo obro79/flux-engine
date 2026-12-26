@@ -96,6 +96,7 @@ struct Tape {
 
 struct Desk : Player {
   Notes& notes;
+  i64 heard_at = 0;               // The time in the notes of the report at hand.
   Histogram ready, late, answer;  // Came to it, sent it and got the answer, each less when it was due.
   Desk(const Tape& tape, const Config& c, Notes& n) : Player(tape.head, tape.lines, c), notes(n), timed_(tape.head.standing) {}
   void on_ready(World& w, size_t line) override {
@@ -108,9 +109,9 @@ struct Desk : Player {
     __atomic_store_n(notes.sent.at(line), now, __ATOMIC_RELEASE);
     if (line >= timed_) late.add(now - due(line));
   }
-  void on_report(World& w, const Report& r, bool fresh) override {
+  void on_report(World&, const Report& r, bool fresh) override {
     if (!fresh || !r.request) return;
-    if (const size_t line = line_of(r.trader, r.request); line >= timed_) answer.add(w.now() - due(line));
+    if (const size_t line = line_of(r.trader, r.request); line >= timed_) answer.add(heard_at - due(line));
   }
   void on_begin(World&, i64 start) override { fprintf(stderr, "player: the first timed line is due at %lld\n", (long long)start); }
 
@@ -216,7 +217,9 @@ int main(int argc, char** argv) try {
   std::vector<pollfd> polls;
   while (!stopping && !player.finished()) {
     const i64 now = now_ns();
-    stood_still = std::max(stood_still, now - top - waited);
+    const i64 stood = now - top - waited;
+    stood_still = std::max(stood_still, stood);
+    if (stood > 10'000'000) moved += stood;  // We could not have heard an answer meanwhile. It may be here already.
     top = now;
     if (answered != player.answered() || !player.owed()) answered = player.answered(), moved = now;
     if (now - moved > give_up) throw std::runtime_error("nothing was answered for " + std::to_string(give_up / 1'000'000) + " ms, after " + std::to_string(answered) + " of " + std::to_string(tape.head.lines) + " lines");
@@ -231,7 +234,7 @@ int main(int argc, char** argv) try {
       if (!c.number) continue;
       if (c.dialing >= 0 && polls[k].revents) c.dialed();
       const auto take = [&](std::string_view m) {
-        notes.hear(m, now_ns());
+        notes.hear(m, player.heard_at = now_ns());
         player.receive(world, c.number, m);
       };
       if (c.pipe && !c.pipe->read(report_size, [] { return true; }, take)) c.end();
