@@ -1,0 +1,12 @@
+# The leader is killed twice. The second time the follower stands still when it happens,
+# so an order that only the leader had is really gone, and must not have been confirmed.
+tape     made-up, seed 7                # 90 seconds, 09:29:50 to 09:31:20
+setup    two copies, memory
+speed    1
+allow    trading stops for 1 s
+
+09:30:15      kill the leader, back after 3 s
+09:30:30      lose 20% of prices on line A, for 5 s
+09:30:45      freeze the follower, for 300 ms
+50 ms later   kill the leader, back after 3 s       # counted from the start of the line above
+random        3 faults, seed 42, between 09:30:55 and 09:31:10, only kill freeze

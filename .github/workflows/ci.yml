@@ -64,6 +64,9 @@ jobs:
       - name: A made-up day played into both, with kills and freezes
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/player.py
+      - name: A made-up trading day with faults, its verdict and its page
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/day_stage.py --short
 
   fuzz:
     name: any bytes at all

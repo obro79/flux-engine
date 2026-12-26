@@ -32,16 +32,16 @@ constexpr u16 kLastStock = kStocks - 1;
 u64 all_kills = 0, all_jumps = 0, all_lost = 0, all_refused = 0, all_halves = 0, all_taken_over = 0, all_gone_on = 0;
 
 // All prices with orders, as text would be: the same books give the same list.
-using Books = std::vector<std::tuple<u16, u8, u32, u64>>;
+using Books = std::vector<std::tuple<u16, u8, u32, u64, u32>>;
 Books books_of(const Matcher& m) {
   Books all;
-  m.each_level_from(0, [&](u16 stock, u8 side, u32 price, u64 qty, u32) { return all.emplace_back(stock, side, price, qty), true; });
+  m.each_level_from(0, [&](u16 stock, u8 side, u32 price, u64 qty, u32 orders) { return all.emplace_back(stock, side, price, qty, orders), true; });
   return all;
 }
 Books books_of(const FeedNode& f) {
   Books all;
-  f.each_level([&](u16 stock, u8 side, u32 price, u64 qty) { all.emplace_back(stock, side, price, qty); });
-  for (auto [stock, side, price, qty] : all) CHECK(f.qty(stock, side, price) == qty);
+  f.each_level([&](u16 stock, u8 side, u32 price, u64 qty, u32 orders) { all.emplace_back(stock, side, price, qty, orders); });
+  for (auto [stock, side, price, qty, orders] : all) CHECK(f.qty(stock, side, price) == qty);
   return all;
 }
 
@@ -694,6 +694,30 @@ void in_parts(bool gone) {
   feed.receive(c, kLineA, beat);
   CHECK(feed.good());
 }
+// The second part of a snapshot has change 12 in it. Before the follower has heard of 11 and 12
+// themselves, the exchange loses its power and with it those two. The books are at 10 by number,
+// and still hold what never happened. So they may not be kept.
+void parts_that_never_happened() {
+  Hands c(1000);
+  FeedNode feed(kRoom);
+  const auto hear = [&](NodeId from, Pack kind, Session s, u64 first, std::vector<Md> md, u64 spot = 0) {
+    std::string m;
+    write_packet(m, kind, s, 1000, first, md.data(), u32(md.size()), 1000, spot);
+    feed.receive(c, from, m);
+  };
+  const Md one{MdKind::Level, 0, 0, 0, 500, 1, 1, 1, 0, 1}, two{MdKind::Level, 0, 1, 0, 500, 1, 1, 2, 0, 1};
+  const Session before{1000, 0, 1};
+  feed.start(c, "");
+  hear(kRepair, Pack::Snapshot, before, 10, {one});
+  hear(kRepair, Pack::Snapshot, before, 12, {two}, Matcher::spot(1, 0, 500) + 1);
+  CHECK(feed.next() == 11 && feed.best(2, 0) == 500 && !feed.good());
+  c.out.clear();
+  hear(kLineA, Pack::Heartbeat, {2000, 1000, 11}, 11, {});
+  Packet h;
+  CHECK(!feed.good() && !c.out.empty());
+  memcpy(&h, c.out.back().second.data(), sizeof h);
+  CHECK(h.kind == Pack::AskSnapshot && h.spot == 0);
+}
 // Everything from before there were stocks is refused, and at once: a log, a snapshot, a
 // client that trades and one that asks for prices.
 void version_1() {
@@ -1077,7 +1101,7 @@ int main(int argc, char** argv) {
   two_programs();
   named_by_the_clock(), full_for_a_while();
   asking();
-  in_parts(false), in_parts(true);
+  in_parts(false), in_parts(true), parts_that_never_happened();
   version_1();
   far_behind();
   too_old(), too_slow();

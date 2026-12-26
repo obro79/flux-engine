@@ -183,6 +183,8 @@ BUGS = [
     ("forgets which stock an order is for", MATCH, READ_ORDER, READ_ORDER + "        o.stock = 1;\n"),
     ("goes on from the last part and not from the first", FEED, "next_ = first_part_ + 1;", "next_ = h.first + 1;"),
     ("calls the books good before they have caught up with the last part", FEED, "newest_ = std::max(newest_, h.first);  // The books", "// The books"),
+    ("keeps books with changes from a part that never happened", FEED, " && last_part_ < h.since;", ";"),
+    ("forgets how many orders wait at a price", FEED, "l.qty = m.qty, l.count = m.orders;", "l.qty = m.qty;"),
     ("takes a part that it did not ask for", FEED, "if (h.spot != spot_ || (spot_ ?", "if ((spot_ ?"),
     ("the first part is called the last", VENUE, "if (!more && !answer_.empty()) answer_", "if (!answer_.empty()) answer_"),
     ("each part begins with the last price of the one before", FEED, "Matcher::spot(end.stock, end.side, end.price) + 1", "Matcher::spot(end.stock, end.side, end.price)"),

@@ -42,10 +42,10 @@ class FeedNode : public Node {
     const u32 l = prices_.find(root_[stock][side], price);
     return l ? prices_[l].qty : 0;
   }
-  template <class F>  // f(stock, side, price, quantity), every price there is
+  template <class F>  // f(stock, side, price, quantity, orders), every price there is
   void each_level(F&& f) const {
     for (auto& stock : root_)
-      for (u32 root : stock) prices_.each(root, 0, [&](const Prices::Level& q) { return f(q.stock, q.side, q.price, q.qty), true; });
+      for (u32 root : stock) prices_.each(root, 0, [&](const Prices::Level& q) { return f(q.stock, q.side, q.price, q.qty, q.count), true; });
   }
   size_t levels() const { return prices_.levels(); }
   u64 next() const { return next_; }
@@ -120,7 +120,8 @@ class FeedNode : public Node {
   // exist, and if we missed a whole session we can not tell. Then start afresh.
   // Changes held for later may be from the lost part, so those always go.
   void change_session(const Packet& h, i64 now) {
-    bool kept = joined_ && h.previous == session_.name && next_ <= h.since;
+    // The parts of a snapshot are newer than the change we would go on from, so they count too.
+    bool kept = joined_ && h.previous == session_.name && next_ <= h.since && last_part_ < h.since;
     counts.sessions++;
     session_ = {h.session, h.previous, h.since};
     std::fill(number_.begin(), number_.end(), 0);
@@ -149,7 +150,8 @@ class FeedNode : public Node {
     u32& root = root_[m.stock][m.side];
     if (!m.qty) return prices_.find(root, m.price) ? prices_.erase(root, m.price) : void();
     if (prices_.full() && !prices_.find(root, m.price)) throw std::runtime_error("more prices than the exchange has room for");  // Not one line of ours. Better no book than a wrong one.
-    prices_[prices_.insert(root, m.stock, m.side, m.price)].qty = m.qty;
+    Prices::Level& l = prices_[prices_.insert(root, m.stock, m.side, m.price)];
+    l.qty = m.qty, l.count = m.orders;
   }
   void use(World& w, const Md& m) {
     set(m);
@@ -170,7 +172,7 @@ class FeedNode : public Node {
       prices_.clear(), std::fill(root_.begin(), root_.end(), std::array<u32, 2>{});
     }
     for (u32 i = 0; i < h.count; i++) set(md_at(body, i));
-    ask_at_ = 0;
+    ask_at_ = 0, last_part_ = h.first;
     if (const Md end = h.count ? md_at(body, h.count - 1) : Md{}; h.count && !end.last) return void(spot_ = Matcher::spot(end.stock, end.side, end.price) + 1);
     if (std::exchange(loaded_, true)) counts.jumps++;
     joined_ = true, catching_up_ = true, spot_ = 0;
@@ -221,6 +223,7 @@ class FeedNode : public Node {
   bool catching_up_ = false;  // Since the last snapshot, something was missing all the time.
   u64 spot_ = 0;        // Where the next part of a snapshot has to begin.
   u64 first_part_ = 0;  // What the first part included.
+  u64 last_part_ = 0;   // And the last one.
   Session session_;
   i64 ask_at_ = 0;    // When to ask for what is missing. 0 while nothing is.
   i64 moved_at_ = 0;  // When we came to this session.

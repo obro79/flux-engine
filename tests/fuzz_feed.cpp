@@ -96,7 +96,7 @@ struct Reader : FeedNode, World {
     const auto all = levels(e, n);
     auto want = all.begin();
     std::map<std::pair<u16, u8>, u32> best_of;
-    each_level([&](u16 stock, u8 side, u32 price, u64 held) {
+    each_level([&](u16 stock, u8 side, u32 price, u64 held, u32) {
       MUST(want != all.end() && want->first == Matcher::spot(stock, side, price) && want->second.qty == held && qty(stock, side, price) == held);
       if (!side || !best_of[{stock, side}]) best_of[{stock, side}] = price;
       ++want;

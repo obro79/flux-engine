@@ -62,6 +62,7 @@ class Player : public Node {
       if (!l.trader || l.trader >= kTraders) wrong("has a trader that can not be");
       if (l.act > u8(Act::Replace)) wrong("is not an order");
       if (!l.stock || l.stock >= kStocks) wrong("has a stock that can not be");
+      if (l.price >= kPrices) wrong("has a price higher than this exchange can hold");  // It would refuse the order, and then nothing trades as on the tape.
       if (l.target > i || (l.target && lines[l.target - 1].trader != l.trader)) wrong("means an order that is not the trader's own, or comes later");
       if (timed && (l.due < head.first || l.due > head.last || (i > head.standing && l.due < lines[i - 1].due))) wrong("is out of time");
       Trader& t = trader_[l.trader];

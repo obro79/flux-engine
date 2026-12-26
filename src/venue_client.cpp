@@ -1,7 +1,9 @@
 // A test client for the exchange. It exists to check and to time it. It is not a
 // trading strategy, and nothing it does is meant to make money.
 //
-//   --role watch   follow prices, and write down every change with --record
+//   --role watch   follow prices, and write down every change with --record. With
+//                  --seen it writes what the judge of a market day reads: also when it
+//                  calls its prices good, and the whole books it began with
 //   --role move    keep changing the best price, --rate times a second
 //   --role react   when the best bid rises, send one order to sell 1 at that
 //                  price, and time the whole loop
@@ -14,6 +16,10 @@
 // heard them we stop, or with --lost-reports go-on cancel all our orders and begin again.
 //
 // If the exchange runs on two machines, --port and --repair-port name both: 7101,7111
+//
+// With --told yes it reads lines like "lose 200 0" from its input: from now on throw away 200
+// in 1000 packets of line A and none of line B. It answers how many it has thrown away on
+// each so far. It ends when that input does.
 #include "feed.hpp"
 #include "venue_net.hpp"
 using namespace flux;
@@ -151,21 +157,85 @@ struct Trader : TraderNode {
     if (heard) heard(r);
   }
 };
+// One row for the judge. src/day/judge.cpp has the same layout, written down a second time.
+struct Seen {
+  enum Did : u8 { Change = 1, Good, NotGood, Picture, PictureLevel };
+  i64 when;
+  u64 number;
+  i64 t;
+  u64 qty;
+  u32 price, orders;
+  u16 stock;
+  Did did;
+  u8 kind, side, last;
+  u16 zero;
+};
+static_assert(sizeof(Seen) == 48 && std::has_unique_object_representations_v<Seen>);
+
 struct Feed : FeedNode {
   FILE* record = nullptr;
+  std::unique_ptr<File> seen;
+  std::string rows;  // Not written yet. Always whole ones, because somebody may be reading along.
+  bool said_good = false;
+  i64 looked = 0, saved = 0;
+  // A snapshot comes in parts, each from another moment. So its book is noted only when all changes
+  // up to the newest part are in it. Those changes are in the picture then, and have no row of their own.
+  bool joining = false, whole = true;
+  u64 newest_part = 0;
+  u64 used = 0;  // The last change that the notes have.
   i64 risen = 0;  // When the exchange took the command that raised the best bid.
   i64 last_t = 0;
   u16 stock = 1;
   u32 bid = 0;
   std::function<void(u32, i64)> rose;
+  void note(Seen s) {
+    s.when = looked;
+    if (seen) rows.append(bytes(s));
+  }
+  void save() {
+    for (size_t at = 0; at < rows.size();) {
+      const ssize_t n = write(seen->fd, rows.data() + at, rows.size() - at);
+      if (n < 0 && errno != EINTR) fail("write seen");
+      at += size_t(std::max<ssize_t>(n, 0));
+    }
+    rows.clear(), saved = looked;
+  }
+  // Before anything else is read. If this program itself stood still, it called nothing good
+  // meanwhile, and the last moment at which it did was when it looked last.
+  void look(i64 now) {
+    if (said_good && now - looked > 20'000'000) note({0, used, 0, 0, 0, 0, 0, Seen::NotGood, 0, 0, 0, 0}), said_good = false;
+    looked = now;
+  }
+  void note_good() {
+    if (good() != said_good) said_good = good(), note({0, used, 0, 0, 0, 0, 0, said_good ? Seen::Good : Seen::NotGood, 0, 0, 0, 0});
+    if (seen && looked - saved > 50'000'000) save();
+  }
+  void receive(World& w, NodeId from, std::string_view m) override {
+    Packet h;
+    std::string_view body;
+    if (seen && read_packet(m, h, body) && h.kind == Pack::Snapshot) newest_part = std::max(newest_part, h.first);
+    look(now_ns());
+    FeedNode::receive(w, from, m);
+    if (joining && whole && next() > newest_part) note_picture();
+    note_good();
+  }
+  void note_picture() {
+    std::vector<Seen> levels;
+    if (seen) each_level([&](u16 of, u8 side, u32 price, u64 qty, u32 orders) { levels.push_back({0, next() - 1, 0, qty, price, orders, of, Seen::PictureLevel, 0, side, 0, 0}); });
+    joining = false, used = next() - 1;
+    note({0, used, 0, 0, 0, u32(levels.size()), 0, Seen::Picture, 0, 0, 0, 0});
+    for (auto& l : levels) note(l);
+  }
   void on_change(World&, u64 n, const Md& m) override {
-    last_t = m.t;
+    last_t = m.t, whole = m.last;
+    if (!joining) used = n, note({0, n, m.t, m.qty, m.price, m.orders, m.stock, Seen::Change, u8(m.kind), m.side, m.last, 0});
     if (record) fwrite(&n, sizeof n, 1, record), fwrite(&m, sizeof m, 1, record);
   }
   void on_snapshot(World&, u64 n) override {
     Md mark{};
     mark.side = 255;  // Not a change: says which number the snapshot included.
     if (record) fwrite(&n, sizeof n, 1, record), fwrite(&mark, sizeof mark, 1, record);
+    joining = whole = true;
   }
   void on_book(World&) override {
     u32 now = best(stock, 0);
@@ -178,13 +248,13 @@ struct Feed : FeedNode {
 int main(int argc, char** argv) try {
   Args args(argc, argv, {{"role", "watch"}, {"port", "7101"}, {"repair-port", "7102"}, {"feed-port-a", "7103"}, {"feed-port-b", "7104"}, {"trader", "1"}, {"rate", "1000"},
                          {"count", "0"}, {"most", "0"}, {"window", "256"}, {"seed", "1"}, {"record", ""}, {"lose-a", "0"}, {"lose-b", "0"}, {"lose-both", "0"}, {"spin", "0"}, {"until", "0"}, {"lost-reports", "stop"},
-                         {"stock", "1"}, {"stocks", "1"}});
+                         {"stock", "1"}, {"stocks", "1"}, {"seen", ""}, {"told", "no"}});
   stop_on_signals();
   const std::string role = args.str("role");
   const bool watch = role == "watch", move = role == "move", react = role == "react", load = role == "load";
   if (!watch && !move && !react && !load) throw std::runtime_error("no such role");
   const u64 count = u64(args.num("count")), most = u64(args.num("most")), window = u64(args.num("window")), last = u64(args.num("until"));
-  const std::array<u64, 2> lose{u64(args.num("lose-a")), u64(args.num("lose-b"))};  // Packets thrown away, in 1000.
+  std::array<u64, 2> lose{u64(args.num("lose-a")), u64(args.num("lose-b"))};  // Packets thrown away, in 1000.
   const u64 lose_both = u64(args.num("lose-both"));
   const bool spin = args.num("spin");
   const u16 stock = u16(args.num("stock"));
@@ -212,6 +282,9 @@ int main(int argc, char** argv) try {
   std::array<int, 2> line{-1, -1};
   if (watch || react) line = {multicast_receiver(0, int(args.num("feed-port-a"))), multicast_receiver(1, int(args.num("feed-port-b")))};
   if (!args.str("record").empty() && !(feed.record = fopen(args.str("record").c_str(), "wb"))) fail("write record");
+  if (!args.str("seen").empty()) feed.seen = std::make_unique<File>(args.str("seen"), O_WRONLY | O_CREAT | O_TRUNC);
+  const bool told = args.yes("told");
+  if (told) fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
 
   // react: price change at the exchange -> our order at the exchange -> our report here.
   Histogram decide, order, loop, whole;
@@ -220,6 +293,25 @@ int main(int argc, char** argv) try {
     i64 cause, sent;
   } asked{};
   u64 sent = 0, answered = 0, rejected = 0, traded = 0, thrown = 0;
+  std::array<u64, 2> thrown_on{};
+  std::string words;
+  // False when whoever tells us is gone.
+  auto listen = [&] {
+    char text[256];
+    const ssize_t n = read(0, text, sizeof text);
+    if (n < 0) return true;
+    words.append(text, size_t(n));
+    for (size_t end; (end = words.find('\n')) != words.npos; words.erase(0, end + 1)) {
+      unsigned a = 0, b = 0;
+      int used = 0;
+      const std::string line = words.substr(0, end);
+      if (sscanf(line.c_str(), "lose %u %u%n", &a, &b, &used) != 2 || size_t(used) != line.size() || a > 1000 || b > 1000) throw std::runtime_error("I was told \"" + line + "\"");
+      lose = {a, b};
+      printf("{\"lose\":[%u,%u],\"thrown\":[%llu,%llu]}\n", a, b, (unsigned long long)thrown_on[0], (unsigned long long)thrown_on[1]);
+      fflush(stdout);
+    }
+    return n > 0;
+  };
   feed.rose = [&](u32 price, i64 cause) {
     if (!react || !trader.begun || asked.id || now_ns() - cause > 50'000'000) return;  // One at a time.
     Command c{};
@@ -257,18 +349,21 @@ int main(int argc, char** argv) try {
       std::array<pollfd, 5> p{{{line[0], POLLIN, 0}, {line[1], POLLIN, 0}, {orders.link.fd(), POLLIN, 0}, {repair.links.front().fd(), POLLIN, 0}, {repair.links.back().fd(), POLLIN, 0}}};
       poll(p.data(), 5, move || load ? 0 : 1);
     }
+    if (told && !listen()) break;
     if (watch || react) {
+      feed.look(now_ns());
       for (size_t l = 0; l < 2; l++)
         for (int n = 0; n < 64; n++) {
           ssize_t got = recv(line[l], packet, sizeof packet, 0);
           if (got < 0) break;
           if (rnd.below(1000) < lose[l] || lost_on_both(packet, size_t(got))) {
-            thrown++;
+            thrown++, thrown_on[l]++;
             continue;
           }
           feed.receive(repair, NodeId(kLineA + l), {packet, size_t(got)});
         }
       repair.run(feed);
+      feed.note_good();
     }
     if (!watch) orders.run(trader), trader.begin(orders, window);
     i64 now = now_ns();
@@ -300,6 +395,7 @@ int main(int argc, char** argv) try {
     }
   }
   if (feed.record) fclose(feed.record);
+  if (feed.seen) feed.save();
   auto n = [](u64 x) { return (unsigned long long)x; };
   printf("{\"role\":\"%s\",\"sent\":%llu,\"answered\":%llu,\"traded\":%llu", role.c_str(), n(sent), n(answered), n(traded));
   if (load) {
@@ -314,7 +410,7 @@ int main(int argc, char** argv) try {
     printf(",\"next\":%llu,\"good\":%s,\"used\":%llu,\"repeated\":%llu,\"thrown\":%llu,\"asked\":%llu,\"jumps\":%llu,\"first_from_a\":%llu,\"first_from_b\":%llu,\"book\":[",
            n(feed.next()), feed.good() ? "true" : "false", n(c.used), n(c.repeated), n(thrown), n(c.asked), n(c.jumps), n(c.won[0]), n(c.won[1]));
     bool comma = false;
-    feed.each_level([&](u16 of, u8 s, u32 p, u64 q) { printf("%s[%u,%u,%u,%llu]", std::exchange(comma, true) ? "," : "", of, s, p, n(q)); });
+    feed.each_level([&](u16 of, u8 s, u32 p, u64 q, u32) { printf("%s[%u,%u,%u,%llu]", std::exchange(comma, true) ? "," : "", of, s, p, n(q)); });
     printf("]");
   }
   printf("}\n");

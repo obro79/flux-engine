@@ -66,6 +66,9 @@ nasdaq: $(OUT)/nasdaq_mirror
 	bad=0; for t in reference.py client.py "mirror.py $(OUT)/nasdaq_mirror"; do echo "== nasdaq_$$t"; python3 tests/nasdaq_$$t || bad=1; done; exit $$bad
 demo: all
 	python3 demo/server.py
+# A made-up trading day on a page, for whoever wants to kill the exchange. SCENARIO=FILE plays another one.
+day: all
+	python3 day/stage.py $(SCENARIO)
 # The engine and the exchange at work, on a page. RECORDING=DIR plays a recorder's log A instead of made up prices.
 live: all $(OUT)/look
 	python3 live/show.py $(if $(RECORDING),--recording "$(RECORDING)")
@@ -74,4 +77,4 @@ clean:
 # The matching core against the same rules in Python, which shares no code with it.
 reference-match: $(OUT)/match
 	python3 tests/reference_match.py 300000 1 $(OUT)/match
-.PHONY: all tests check check-cpp reference-match tsan clean sim every-order sim-planted nasdaq demo live fuzz
+.PHONY: all tests check check-cpp reference-match tsan clean sim every-order sim-planted nasdaq demo live fuzz day
