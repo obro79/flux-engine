@@ -35,7 +35,6 @@ BUGS = [
     ("takes orders while a new program's login is on its way", VENUE, "if (t.asks || c.id <= newest(c.trader)) return;", "if (c.id <= newest(c.trader)) return;"),
     ("a login that is in the log twice replaces itself", VENUE, "    if (login.program == t.program || t.replaced.contains(login.program)) return;\n", ""),
     ("the first of two logins on their way lets in the second", VENUE, "if (t.asks && c.t == t.login)", "if (t.asks && c.act == Act::Login)"),
-    ("a login lost with the lead is waited for", VENUE, "    for (auto& t : trader_) t.asks = 0;\n", ""),
     ("a trader stays with one machine", FEED, "    if (asked_) next_machine();", ""),
     ("a trader with nothing to do does not notice a dead machine", FEED, "    if (asked_) next_machine();  // Asked here, and was not let in.\n    login(w, asked_ || busy());", "    if (lost_) next_machine();\n    login(w, lost_ || busy());"),
     ("a follower goes back to an older session", FEED, "    if (h.session < session_.name) return see_age(w.now());", "    if (h.session == session_.previous && h.session) return see_age(w.now());"),
@@ -106,6 +105,7 @@ REAL = [
     ("the repair service does not begin with the snapshot", PROGRAM, "return c.t == mine; }, saved, changes);", "return c.t == mine; }, nullptr, changes);", "forget"),
     ("starts again as a machine with a new disk", PROGRAM, "blank_ok = false, config.blank = 0)", ")", "forget"),
     ("a new session is ahead of the clock", VENUE, "now >= least ? now : least +", "now >= least && now == w.now() ? now : std::max(now, least) +", "feed"),
+    ("a login lost with the lead is waited for", VENUE, "    for (auto& t : trader_) t.asks = 0;\n", "", "feed"),  # In sim_safe a program always comes back, and then it does no harm.
     ("waits for a login that was not taken", VENUE, "        if (!put_forward(w, c)) t.asks = 0;  //", "        put_forward(w, c);  //", "feed"),
     ("lets in one trader for each round", DOOR, "n < kAtOnce && (fd =", "n < 1 && (fd =", "crowd"),
 ]  # fmt: skip
