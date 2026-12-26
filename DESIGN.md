@@ -133,7 +133,7 @@ A leader that was cut off does not know it. What it says is true, but it may be 
 
 What broke: a confirmation is worth nothing if it comes from a machine that has forgotten. One with an empty disk confirmed the leader it had itself replaced, and that leader's old prices passed for good (`0d9bcf7`, fixed in `61e2bbe`).
 
-*A connection that outlived the lead.* A copy that lost the lead kept its order connections. If it led again soon, it took the rest of what they carried, and that went ahead of orders that had been dropped in between. The numbers protect the order of each trader, not the order between traders who share a connection. Now it hangs up on everybody when it loses the lead (`tests/sim_player.cpp` shows it).
+*A connection that outlived the lead.* A copy that lost the lead kept its order connections. If it led again soon, it took the rest of what they carried, and that went ahead of orders that had been dropped in between. The numbers protect the order of each trader, not the order between traders who share a connection. Now it hangs up on everybody when it loses the lead (`tests/sim_player.cpp` shows it). The same can happen without any takeover: the shared log can be full for a moment and have room again for the next order. So a connection is closed as soon as one of its orders is not taken, and its owner sends again from there.
 
 The price: each answer waits for the other copy. And both must run the same version of the matching code, which nothing checks.
 
@@ -141,7 +141,7 @@ The price: each answer waits for the other copy. And both must run the same vers
 
 `node.hpp`, `sim*.hpp`. The worst bugs need several accidents in the right order, and real programs cannot repeat them. So the code that decides for the exchange and the two copies has no sockets, files or clocks. It gets a `World` with `now`, `send`, `wake_at`, `append` and `flush`, and a few more for snapshots. The simulator hands it a pretend one, where delays, losses, kills and power cuts follow a seed. A run that fails is cut down to a short list of faults.
 
-Tests that pass prove little, so three scripts plant bugs, one at a time, and see if a test fails. `tests/sim_planted.py` has 140 for the simulator itself, `tests/pair_bugs.py` 97 for the two copies, 28 of them in how they forget, and `tests/safe_bugs.py` 68 for the exchange, on one machine and on two. The only results on record are from an earlier version of the second script, with 64 (`tests/pair_bugs.txt`): all noticed. CI does not run the three scripts. Some plants that reviewers got past the tests are in [how it was built](HOW-IT-WAS-BUILT.md#what-the-reviewers-found).
+Tests that pass prove little, so these scripts plant bugs, one at a time, and see if a test fails. `tests/sim_planted.py` has 140 for the simulator itself, `tests/pair_bugs.py` 97 for the two copies, 28 of them in how they forget, and `tests/safe_bugs.py` 72 for the exchange, on one machine and on two. `tests/snapshot_bugs.py` has 59 for its snapshots, `tests/player_bugs.py` 34 for the program that plays a day into it, and `tests/judge_planted.py` about 180 for the judge of that day. The only results on record are from an earlier version of the second script, with 64 (`tests/pair_bugs.txt`): all noticed. CI does not run these scripts. Some plants that reviewers got past the tests are in [how it was built](HOW-IT-WAS-BUILT.md#what-the-reviewers-found).
 
 What broke was the simulator itself. After one fix, a single random number chose both the moment when a machine died and what its disk lost, so most combinations never came up (`b7e232f`). A simulator can go blind like that and still report no failures, so bugs are planted in it too.
 
@@ -164,7 +164,7 @@ The price: the recorder and the market data engine are not built this way, so th
 
 **The exchange**
 - Prices go out twice, on two multicast lines. A follower waits 0.2 ms for the other line, then asks a repair thread that has its own book.
-- Who joins late gets the prices of all stocks in parts of up to 4,096, and asks for each. One answer could be 128 MB, and nobody else would be answered meanwhile. The parts are from different moments. That does no harm, because a change says what is waiting at a price now, not by how much that differs. So the follower uses every change since the first part, and calls nothing good before it is past the last.
+- Who joins late gets the prices of all stocks in parts of up to 4,096, and asks for each. One answer could be 128 MB, and nobody else would be answered meanwhile. The parts are from different moments. That does no harm, because a change says what is waiting at a price now, not by how much that differs. So the follower uses every change since the first part, and calls nothing good before it is past the last. After a power cut it asks for all of it again if a part held a change that the log then lost.
 - A cancel under the wrong stock does nothing, and the answer names the right one. So a program that lost its reports can still find and cancel all its orders.
 - A price is good if it was sent less than 100 ms ago, not if something was heard lately. Otherwise a slow follower that reads old packets looks fresh.
 - A trader's program that was replaced stays out for good. "The newest connection wins" was tried, and the old program threw out its replacement (`d8b61d1`).

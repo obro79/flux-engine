@@ -50,8 +50,9 @@ python3 tests/break_it.py             # break the market data programs
 python3 tests/venue.py                # break the exchange
 python3 tests/safe.py --kills 20      # break the exchange that runs as two copies
 make sim                              # thousands of random faults, repeatable from a seed
-make every-order                      # every order of events, for small cases of the failover rules. 2 minutes, 4 cores
+make every-order                      # every order of events, for small cases of the failover rules. 3 minutes, 4 cores
 make fuzz                             # any bytes at all, wherever bytes come in from outside
+python3 tests/day_judge.py            # a made-up day with kills, judged by a program that shares no rule with the exchange
 python3 tests/day_stage.py            # a made-up trading day with faults: can its verdict be fooled? 5 minutes
 make day                              # play such a day and kill the exchange, on a page: http://127.0.0.1:8610
 python3 day/run.py day/scenarios/two-kills.txt   # the same from a file, without a page
