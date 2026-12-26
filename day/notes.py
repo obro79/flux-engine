@@ -136,8 +136,8 @@ def lost(told, taken):
     return sum(max(0, n - taken.get(who, 0)) for who, n in told.items())
 
 
-def sent_at(path):
-    """For each line, from 1, when it was first sent. 0: never."""
+def times(path):
+    """For each line, from 1, when it was first sent, or when the player came to it. 0: never."""
     out = array("q", bytes(8))
     data = Path(path).read_bytes()
     out.frombytes(data[: len(data) // 8 * 8])

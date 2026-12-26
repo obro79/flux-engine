@@ -539,7 +539,7 @@ class Run:
         judged, words = said or self.ask_judge(same_as=same_as)
         names, heard = notes.Names(self.tape), notes.Heard(self.dir / "heard")
         heard.read()
-        sent, answered = notes.sent_at(self.dir / "sent"), heard.answered_at(names)
+        sent, answered = notes.times(self.dir / "sent"), heard.answered_at(names)
         self.about_faults(names, heard, sent, answered)
         doubts = list(self.trouble)
         for n in self.breaker.done:
@@ -549,9 +549,9 @@ class Run:
                 doubts.append(f"no order was due while this lasted: {n['line']}")
         if missing := len(self.plan.faults) - self.breaker.tried:
             doubts.append(f"{missing} of the planned faults did not come")
-        late = self.lateness(names, heard, sent)
+        late = self.lateness(names)
         if late["part"] > LATE_PART:
-            doubts.append(f"the player itself was over {LATE // MS} ms late with {late['part']:.1%} of its orders, or stood still for so long")
+            doubts.append(f"the player itself was over {LATE // MS} ms late with {late['part']:.1%} of its orders")
         word = judged["word"]
         if word == STOPPED and judged["longest_stop_ns"] - late["stood_still_ms"] * MS <= self.plan.allow < judged["longest_stop_ns"]:
             doubts.append(f"the player itself stood still for {late['stood_still_ms']:.0f} ms, so that stop may be its own")
@@ -587,22 +587,14 @@ class Run:
             if n["what"] == "kill" and again and not any(o < again for o in others):
                 n["answers_again_ms"] = round((again - begin) / MS, 1)
 
-    def lateness(self, names, heard, sent):
-        """The player's own. While the exchange owed it an answer for long, or it had to log in again,
-        waiting was right. So only lines count that were due while answers came."""
-        late = count = 0
-        for n in range(names.standing + 1, len(sent)):
-            at = self.due(names.due[n - 1])
-            i = bisect.bisect_right(heard.when, at)
-            if not sent[n] or not i or i == len(heard.when) or heard.when[i] - heard.when[i - 1] > 50 * MS:
-                continue
-            count += 1
-            late += sent[n] - at > LATE
-        # It says for how long it stood still itself. Nothing was heard then, so the lines above miss it.
+    def lateness(self, names):
+        """The player's own: when it came to each line, less when that was due. Waiting for the
+        exchange is not in it. If it stood still, it came late to all that was due meanwhile."""
+        ready = notes.times(self.dir / "ready")
+        timed = range(names.standing + 1, len(ready))
+        late = sum(not ready[n] or ready[n] - self.due(names.due[n - 1]) > LATE for n in timed)
         still = self.player_said.get("stood_still_ms", 0)
-        day = (self.due(self.tape.last) - self.start_) / MS
-        part = late / count + (still / day if still * MS > LATE else 0) if count else 1
-        return {"orders": count, "late": late, "stood_still_ms": still, "part": part}
+        return {"orders": len(timed), "late": late, "stood_still_ms": still, "part": late / len(timed) if timed else 1}
 
 
 def room_for(tape):
@@ -610,7 +602,7 @@ def room_for(tape):
     copies = 2 * (96 + 80) * tape.lines + 2 * 5 * (16 << 20)  # Two logs each, and files made ahead of time.
     heard = 88 * (tape.lines + 2 * tape.trades) * 1.1
     seen = 2 * 48 * (tape.lines + 2 * tape.trades) * 1.1
-    return int(copies + heard + seen + 40 * tape.lines + (64 << 20))
+    return int(copies + heard + seen + 48 * tape.lines + (64 << 20))
 
 
 def tell(result, say):
