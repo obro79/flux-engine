@@ -124,8 +124,7 @@ class Look:
         """Up to which answer the two logs were compared with each other, and the prices with the log.
         A copy that is dead or behind has a shorter log, and then the rest was compared with nothing."""
         both = said["copied"] - 3 * said["sessions"]  # Each session begins with itself and two logins.
-        behind = 2 * said["changes"] - said["seen"]  # Two follow the prices. All of it may be missing at one.
-        prices = n - behind * n // max(1, said["changes"])
+        prices = n - said["unseen"] * n // max(1, said["changes"])  # So many the slower of the two followers does not have.
         return {name: self.heard.when[min(k, n) - 1] if k > 0 else 0 for name, k in (("logs_at", both), ("prices_at", prices))}
 
     def bars(self):
@@ -306,11 +305,14 @@ class Stage:
             sure = self.sure(run, done, j["covers"], now)
             said["stops"] = {"longest_ms": round(j["longest_stop_ns"] / MS), "count": len(j["stops"]), "sure": sure}
             said["checked"] = {"answers": j["reports"], "prices": j["seen"], "logs": j["copied"], "upto": upto(j["covers"]), "sure": sure}
-            if sure == "good":
-                far = {k: j[f"{k}_at"] for k in ("logs", "prices")}
-                said["checked"]["behind"] = {k: upto(max(t, run.start_)) for k, t in far.items() if self.sure(run, done, t, now) != "good"}
-                if said["checked"]["behind"]:
-                    said["checked"]["sure"] = "part"
+            behind = {}
+            for what in ("logs", "prices"):
+                at = j[f"{what}_at"]
+                if j["covers"] - at > SETTLED or self.sure(run, done, at, now) != sure:
+                    behind[what] = upto(max(at, run.start_))
+            said["checked"]["behind"] = behind
+            if behind and sure == "good":
+                said["checked"]["sure"] = "part"
         if look.broken:
             said["broken"] = look.broken["why"]
         said["faults"] = [self.fault(run, look, n) for n in reversed(done)]
@@ -382,7 +384,7 @@ class Stage:
 
     @staticmethod
     def verdict(result):
-        out = {"word": result["word"], "why": result["why"][:4]}
+        out = {"word": result["word"], "why": result["why"][:4], "began": not result.get("refused")}
         if j := result.get("judge"):
             out |= {"lost": result["lost"], "of": result["answered"], "stops": len(j["stops"])}
             out |= {"longest_ms": round(j["longest_stop_ns"] / MS), "fingerprint": j["fingerprint"]}
