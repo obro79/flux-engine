@@ -534,6 +534,7 @@ class Pair : public Node {
     all = stored_form(kPart, all);
     parts_.push_back(seq), part_size_ = all.size();
     w.append_part(all);
+    must_store_ = true;  // It says nothing new, and the parts before it are safe. But so rule 1 needs no exception.
   }
   // There are always two ways to start: from the newest snapshot, and from the one before it if
   // that turns out to be bad.
