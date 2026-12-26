@@ -89,10 +89,10 @@ PLANTS = [
     (JUDGE, "a report that was left out", "if (r.number != t.forgotten + 1) untrue", "if (false) untrue"),
     (JUDGE, "forgotten reports", 'unknown("the exchange had forgotten', '(void)("the exchange had forgotten'),
     (JUDGE, "what a report says", "    same(r, e.told, e.line);", ""),
-    # The name of a field in what the judge says. If one is forgotten, the words still have to be wrong in a test.
+    # Each field of a report has a test that expects its name. The trader has none: a report is looked up by it.
     *[
-        (JUDGE, f"of a report: {what}", f'field("{what}", ', f'if (false) field("{what}", ')
-        for what in ("the trader", "the reason", "the order", "the request", "the price", "the side", "who waited", "the program", "the session", "the mark")
+        (JUDGE, f"of a report: {what}", f'field("{what}", ', f'true ? void() : field("{what}", ')
+        for what in ("the reason", "the order", "the request", "the price", "the side", "who waited", "the program", "the session", "the mark")
     ],
     (JUDGE, "a field that nobody named", 'if (r == want) return;', 'if (r.number) { Told x = r; x.maker = want.maker; if (x == want) return; }'),
     (JUDGE, "what a repeat says", "    same(r, e.told, e.line);", "    if (!again) same(r, e.told, e.line);"),

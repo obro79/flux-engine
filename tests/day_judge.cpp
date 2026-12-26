@@ -616,15 +616,18 @@ int by_name(const Run& good) {
       {"a trade is told as a cancel", told(traded, [](Told& t) { t.what = Canceled; }), Word::Broken, 3, "what it is about is"},
       {"a report with another mark", told(some, [](Told& t) { t.magic++; }), Word::Broken, 3, "the mark is"},
       {"a refusal does not excuse a lost report", [&](Run& r) {
-         Heard h = row<Heard>(r.heard, find_row<Heard>(r.heard, [](auto& x) { return x.told.what == Welcome && x.told.request; }));
-         const u64 at = find_row<Heard>(r.heard, [&](auto& x) { return x.told.trader == h.told.trader && x.told.number == h.told.request + 1; });
-         h.told.what = Refused, h.told.why = AlreadyDone, h.told.qty = h.told.request, h.when = row<Heard>(r.heard, at).when;
-         const i64 session = row<Heard>(r.heard, find_row<Heard>(r.heard, [&](auto& x) { return x.told.trader == h.told.trader && x.told.number == h.told.request; })).told.session;
-         h.told.previous = session;
-         // It says "that is done already" about the next number. Then one report is missing.
-         const u64 after = find_row<Heard>(r.heard, [&](auto& x) { return x.told.trader == h.told.trader && x.told.number == h.told.request + 2; });
-         if (after < at) throw std::runtime_error("not in order");
-         set(r.heard, at, h);
+         // The last report before a welcome is gone, and in place of the welcome stands a refusal that names
+         // it. Only one that says "I no longer have it" would explain that.
+         const u64 at = find_row<Heard>(r.heard, [](auto& h) { return h.told.what == Welcome && h.told.request; });
+         Heard no = row<Heard>(r.heard, at);
+         const auto lost = [&](const Heard& h) { return h.told.what < Welcome && h.told.trader == no.told.trader && h.told.number == no.told.request; };
+         no.told.what = Refused, no.told.why = AlreadyDone, no.told.qty = no.told.request;
+         no.told.previous = row<Heard>(r.heard, find_row<Heard>(r.heard, lost)).told.session;
+         set(r.heard, at, no);
+         std::string rest;
+         for (u64 i = 0; i < rows; i++)
+           if (const Heard h = row<Heard>(r.heard, i); !lost(h)) put(rest, h);
+         r.heard = rest;
        }, Word::Broken, 3, "and never number"},
       {"a hole just before the last record", [](Run& r) {
          r.raw = files_of(r.log);
@@ -998,6 +1001,18 @@ int other_runs(u64 seed) {
     CHECK(is("two orders and a trade", judge(r), Word::Kept, 0));
     swap_rows<Heard>(r.heard, 1, 2), change_row<Heard>(r.heard, 1, [](Heard& h) { h.when = 5'001 * kMs; });
     CHECK(is("a trade before its order", judge(r), Word::NotKnown, 0, "line 2 was answered before it was sent"));
+  }
+  // A quiet day: one order, and 3 s later another one. A fault between them hit nobody.
+  {
+    Day two;
+    two.head.ticks = 100, two.head.last = 3'000 * kMs;
+    two.lines = {{0, 0, 10, 1, 0, 0, 1, 1, Limit, 0}, {3'000 * kMs, 0, 10, 1, 0, 0, 1, 2, Limit, 1}}, two.id = {0, 1, 1};
+    Run r = simple_run(two, {}, {5'000 * kMs, 8'000 * kMs}, {5'020 * kMs, 8'001 * kMs});
+    const auto with = [&](i64 from, i64 to, const char* what) { return r.faults = text(from * kMs) + " " + text(to * kMs) + what, judge(r); };
+    CHECK(is("a kill while nobody trades", with(6'000, 6'100, " kill exchange signal=9"), Word::NotKnown, 0, "no order was due or on its way"));
+    CHECK(is("a kill just before an order is due", with(7'900, 7'901, " kill exchange signal=9"), Word::Kept, 0));
+    CHECK(is("a kill with an order on its way", with(5'010, 5'011, " kill exchange signal=9"), Word::Kept, 0));
+    CHECK(is("prices are lost while nobody trades", with(6'000, 6'100, " lose prices packets=9"), Word::Kept, 0));
   }
   // Two runs that differ only in a price, or only in what waits at the end, have two fingerprints.
   {

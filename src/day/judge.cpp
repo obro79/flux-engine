@@ -47,7 +47,7 @@
 // What it needs. It reads each file once from front to back, and the system can drop what was
 // read. For itself it keeps 4 bytes for each line of the tape (8 with many connections), some 400
 // for each order that waits, and the last 4096 reports of each trader. Measured on a made-up day
-// of 10 million lines with 600,000 orders waiting at the end: 290 MB, and 330 with many connections.
+// of 10 million lines with 600,000 orders waiting at the end: 295 MB, and 335 with many connections.
 // For 300 million lines that makes 1.2 GB (2.4), and the orders that wait. The time grows with
 // the lines. On the disk a line takes about 96 bytes of log in each copy, 98 of --heard and 40 of tape and
 // --sent: 2.3 GB for those 10 million with one copy, some 70 GB for 300 million.
@@ -142,7 +142,7 @@ inline constexpr i64 kMs = 1'000'000;
 inline constexpr i64 kOverdue = 50 * kMs;    // An order is late if its answer comes later than this.
 inline constexpr i64 kTooOld = 110 * kMs;    // Followers give up after 100.
 inline constexpr i64 kHealed = 10'000 * kMs;
-inline constexpr i64 kNotices = 250 * kMs;   // So long the other copy may wait before it takes over. A fault lasts at least this long.
+inline constexpr i64 kNotices = 250 * kMs;   // So long the other copy may wait before it takes over. A fault is felt at least until then.
 inline constexpr size_t kRepeats = 4096;     // Of each trader's reports, how many are kept after they were heard.
 
 // The usual CRC-32, eight bytes at a time: table k is for a byte with k more behind it.
