@@ -598,6 +598,7 @@ Scenario scenario(std::string name, const Setting set) {
         auto h = std::make_unique<Host>(i, c, !set.memory, forgot, set.forgets ? 8 + some(5, set.full ? 5 : 30) : 0, story, mix(sim.seed(), 0x605 + i, sim.lives(kExchange + i)), b);
         h->log_keeps = some(6, 120), h->saves_each = 5 + some(7, 40);
         if (set.rots && !i) h->rots = true;
+        if (set.forgets) h->released = [&] { story.look<Host>(); };
         return h;
       }, [&, i](std::string_view stored) { return mend(i, stored); });
     sim.add("witness", [&] { return std::make_unique<Witness>(forgot); }, [&](std::string_view stored) { return mend(2, stored); });

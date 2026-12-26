@@ -215,15 +215,15 @@ struct Machine : Program {
     write_log();
     follow_to(venue.applied());
   }
-  std::string released(u64 seq) const { return venue.pair().entry(seq).data.substr(sizeof(Rec)); }
+  std::string record_of(u64 seq) const { return venue.pair().entry(seq).data.substr(sizeof(Rec)); }
   // As pair::Ahead and add_released() do it.
   void write_log() {
     for (const u64 end = std::min(venue.applied(), log.last()); same_until < end;)
-      if (++same_until; log.whole(same_until) != released(same_until)) {
+      if (++same_until; log.whole(same_until) != record_of(same_until)) {
         log.all.resize(same_until - log.begin - 1);  // What the next start does.
         throw StartAgain();
       }
-    while (log.last() < venue.applied()) log.all.push_back(released(log.last() + 1));
+    while (log.last() < venue.applied()) log.all.push_back(record_of(log.last() + 1));
     same_until = venue.applied();
   }
   void follow_to(u64 end) {
