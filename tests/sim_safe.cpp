@@ -121,6 +121,7 @@ Scenario scenario(std::string name, const Setting set) {
         if (set.forgets) c.keep_bytes = some(1, 2) * some(2, 8000), c.part_bytes = 1000 + some(3, 6000), c.piece = 1500 + some(4, 20'000);
         auto m = std::make_unique<Machine>(i, c, !set.memory, truth.memory.decided, set.forgets ? 8 + some(5, 30) : 0, sim.seed() + i, released[i]);
         if (set.forgets && set.broken) m->refuses = &refuses[i];
+        if (set.forgets) m->released = [&] { truth.look(); };
         return m;
       }, [&, i](std::string_view stored) { return mend(i, stored); });
     sim.add("witness", [&] {

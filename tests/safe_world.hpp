@@ -159,6 +159,7 @@ struct Machine : Program {
   const u64 every, luck;  // A snapshot after so many records. 0: never.
   Via out{[](World& w, NodeId to, std::string_view m) { to < 16 ? w.send(to, m) : w.send(kTrade + to % 4, in_life((to - 16) / 4, m)); }};
   Machine(NodeId id, pair::Config c, bool syncs, const bool& f, u64 e, u64 l, Released& r) : Program(f), log(r), venue(id, c, kRoom, 3), every(e), luck(l) { out.syncs = syncs; }
+  std::function<void()> released;  // Something may have been, and the machine can die before this event is over.
   bool* refuses = nullptr;  // Set by a start that finds no way to begin. Only a disk that breaks its word may come to that.
   void start(World& w, std::string_view stored) override {
     try {
@@ -190,6 +191,7 @@ struct Machine : Program {
   }
   void take_snapshot(World& w) {
     write_log();
+    if (released) released();  // Before a snapshot can cover it. After that its own copy may be gone.
     if (offered.seq && venue.have_snapshot(out.to(w), offered.seq, offered.size, offered.sum)) offered = {};
     const u64 next = taker.taken + every;
     if (!every || offered.seq || log.last() < next + mix(luck, next) % 20) return;
@@ -501,7 +503,16 @@ void nobody_is_deceived(Sim& sim) {
     // What a snapshot has replaced shows in the reports, and in all else once both are equally far.
     for (u16 t = 1; t <= 3; t++)
       for (size_t n = std::min(a.reports(t).size(), b.reports(t).size()); n--;) sim.check(same(a.reports(t)[n], b.reports(t)[n]), "the two machines have told other things, and nobody says so");
-    auto state = [](const SafeVenue& v) { return snapshot::state_of(const_cast<VenueNode&>(static_cast<const VenueNode&>(v))); };
+    // But for one thing that may differ: the newest time that each gave out. Whoever led may have
+    // given one to an order that was dropped, and only has to stay above it.
+    auto state = [&](const SafeVenue& v) {
+      std::string all = snapshot::state_of(const_cast<VenueNode&>(static_cast<const VenueNode&>(v)));
+      const size_t at = sizeof(Session) + sizeof(u64);  // After the session and the number of the next change.
+      i64 newest;
+      memcpy(&newest, all.data() + at, sizeof newest);
+      if (v.applied() > v.pair().begin()) sim.check(newest >= v.command(v.applied()).t, "a machine does not know its newest time");
+      return all.erase(at, sizeof newest);
+    };
     sim.check(a.applied() != b.applied() || state(a) == state(b), "the two machines are not in the same state, and nobody says so");
     for (u64 n = std::min(a.applied(), b.applied()); n > std::max(a.pair().begin(), b.pair().begin()); n--) sim.check(m[0]->venue.pair().entry(n).data == m[1]->venue.pair().entry(n).data, "the two machines differ, and nobody says so");
   }
