@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent.parent
@@ -110,6 +111,28 @@ def day():
                 tapes.read(Path(folder) / "bad")
                 raise AssertionError("half a tape was taken for a whole one")
         return {"lines": a.lines, "trades": a.trades, "longest_gap_ms": round(longest / runs.MS, 1)}
+
+
+def misfit():
+    """A tape for an exchange that ours is not yet: with a price that it can not hold, or a second stock. Then
+    the day does not begin. It must not play it and call the exchange broken, because that refused the orders."""
+    said = {}
+    with tempfile.TemporaryDirectory() as folder:
+        whole = tapes.made_up(Path(folder) / "right", 3, 14).path.read_bytes()
+        for what, at, value in (("price", 2, 1 << 30), ("stock", 6, 2)):
+            data = bytearray(whole)
+            row = list(tapes.LINE.unpack_from(data, tapes.HEAD.size))
+            row[at] = value
+            tapes.LINE.pack_into(data, tapes.HEAD.size, *row)
+            head = list(tapes.HEAD.unpack_from(data))
+            head[8] = zlib.crc32(data[tapes.HEAD.size :])
+            tapes.HEAD.pack_into(data, 0, *head)
+            (Path(folder) / what).write_bytes(data)
+            plan = scenario.parse(HEAD.replace("made-up, seed 3, 14 s", f"file {folder}/{what}"))
+            result = runs.once(plan, BUILD, say=lambda _: None)
+            assert result["word"] == runs.NOT_KNOWN and "line 1 of the tape" in result["why"][0], (what, result)
+            said[what] = result["why"][0]
+    return said
 
 
 def told_too_little(kept):
@@ -412,8 +435,8 @@ def tells():
     return {}
 
 
-TESTS = {t.__name__: t for t in (words, tells, day, twice, nothing, asleep, stopped, bug, disk, leaves, page, nobody)}
-SHORT = ("words", "tells", "day", "nothing", "bug", "twice", "page")
+TESTS = {t.__name__: t for t in (words, tells, day, misfit, twice, nothing, asleep, stopped, bug, disk, leaves, page, nobody)}
+SHORT = ("words", "tells", "day", "misfit", "nothing", "bug", "twice", "page")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
