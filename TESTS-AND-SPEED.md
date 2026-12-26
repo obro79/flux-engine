@@ -27,12 +27,35 @@ Each script has more tests than are listed here.
 | The disk is really full | Pruning frees it. A recorder that had stopped is started again, and both logs grow | `full_disk.py`, macOS, by hand |
 | **The exchange as two copies** | | |
 | The leader is killed, frozen, cut off or loses its disk, under up to 40,000 commands a second, while the other is level with it | The other takes over. Every report that a trader was told stays true, and each order is done once | `safe.py kill freeze cut` |
+| The leader's disk is full, or one trader floods it with orders | The first: it stops and says so, and the other takes over. The second: the other traders wait less than a second | `safe.py disk_full wild` |
 | All three programs are killed at once | It goes on, and nothing told is lost | `safe.py together` |
 | Power is lost everywhere (imitated) | With `--store disk` it goes on, and nothing told is lost. **With `--store memory` it stays down for good**, and says so | `safe.py power` (macOS), `safe.py no_power` |
+| One machine is away for longer than the other one remembers, six times, with its disk or without | It gets a snapshot and the rest while the traders go on. The files and the memory of a machine stop growing | `safe.py forget` |
+| The same, but it is killed 24 times while it takes the snapshot and starts with it, and then the other one is killed at once | Nothing told is lost, and nothing half done stays on the disk. The machine that is alone takes every order, also with little memory | `safe.py half_way`, `build/forget` |
 | The witness is gone, and then the leader too | Trading goes on without the witness. With the second one gone it stops until one is back | `safe.py witness` |
 | Only one copy has the newest records, and it is gone | The other refuses to lead, rather than forget them | `pair.py halt`, on the shared log alone |
 | **The exchange's decisions, in the simulator** | | |
-| Lost, late and repeated messages, kills, power cuts, freezes and slow clocks, from a seed | No promise is broken. A failure is cut down to a short list of faults | `make sim` |
+| Sixteen kinds of fault, from a seed ([below](#every-kind-of-fault)) | No promise is broken that can be kept. A failure is cut down to a short list of faults | `make sim` |
+
+## Every kind of fault
+
+"Simulator" is the pretend world of `make sim`. There the exchange and the two copies meet all of these faults mixed, each from a seed. The other names are tests on the real programs.
+"All" means that no promise may break: each order is done once, no report that was told becomes untrue, both copies agree, and old prices are not called good.
+
+| Fault | Where it is made | What must hold |
+|---|---|---|
+| A message is lost, late, repeated or out of order. A line is cut, one way or both | Simulator, `venue.py lose`, `pair.py cut split`, `safe.py cut` | All |
+| A message is altered: bits flipped, or its end cut off | Simulator, `pair.py altered`, `break_it.py header` | All. Between the machines and in prices, a checksum finds it, and it counts as lost. For orders that is left to TCP |
+| A program is killed, a machine freezes or is slow | Simulator, `safe.py kill freeze`, `venue.py kill` | All |
+| A machine loses power | Simulator, `safe.py power`, `venue.py power` | Two copies: all, if they wait for the disk. One exchange: the newest orders can be gone, and whoever knows more is told |
+| A disk is replaced by an empty one | Simulator, `pair.py blank` | All, or the exchange stops and says why |
+| A disk said "saved", and after a power cut it was not | Simulator | One such disk of the three: all, until the machine that forgot decides an election. After that, and with one exchange: orders can be gone, but nobody goes on with something wrong |
+| A saved piece goes bad later | Simulator, `pair.py torn`, `build/crashes` | It is found at the next start. Two copies: that machine refuses to start, the other goes on. If it was the last piece saved, it looks like the row above. One exchange: the log is cut there, which it says |
+| A disk is full | Simulator, `safe.py disk_full`, `full_disk.py` | All. The program stops and says why, the other copy takes over, and it comes back once there is room |
+| A clock runs fast or slow | Simulator | All |
+| A clock jumps, forwards or back | Simulator | All but the age of prices. That rests on a clock which the system promises never to set |
+| One trader's program runs wild and floods the exchange | Simulator, `safe.py wild`, `venue.py flood spam` | All, and the others wait less than a second. There is no limit for each trader, so a flood does fill the log |
+| Everybody comes back at once after a takeover | `safe.py crowd`, 200 traders | All are let in within 3 seconds |
 
 The checks on 500 busy connections allow an honest order a median of 20 ms, not microseconds.
 The market data tests use a fake exchange that speaks Kraken's format on all 48 markets. The readers for the other three formats have unit tests.

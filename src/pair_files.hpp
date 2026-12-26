@@ -1,55 +1,87 @@
-// What one node of a pair keeps on disk, in two files.
+// What one node of a pair keeps on disk.
 //
-//   journal  The node's own memory: every record, vote and note, synced before it
-//            says anything about them.
-//   R        A numbered log like a recorder's. It gets a record only once that is
-//            final. Both copies write it, so anything that can read a recorder's
-//            log can follow the pair on either machine. It is not synced, because
-//            it can always be made again from the journal.
+//   journal    The node's own memory: every record, vote and note, synced before it
+//              says anything about them. With snapshots it goes on in journal-2,
+//              journal-3 and so on, and the old ones are deleted.
+//   R          A numbered log like a recorder's. It gets a record only once that is
+//              final. Both copies write it, so anything that can read a recorder's
+//              log can follow the pair on either machine. It is not synced, because
+//              it can always be made again from a snapshot and the journal.
+//   snapshots  See Shelf.
 #pragma once
+#include <atomic>
+#include <set>
+
 #include "log.hpp"
 #include "pair.hpp"
 
 namespace flux::pair {
-// This node's own memory: one file, only ever added to.
+// The parts of a journal in this folder, oldest first.
+inline std::vector<u64> journal_parts(const std::string& path) {
+  std::vector<u64> all;
+  const std::string name = std::filesystem::path(path).filename().string() + "-";
+  if (std::filesystem::exists(path)) all.push_back(1);
+  for (auto& e : std::filesystem::directory_iterator(std::filesystem::path(path).parent_path())) {
+    const std::string f = e.path().filename().string();
+    if (f.starts_with(name) && f.find_first_not_of("0123456789", name.size()) == f.npos && f.size() > name.size()) all.push_back(std::stoull(f.substr(name.size())));
+  }
+  std::sort(all.begin(), all.end());
+  return all;
+}
+inline std::string journal_path(const std::string& path, u64 part) { return part == 1 ? path : path + "-" + std::to_string(part); }
+
+// This node's own memory: only ever added to, except that whole old parts of it go.
 class Journal {
  public:
-  Journal(const std::string& path, bool blank_ok, bool disk) : disk_(disk) {
-    fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (fd_ < 0 || flock(fd_, LOCK_EX | LOCK_NB)) fail("open " + path);
-    char chunk[1 << 16];
-    for (ssize_t n; (n = read(fd_, chunk, sizeof chunk)) != 0;) {
-      if (n < 0) fail("read " + path);
-      stored.append(chunk, size_t(n));
+  Journal(const std::string& path, bool blank_ok, bool disk) : path_(path), disk_(disk) {
+    for (u64 n : journal_parts(path)) parts_.push_back(n);
+    if (parts_.empty()) parts_.push_back(1);
+    open(parts_.back(), 0);  // Whoever has the newest part has all of them.
+    std::vector<size_t> ends;
+    for (u64 n : parts_) {
+      const File part(journal_path(path, n), O_RDONLY);
+      char chunk[1 << 16];
+      for (ssize_t got; (got = read(part.fd, chunk, sizeof chunk)) != 0;) {
+        if (got < 0) fail("read " + journal_path(path, n));
+        stored.append(chunk, size_t(got));
+      }
+      ends.push_back(stored.size());
     }
     errno = 0;
-    if (damaged(stored)) fail(path + " is damaged at byte " + std::to_string(whole(stored)) + ", in a part that was safely stored before");
+    // A part was all on the disk before the next one had a name. So before the last one nothing can be torn.
+    if (damaged(stored) || (ends.size() > 1 && whole(stored) < ends[ends.size() - 2])) fail(path + " is damaged at byte " + std::to_string(whole(stored)) + ", in a part that was safely stored before");
     if (size_t good = whole(stored); good < stored.size()) {
       fprintf(stderr, "pair: cut a bad end of %zu bytes. Either the disk had not confirmed them yet, or what it stored last was damaged since\n", stored.size() - good);
       stored.resize(good);
-      if (ftruncate(fd_, off_t(good)) || lseek(fd_, 0, SEEK_END) < 0) fail("cut " + path);
     }
+    // A part of which nothing is left goes. It was begun just before the power went. The pair does not know of it.
+    for (; ends.size() > 1 && ends[ends.size() - 2] >= stored.size(); ends.pop_back()) std::filesystem::remove(journal_path(path, parts_.back())), parts_.pop_back(), open(parts_.back(), 0);
+    if (stored.size() < ends.back() && ftruncate(fd_, off_t(stored.size() - (ends.size() > 1 ? ends[ends.size() - 2] : 0)))) fail("cut " + path);
+    if (lseek(fd_, 0, SEEK_END) < 0) fail("find the end of " + path);
     // Losing this file means forgetting votes and records. Starting blank by
     // accident could hand the lead to a machine that knows nothing.
     if (stored.empty() && !blank_ok) fail(path + " is missing or empty. Use --new yes for a new pair, --rejoin yes for a replaced disk");
     if (!stored.empty() && blank_ok) fail(path + " already holds a log. Leave out --new and --rejoin");
-    if (stored.empty()) {  // Make the new file's name survive a power cut too.
-      int dir = ::open(std::filesystem::path(path).parent_path().c_str(), O_RDONLY | O_CLOEXEC);
-      if (dir < 0 || fsync(dir)) fail("sync directory");
-      close(dir);
-    }
+    if (stored.empty()) sync_folder();  // Make the new file's name survive a power cut too.
   }
+  Journal(const Journal&) = delete;
+  ~Journal() { close(fd_); }
   std::string stored;
   void add(std::string_view r) { waiting_ += r; }
-  // After this the bytes survive the death of this program.
-  void write_out() {
-    for (size_t at = 0; at < waiting_.size();) {
-      ssize_t n = write(fd_, waiting_.data() + at, waiting_.size() - at);
-      if (n < 0 && errno != EINTR) fail("write journal");
-      at += size_t(std::max<ssize_t>(n, 0));
-    }
-    waiting_.clear();
+  // The old part is safe before the new one has a name. So a bad place in the middle is damage.
+  void add_part(std::string_view first) {
+    flush();
+    parts_.push_back(parts_.back() + 1);
+    open(parts_.back(), O_TRUNC);
+    unnamed_ = true;
+    add(first);
   }
+  void keep_parts(size_t n) {
+    for (; parts_.size() > std::max<size_t>(n, 1); parts_.pop_front())
+      if (unlink(journal_path(path_, parts_.front()).c_str()) && errno != ENOENT) fail("delete an old part of " + path_);
+  }
+  // After this the bytes survive the death of this program.
+  void write_out() { write_all(fd_, waiting_, "journal"), waiting_.clear(); }
   // After this they survive a power cut. If it fails nothing may be promised, so the program ends.
   void flush() {
     write_out();
@@ -59,11 +91,24 @@ class Journal {
 #else
     if (fdatasync(fd_)) fail("sync journal");
 #endif
+    if (std::exchange(unnamed_, false)) sync_folder();
   }
 
  private:
-  bool disk_;
-  int fd_;
+  void open(u64 part, int how) {
+    if (fd_ >= 0) close(fd_);
+    const std::string path = journal_path(path_, part);
+    fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | how, 0644);
+    if (fd_ < 0 || flock(fd_, LOCK_EX | LOCK_NB)) fail("open " + path);
+  }
+  void sync_folder() const {
+    if (fsync(File(std::filesystem::path(path_).parent_path(), O_RDONLY).fd)) fail("sync directory");
+  }
+  const std::string path_;
+  const bool disk_;
+  int fd_ = -1;
+  std::deque<u64> parts_;
+  bool unnamed_ = false;  // A power cut could still take the newest part with its name.
   std::string waiting_;
 };
 
@@ -83,14 +128,16 @@ inline void add_released(LogWriter& log, const Pair& node) {
 }
 inline bool in_journal(const Pair& node, const Rec& r) {
   Rec want{};
-  if (r.seq && r.seq <= node.last()) want = in_released_log(node, r.seq);
+  if (r.seq > node.begin() && r.seq <= node.last()) want = in_released_log(node, r.seq);
   return !memcmp(&want, &r, sizeof r);
 }
-// Compares R with the journal, record by record. Says what is wrong, if anything.
-inline std::string check_released_log(const std::string& dir, const Pair& node) {
-  LogReader reader(dir, 'R');
+// Compares R with the journal, record by record, after the last one of the snapshot that we
+// began with. Says what is wrong, if anything.
+inline std::string check_released_log(const std::string& dir, const Pair& node, const Place& from = {}) {
+  LogReader reader(dir, 'R', from);
   Rec r;
   try {
+    if (from.seq) reader.resume();  // Throws if that record is not there.
     for (const char* payload; reader.next(r, payload);)
       if (!in_journal(node, r)) return "record " + std::to_string(r.seq) + " is not the one in the journal";
     reader.check_end();
@@ -104,7 +151,7 @@ inline std::string check_released_log(const std::string& dir, const Pair& node) 
 // The newest record anywhere in R that the journal has too. It was released, so
 // everything before it was as well.
 inline u64 newest_released(const std::string& dir, const Pair& node) {
-  u64 newest = 0;
+  u64 newest = node.begin();
   for (u64 file : log_files(dir, 'R')) {
     Map m = map_log(log_path(dir, 'R', file));
     Rec r;
@@ -116,28 +163,60 @@ inline u64 newest_released(const std::string& dir, const Pair& node) {
   }
   return newest;
 }
+// After a kill, R is ahead of the program that starts: it has records that this one does not know
+// to be released yet. They are what will be released, unless a disk has lied and that decided
+// an election. Then others may come under the same numbers, and our own readers of R would
+// go on with the old ones. So each is compared when it happens here. The next start mends R.
+class Ahead {
+  LogReader log_;
+  const u64 end_;
+
+ public:
+  Ahead(const std::string& dir, const Place& from, u64 end) : log_(dir, 'R', from), end_(end) {}
+  void look(const Pair& node, u64 happened) {
+    Rec r;
+    const char* data;
+    while (log_.seq() < std::min(happened, end_))
+      if (!log_.next(r, data) || !in_journal(node, r)) throw StartAgain{"found other records in its released log"};
+  }
+};
+
 // R must hold the journal's records and no others. Damage, files left by an older
 // pair and a replaced disk all show as a difference, and then R is written again.
 // Not in the old files, because somebody may be reading them. New ones are made
 // in a folder of their own, and each takes the place of an old one in one step.
 // The same records land in the same places, so LogReader finds its last one again
 // in the new file and goes on. If it cannot, it stops and says so.
-inline void mend_released_log(const std::string& dir, const Pair& node, u64 file_bytes) {
-  const std::string wrong = check_released_log(dir, node), made = dir + "/R.new";
+//
+// The journal may begin at a snapshot: `from` is the place of the last record in it, and
+// `last` is that record. If R lacks it, because the snapshot came from the other machine,
+// the new R begins with it, at the same place. So the same records still land in the same places.
+inline void mend_released_log(const std::string& dir, const Pair& node, u64 file_bytes, const Place& from = {}, std::string_view last = {}) {
+  const std::string wrong = check_released_log(dir, node, from), made = dir + "/R.new";
   if (wrong.empty()) return;
   std::filesystem::remove_all(made);  // From a start that was killed here.
+  if (from.seq) {
+    std::filesystem::create_directory(made);
+    make_file(log_path(made, 'R', from.file), std::max<u64>(file_bytes & ~u64(7), from.offset + last.size() + 8), std::string(from.offset, 0).append(last));
+  }
   {
-    LogWriter log(made, 'R', file_bytes);
+    LogWriter log(made, 'R', file_bytes, from);
     for (u64 end = newest_released(dir, node); log.seq() < end;) add_released(log, node);
   }
-  std::string old;  // The old files are kept. An older pair's R may be the only copy left.
-  for (int n = 1; old.empty() || std::filesystem::exists(old); n++) old = dir + "/R.old-" + std::to_string(n);
+  // The old files are kept. An older pair's R may be the only copy left.
+  std::set<u64> before;
+  for (auto& e : std::filesystem::directory_iterator(dir))
+    if (const std::string f = e.path().filename().string(); f.starts_with("R.old-") && f.size() > 6 && f.find_first_not_of("0123456789", 6) == f.npos) before.insert(std::stoull(f.substr(6)));
+  const std::string old = dir + "/R.old-" + std::to_string(before.empty() ? 1 : *before.rbegin() + 1);
   std::filesystem::create_directory(old);
   for (u64 file : log_files(dir, 'R')) std::filesystem::create_hard_link(log_path(dir, 'R', file), log_path(old, 'R', file));
   for (u64 file : log_files(made, 'R')) std::filesystem::rename(log_path(made, 'R', file), log_path(dir, 'R', file));
   for (u64 file : log_files(old, 'R'))
     if (std::filesystem::equivalent(log_path(old, 'R', file), log_path(dir, 'R', file))) std::filesystem::remove(log_path(dir, 'R', file));
   std::filesystem::remove_all(made);
+  // With snapshots this can happen again and again, so of the old ones only the first and the last stay.
+  if (!before.empty()) before.erase(before.begin());
+  for (u64 k : before) std::filesystem::remove_all(dir + "/R.old-" + std::to_string(k));
   fprintf(stderr, "pair: the released log R was wrong: %s. Wrote it again from the journal. The old files are in %s\n", wrong.c_str(), old.c_str());
 }
 }  // namespace flux::pair

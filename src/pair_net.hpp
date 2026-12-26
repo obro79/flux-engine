@@ -10,9 +10,6 @@ namespace flux::pair {
 static_assert(kMaxRecord >= sizeof(Rec) + kMaxPayload, "anything a recorder can log must fit");
 inline constexpr size_t kMaxQueue = 64 << 20;  // Bytes waiting for a slow connection. After this, messages to it are dropped.
 inline constexpr size_t kMaxRead = 16 << 20;   // Bytes taken from one connection before the others get a turn.
-struct Frame32 {
-  u32 len, crc;
-};
 
 inline sockaddr_in address(const std::string& text) {
   size_t colon = text.find(':');
@@ -65,11 +62,19 @@ class Outside : public World {
   i64 now() override { return now_ns(); }
   void wake_at(i64 t) override { due_ = t; }
   void append(std::string_view r) override { journal_.add(r); }
+  void append_part(std::string_view first) override { journal_.add_part(first); }
+  void keep_parts(size_t n) override { journal_.keep_parts(n); }
   void flush() override {
     i64 from = now();
     journal_.flush();
     // Nothing can be promised meanwhile, so a slow disk looks like a slow pair. Say which it is.
     if (i64 took = now() - from; took > 100'000'000) fprintf(stderr, "pair %u: the disk took %lld ms\n", me_, (long long)(took / 1'000'000));
+  }
+  Outside(const Outside&) = delete;
+  ~Outside() {
+    close(listener_);
+    for (auto& p : peer_) p.link.hang_up();
+    for (auto& a : accepted_) a->hang_up();
   }
   // Each node sends on connections it dialed and listens on ones it accepted.
   // Clients only dial, so their answers go back the way they came.
@@ -79,7 +84,7 @@ class Outside : public World {
     for (auto& a : accepted_)
       if (to >= 3 && a->id == to && a->fd >= 0) l = a.get();
     if (!l || l->fd < 0 || l->out.size() - l->sent > kMaxQueue) return;  // Lost. The rules allow that.
-    frame(l->out, m);
+    add_frame(l->out, m);
     l->push();
   }
 
@@ -119,10 +124,6 @@ class Outside : public World {
     Link link;
     i64 dialed = 0, heard = 0;
   };
-  static void frame(std::string& out, std::string_view m) {
-    Frame32 f{u32(m.size()), crc32(m.data(), m.size())};
-    out.append(reinterpret_cast<const char*>(&f), sizeof f).append(m);
-  }
   void dial() {
     i64 t = now();
     for (NodeId i = 0; i < 3; i++) {
@@ -145,7 +146,7 @@ class Outside : public World {
       p.link.fd = fd;
       p.link.id = i;
       p.link.dialed = true;
-      frame(p.link.out, {reinterpret_cast<const char*>(&me_), sizeof me_});
+      add_frame(p.link.out, {reinterpret_cast<const char*>(&me_), sizeof me_});
       p.link.push();
     }
   }
@@ -169,14 +170,9 @@ class Outside : public World {
       l.hang_up();
     };
     size_t at = 0;
-    while (l.fd >= 0 && l.in.size() - at >= sizeof(Frame32)) {
-      Frame32 f;
-      memcpy(&f, l.in.data() + at, sizeof f);
-      if (f.len > kMaxMessage) return refuse(std::to_string(f.len) + " bytes is too big");
-      if (l.in.size() - at - sizeof f < f.len) break;
-      std::string_view m(l.in.data() + at + sizeof f, f.len);
-      if (crc32(m.data(), m.size()) != f.crc) return refuse("wrong checksum");
-      at += sizeof f + f.len;
+    std::string wrong;
+    for (std::string_view m; l.fd >= 0 && take_frame({l.in.data() + at, l.in.size() - at}, m, wrong);) {
+      at += sizeof(Frame32) + m.size();
       if (l.id == kNobody) {
         if (m.size() != sizeof l.id) return refuse("it did not say who it is");
         memcpy(&l.id, m.data(), sizeof l.id);
@@ -188,6 +184,7 @@ class Outside : public World {
         node.receive(*this, l.id, m);
       }
     }
+    if (!wrong.empty()) return refuse(wrong);
     if (gone || l.fd < 0) return l.hang_up();
     l.in.erase(l.in.begin(), l.in.begin() + i64(at));
     // A copy with a blank disk says nothing by itself until all of it is here. An empty

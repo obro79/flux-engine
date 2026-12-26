@@ -38,7 +38,7 @@ def run(box):
         return [("all", "not done after 15 minutes", 0)]
     if ran.returncode not in (0, 1):
         return [("all", "the program crashed", 0)]
-    cases = re.findall(r"^(\d)\. [^:]*: (.*)\n  limits.*\n  (\d+) states", ran.stdout, re.M)
+    cases = re.findall(r"^(\d+)\. [^:]*: (.*)\n  limits.*\n  (\d+) states", ran.stdout, re.M)
     return [(case, None if "nothing wrong" in said else said, int(states)) for case, said, states in sorted(cases)]
 
 

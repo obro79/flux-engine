@@ -84,8 +84,8 @@ sim.hpp: a busy machine dodges its end
 -e.at = until, plan(e);
 +e.at = until, e.order = order_++, plan(e);
 sim.hpp: a second kill shortens the first
--m.up_at = std::max(m.up_at, f.until);
-+m.up_at = f.until;
+-m.up_at = std::max(m.up_at, when);
++m.up_at = when;
 sim.hpp: wake() comes early
 -      if (local(m, t_) < m.wake) return;
 +
@@ -152,8 +152,8 @@ sim_faults.hpp: faults do not strike together
 -same_moment = roll == 2
 +same_moment = false
 sim_faults.hpp: anyone may be killed
--while (to_node && !(plan.mortal >> a & 1));
-+while (false);
+-what == Lie || what == Rot ? liar : plan.mortal & some;
++what == Lie || what == Rot ? liar : some;
 
 sim_faults.hpp: the place of death decides what is lost
 -mix(luck, WhatIsLeft)
@@ -190,8 +190,8 @@ sim.hpp: a node that never settles is a pass
 +if (++counts_.events > ~0ull) return
 sim.hpp: what survives a loss is not on the disk
 -      m.flushed = m.disk.size();
--      digest_
-+      digest_
+-      if (!m.disk.starts_with
++      if (!m.disk.starts_with
 sim.hpp: a repeated message arrives with the first
 -at + i64(mix(luck) % u64(20 * kMs))
 +at + 1
@@ -203,18 +203,19 @@ sim.hpp: nobody gets a last look
 +
 sim.hpp: the last look comes too late
 -      if (before_loss) before_loss(id);
+-      const std::string promised = m.told > m.flushed ? m.disk.substr(0, m.told) : "";
 -      lose_unflushed(m.disk, m.flushed, f);
++      const std::string promised = m.told > m.flushed ? m.disk.substr(0, m.told) : "";
 +      lose_unflushed(m.disk, m.flushed, f);
 +      if (before_loss) before_loss(id);
 sim.hpp: death comes just after an append
 -    call();
--    m_[self_].disk += record;
-+    m_[self_].disk += record;
-+    call();
+-    if (u32 i = suffers(Full, self_, cur_); i != kNone) {
++    m_[self_].disk += record, call(), m_[self_].disk.resize(m_[self_].disk.size() - record.size());
++    if (u32 i = suffers(Full, self_, cur_); i != kNone) {
 sim.hpp: death comes just after a flush
 -    call(true);
 -    cur_ += 50 * kUs;
--    m_[self_].flushed = m_[self_].disk.size();
 +    cur_ += 50 * kUs;
 +    m_[self_].flushed = m_[self_].disk.size();
 +    call(true);
@@ -262,8 +263,8 @@ sim.hpp: a new life does not count
 -m.life++, m.lives++;
 +m.life++;
 sim.hpp: faults that changed nothing are counted
--      if (f.what > Split || !f.touches(self_, to, cur_)) continue;
-+      if (f.what > Split) continue;
+-      if (f.what >= Kill || !f.touches(self_, to, cur_)) continue;
++      if (f.what >= Kill) continue;
 +      hit_[i] = true;
 +      if (!f.touches(self_, to, cur_)) continue;
 sim_faults.hpp: too many faults
@@ -273,8 +274,9 @@ sim_faults.hpp: a fault of a kind that was ruled out
 -while (!(kinds >> what & 1));
 +while (false);
 sim_faults.hpp: every run uses every kind
--plan.kinds & u32(below(1u << kTroubles))
-+plan.kinds
+-plan.kinds & u32(below(1u << kTroubles));
+-  if (below(2)) kinds &= u32(below(1u << kTroubles));
++plan.kinds;
 sim_faults.hpp: short faults are rare
 -plan.longest >> below(15)
 +plan.longest
@@ -359,6 +361,111 @@ sim_search.hpp: a crash with no stack left says nothing
 sim_search.hpp: --seed does not tell the story
 -for (auto line : lines_by_time(trace)) printf(
 +if (false) for (auto line : lines_by_time(trace)) printf(
+
+sim_faults.hpp: an altered message is only ever cut short
+-if (mix(luck, HowAltered) % 4 == 0)
++if (true)
+sim_faults.hpp: an altered message is never cut short
+-if (mix(luck, HowAltered) % 4 == 0)
++if (false)
+sim_faults.hpp: never more than one wrong bit
+-mix(luck, HowAltered, 1) % 3; more
++0; more
+sim_faults.hpp: only the first bytes are ever altered
+-first = mix(luck, WhichBits) % bits
++first = mix(luck, WhichBits) % 8
+sim_faults.hpp: what was never safe goes bad too
+-(flushed + 511) / 512, near
++(disk.size() + 511) / 512, near
+sim_faults.hpp: only the end of a disk goes bad
+-? sectors : std::min<size_t>(sectors, 4)
++? std::min<size_t>(sectors, 4) : std::min<size_t>(sectors, 4)
+sim_faults.hpp: a bad place is always zeros
+-how == 1 ? '\0' :
++true ? '\0' :
+sim_faults.hpp: nothing shows a lie or a bad sector
+-if (now_seen) what = reveals;
++
+sim_faults.hpp: a lie is shown by a fault that was ruled out
+-(before == Lie || before == Rot) && plan.kinds >> reveals & 1
++(before == Lie || before == Rot)
+sim_faults.hpp: everybody gets a disk that lies
+-u32 kinds = kEverything & ~kBrokenWord;
++u32 kinds = kEverything;
+sim_faults.hpp: clocks only jump ahead
+-(below(2) ? 1 : -1)
++1
+sim_faults.hpp: any disk may lie
+-what == Lie || what == Rot ? liar :
++what == Lie || what == Rot ? liars :
+sim_faults.hpp: anybody may run wild
+-what == Wild ? plan.wild & some :
++what == Wild ? some :
+sim.hpp: an altered message arrives as it was
+-put(odd ? other : text)
++put(text)
+sim.hpp: what the other end drops arrives all the same
+-if (!noticed) push(
++push(
+sim.hpp: only the message is altered, never its checksum
+-pack ? pack(self_, to, text) : std::string(text) : other, mine)
++std::string(text) : other, mine), other = pack ? pack(self_, to, other) : other
+sim.hpp: both copies of a repeated message are altered
+-% u64(20 * kMs)), Arrive, to, put(text));
++% u64(20 * kMs)), Arrive, to, put(odd ? other : text));
+sim.hpp: a repeat does not save an altered message
+-(noticed && !twice)
++noticed
+sim.hpp: a disk that lies keeps it all
+-i != kNone) return void(m.liar = i);
++i != kNone) m.liar = i;
+sim.hpp: a lie takes from a killed program too
+-    end(id);
+-    if (lost) {
++    end(id);
++    if (!lost && m.told > m.flushed) m.disk.resize(m.flushed);
++    if (lost) {
+sim.hpp: nobody can tell that the disk lied
+-    m.told = m.disk.size();
+-    if (u32 i = suffers(Lie
++    if (u32 i = suffers(Lie
+sim.hpp: a lie counts though nothing was lost
+-return void(m.liar = i);
++return void((m.liar = i, hit_[i] = true));
+sim.hpp: an old promise is kept for ever
+-        m.told = m.flushed;
++
+sim.hpp: a disk never goes bad
+-      if (f.what == Rot) push(f.at, Spoil, f.a, i);
++
+sim.hpp: a full disk takes a whole record
+-WhereFull, m_[self_].disk.size()) % record.size());
++WhereFull, m_[self_].disk.size()) % record.size() + record.size());
+sim.hpp: a full disk takes nothing at all
+-if (!record.empty()) m_[self_].disk +=
++if (false) m_[self_].disk +=
+sim.hpp: a flush never finds the disk full
+-i != kNone && m.flushed < m.disk.size()) full(i);
++i != kNone && false) full(i);
+sim.hpp: a flush with nothing to do finds the disk full
+-i != kNone && m.flushed < m.disk.size()) full(i);
++i != kNone) full(i);
+sim.hpp: nobody starts a program again that had no room
+-      start_again(id, time() + 100 * kMs);
++
+sim.hpp: a jump leaves the alarm where it was
+-    note("clock jumps", id);
+-    plan_wake(id);
++    note("clock jumps", id);
+sim.hpp: a jump never comes in the middle of work
+-    if (f.what == Jump) return jump(self_, cur_);
++    if (f.what == Jump) return;
+sim.hpp: a jump takes time
+-return jump(self_, cur_);
++return cur_ += 50 * kMs, jump(self_, cur_);
+sim.hpp: a program runs wild for ever
+-faults_[i].a == id && t >= faults_[i].at && t < faults_[i].until) return i;
++faults_[i].a == id && t >= faults_[i].at) return i;
 """
 
 

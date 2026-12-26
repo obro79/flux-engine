@@ -18,7 +18,7 @@ Other programs read the log while it is written, and they must never see half a 
 
 A `write()` for each record would cost a system call per message, and a reader could see part of one. A queue in shared memory makes the writer wait or drop something when it is full, and a reboot empties it. A database is made for finding and changing rows, and here records are only added and read in order.
 
-The price: a mapped file on a full disk kills the program that writes to it, so space is set aside first. And a long log makes a long restart. The engine has checkpoints for that, and the exchange on one machine has snapshots. The two copies still read the whole log.
+The price: a mapped file on a full disk kills the program that writes to it, so space is set aside first. And a long log makes a long restart. The engine has checkpoints for that, and the exchange has snapshots, on one machine and on two.
 
 ## 2. A file is whole and on the disk before it has a name
 
@@ -70,7 +70,7 @@ The table that finds an order by its number chains orders in the same place. The
 
 `venue.hpp`. The exchange can die between matching an order and answering it. It logs, matches, and then answers. Each trader numbers their commands 1, 2, 3, and only the next number is taken. After a break the trader logs in, says which report they have last, and sends the command again under the same number. So it is done once, whether or not it was done before the crash.
 
-The danger: after a power cut the log may lack its end. The exchange would then give the same change numbers to other changes, and price followers would keep wrong prices and call them good. A list of old sessions to ignore would not do, because a late packet could put the live one on it. So each start writes a mark with a name that is always higher than the last, and the exchange waits for the disk before it speaks. (If that save fails, it only prints a warning and goes on. The log of the two copies ends the program instead, which is safer.)
+The danger: after a power cut the log may lack its end. The exchange would then give the same change numbers to other changes, and price followers would keep wrong prices and call them good. A list of old sessions to ignore would not do, because a late packet could put the live one on it. So each start writes a mark with a name that is higher than any in the log, and the exchange waits for the disk before it speaks. If a disk lied and lost that mark, the next name may be lower than the lost one, but it is not the same one: it leaps ahead by a piece of the clock (`57f6a68`). A follower that heard the lost name then calls no price good until it is started again. (If that save fails, it only prints a warning and goes on. The log of the two copies ends the program instead, which is safer.)
 
 The price: one wait for the disk at each start. And the exchange on one machine admits a loss, it does not prevent it.
 
@@ -106,7 +106,20 @@ What broke the promise was mostly about disks.
 
 *An empty disk.* A machine with a new disk has forgotten its votes. If it is let in like a slow follower, it can win and lose everything. So what an empty disk stores does not count until the witness has confirmed that leader again, and it may not vote or lead until a leader has filled it (`76f9161`).
 
+*What if a copy cannot remember everything?* Until December 25 each copy kept the whole log in memory and on its disk, so it stopped after about 28 million orders. A Nasdaq day has about 250 million. Now each copy takes snapshots of what it has worked out from final records, as the exchange on one machine does. Then it forgets those records, in memory and on the disk. A copy that comes back and lacks something that is forgotten gets the snapshot and then the rest, while trading goes on.
+  - *Why nothing is lost.* A copy "has" a record if it is in its log or in a snapshot that is safe on its own disk. A snapshot has final records only, and those are the same on both copies for good. So every argument about who has what still holds, with that wider meaning. This is rules 8 and 9 in `pair.hpp`.
+  - *One way in.* A copy that has received a snapshot stores it whole, then writes in one piece that its log now begins there. And then it starts again, as after a kill. So a snapshot is read in one place only, and a kill at any moment leaves the old state or the new one.
+  - *Never take back what is there.* A late piece of an old snapshot could wipe out newer records. So a copy takes a snapshot only if its own log does not have the last record in it.
+  - *Two ways to start.* A disk can spoil a file. So the last two snapshots are kept, and all of the log after the older one. The journal names each snapshot with its size and checksum. A file that it does not name, or another one under that name, is never read.
+  - *How much disk.* A machine keeps two snapshots, the journal and the released log since the older of them, and up to `--keep-mb` more of the released log for outside readers (1,024 if not given). A snapshot is taken for about each `--file-mb` of that log (64), and at most every `--snapshot-ms`. Most of a snapshot is reports: 80 bytes each, and `--keep-reports` for each trader (100,000), so up to 8 MB for a busy one. Both machines should get the same settings. Two things can add to that. When a machine finds its released log wrong, or gets a snapshot, it writes that log anew and keeps the old files in `R.old-N`: the first ones ever and the last ones. And when orders come faster than they can be copied, the journal can grow to about five times the orders that wait.
+  - *What was found on the way.* The released log survives a kill, so the thread that takes snapshots could be ahead of the program that had just started, and offered it a snapshot of records which that did not know to be final. The machine ended. `safe.py chaos` found it, after it had passed several times. The simulator could not: its machines had no released log of their own. Once they had one, it found that after a disk had lied the released log could keep old records that the journal had replaced, and nobody noticed. Now each one is compared.
+  - *What it costs.* A snapshot of a full book is large, and the copy that gets one is silent while it starts again with it. If both snapshots on a disk are bad, that machine refuses to start and needs a new disk. A new version of the program that reads snapshots differently can not go on from old ones, and the start of the log is gone. So change versions between two days, with new folders.
+
 *A late word from a disk that is gone.* A confirmation sent before the disk was replaced could arrive after the leader had learned that the new disk is empty. Then the leader took the old disk for back, and an order that was final could be replaced by another. Hundreds of thousands of random runs had not found it. `make every-order` runs the real code through every order of events within small limits, and found it in 7 seconds (`b0faabb`, fixed in `1711783`).
+
+*A disk that lied.* If a disk says that a vote is saved and a power cut takes it, a copy can win a term that already has a leader. Then one number and one term can belong to two different orders. Each copy took its own for the one of the other, for ever, and said nothing. The loss cannot be prevented, because no program can know that its disk forgot. The silence could be: each message of a leader now carries a running checksum of its log, and a copy whose log differs stops (`d8dce3e`).
+
+*A length that nobody checked.* A message between the machines had a checksum, but one wrong bit in its length made the other end wait for up to 64 MB. All that arrived meanwhile counted as a sign of life, so it was deaf for hours and nobody hung up. The length has a checksum of its own now (`0c87feb`).
 
 *A clock that was looked at twice.* A repair for a leader that hears nobody read the time twice in one step. On Linux the second time is always a little later, and the leader never went on alone. The pretend clock stood still within a step, so no simulation could see it. Now one of them moves at every look (`cc6a6e7`).
 
@@ -124,13 +137,13 @@ The price: each answer waits for the other copy. And both must run the same vers
 
 ## 10. Decisions run in a pretend world, and the tests are tested
 
-`node.hpp`, `sim*.hpp`. The worst bugs need several accidents in the right order, and real programs cannot repeat them. So the code that decides for the exchange and the two copies has no sockets, files or clocks. It gets a `World` with `now`, `send`, `wake_at`, `append` and `flush`. The simulator hands it a pretend one, where delays, losses, kills and power cuts follow a seed. A run that fails is cut down to a short list of faults.
+`node.hpp`, `sim*.hpp`. The worst bugs need several accidents in the right order, and real programs cannot repeat them. So the code that decides for the exchange and the two copies has no sockets, files or clocks. It gets a `World` with `now`, `send`, `wake_at`, `append` and `flush`, and a few more for snapshots. The simulator hands it a pretend one, where delays, losses, kills and power cuts follow a seed. A run that fails is cut down to a short list of faults.
 
-Tests that pass prove little, so three scripts plant bugs, one at a time, and see if a test fails. `tests/sim_planted.py` has 107 for the simulator itself, `tests/pair_bugs.py` 67 for the two copies, and `tests/safe_bugs.py` 41 for the exchange on top. The only results on record are from an earlier version of the second script, with 64 (`tests/pair_bugs.txt`): all noticed. CI does not run the three scripts. Some plants that reviewers got past the tests are in [how it was built](HOW-IT-WAS-BUILT.md#what-the-reviewers-found).
+Tests that pass prove little, so three scripts plant bugs, one at a time, and see if a test fails. `tests/sim_planted.py` has 140 for the simulator itself, `tests/pair_bugs.py` 97 for the two copies, 28 of them in how they forget, and `tests/safe_bugs.py` 68 for the exchange, on one machine and on two. The only results on record are from an earlier version of the second script, with 64 (`tests/pair_bugs.txt`): all noticed. CI does not run the three scripts. Some plants that reviewers got past the tests are in [how it was built](HOW-IT-WAS-BUILT.md#what-the-reviewers-found).
 
 What broke was the simulator itself. After one fix, a single random number chose both the moment when a machine died and what its disk lost, so most combinations never came up (`b7e232f`). A simulator can go blind like that and still report no failures, so bugs are planted in it too.
 
-The price: the recorder and the market data engine are not built this way, so the simulator does not cover them. They have unit tests and tests on the real programs. The pretend world has no full disks, no limit on how much a line carries, and no threads. So `tests/every_order.cpp` goes the other way for the two copies: small cases, but every order of events, on the same code ([8](#8-two-copies-and-a-witness-not-plain-raft)).
+The price: the recorder and the market data engine are not built this way, so the simulator does not cover them. They have unit tests and tests on the real programs. The pretend world has no limit on how much a line carries, and no threads. Its disks can be full, lie or go bad, and its clocks can jump, but its orders are never altered: that is left to TCP. So `tests/every_order.cpp` goes the other way for the two copies: small cases, but every order of events, on the same code ([8](#8-two-copies-and-a-witness-not-plain-raft)).
 
 ## The others, one line each
 
@@ -158,9 +171,12 @@ The price: the recorder and the market data engine are not built this way, so th
 ## Known weak places
 
 - The two copies cannot serve traders on another computer. Order ports and prices stay on the loopback interface (`venue_net.hpp`), and only the link between the copies takes an address.
-- With two copies, the whole log is in memory and is never trimmed. At 4 GB it takes no more orders.
+- With two copies, a machine holds orders for a copy that is away only up to `--behind-mb`, or half of `--max-mb` if that is less. A copy that was away for longer gets a snapshot. If orders come so fast that this fills up again while the snapshot is sent and read, it gets another one, and may never catch up. Give it more memory then.
+- A program that reads the released log from outside has to keep up. What is older than the last two snapshots stays only up to `--keep-mb`. A program that is further behind stops and says that a file is missing.
 - With two copies, only one batch is on its way at a time. If they wait for the disk, full speed depends on how many orders are waiting ([speed](TESTS-AND-SPEED.md#speed)).
 - A trader's program that hangs before its first login looks new when it wakes up, and wins over its replacement.
 - The live tests use a fake exchange that speaks only Kraken's format. The other three formats rest on unit tests and one recording.
 - No speed on this page was measured on Linux.
-- Power cuts were imitated. A drive that lies about what it saved was not tested.
+- Power cuts were imitated. A drive that lies about what it saved exists only in the simulator.
+- If a disk lies, a copy that forgot can still win an election against one that remembers, because the witness has no log to compare. The other copy could warn it. It does not.
+- Nothing limits how many orders one trader sends. A flood does not stop the others, but it fills the log.

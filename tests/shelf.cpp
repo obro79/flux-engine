@@ -1,0 +1,234 @@
+// What a machine of the exchange deletes (src/safe_files.hpp), on real files: old parts of the
+// released log and old snapshots. Too little fills the disk, too much and a start is not possible.
+// And whether it notices that its released log says something else than its journal.
+// And in which order all that reaches the disk, because no test can cut the power of a real one.
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <set>
+#include <string>
+#include <vector>
+
+// Every sync from here on is written down: which file or folder, and how large it was.
+struct Synced {
+  std::string name;
+  long long size;
+};
+inline std::vector<Synced> synced;
+inline void note_sync(int fd) {
+  char path[1024]{};
+#if defined(__APPLE__)
+  fcntl(fd, F_GETPATH, path);
+#else
+  if (readlink(("/proc/self/fd/" + std::to_string(fd)).c_str(), path, sizeof path - 1) < 0) return;
+#endif
+  struct stat s;
+  if (fstat(fd, &s)) return;
+  const std::string all = path;
+  synced.push_back({S_ISDIR(s.st_mode) ? "folder" : all.substr(all.rfind('/') + 1), S_ISDIR(s.st_mode) ? 0 : (long long)s.st_size});
+}
+inline int noted_fsync(int fd) { return note_sync(fd), fsync(fd); }
+#define fsync noted_fsync
+#if defined(__APPLE__)
+template <class... Rest>
+int noted_fcntl(int fd, int what, Rest... rest) {
+  if (what == F_FULLFSYNC) note_sync(fd);
+  return fcntl(fd, what, rest...);
+}
+#define fcntl noted_fcntl
+#else
+inline int noted_fdatasync(int fd) { return note_sync(fd), fdatasync(fd); }
+#define fdatasync noted_fdatasync
+#endif
+
+#include "safe_files.hpp"
+using namespace flux;
+
+namespace {
+constexpr u64 kSize = 1000;
+struct Folder {
+  std::string dir;
+  Folder() {
+    char name[] = "/tmp/flux-shelf-XXXXXX";
+    if (!mkdtemp(name)) fail("make a folder");
+    dir = name;
+  }
+  ~Folder() { std::filesystem::remove_all(dir); }
+  void log(u64 n) { write(log_path(dir, 'R', n), std::string(kSize, 'r')); }
+  // One of all up to record `seq`. The log goes on from it in file `file`.
+  static std::string snapshot(u64 seq, u64 file) {
+    const Place at{file, 0, seq, 0};
+    return std::string(sizeof(u32) + sizeof(u64), 'x') + std::string(bytes(at)) + "and more";
+  }
+  void write(const std::string& path, const std::string& all) {
+    const File f(path, O_RDWR | O_CREAT | O_TRUNC);
+    write_all(f.fd, all, path);
+  }
+  std::set<u64> logs() const {
+    const auto all = log_files(dir, 'R');
+    return {all.begin(), all.end()};
+  }
+  std::set<u64> snapshots() const {
+    const auto all = snapshot::all(dir, 'R');
+    return {all.begin(), all.end()};
+  }
+};
+std::set<u64> from_to(u64 a, u64 b) {
+  std::set<u64> all;
+  for (; a <= b; a++) all.insert(a);
+  return all;
+}
+// A copy that has just started with these records in its journal.
+struct Started : World {
+  pair::Pair node{0, {}};
+  explicit Started(const std::vector<i64>& times) {
+    pair::State s;
+    s.whose = 0;
+    std::string journal = pair::stored_form(pair::kState, pair::bytes_of(s));
+    for (u64 i = 0; i < times.size(); i++) {
+      Rec r{};
+      r.len = 8, r.kind = Frame, r.t = times[i];
+      const std::string data = std::string(bytes(r)) + "contents";
+      journal += pair::stored_form(i + 1, std::string(pair::bytes_of(pair::EntryHead{1, i + 1, pair::kFirstClient, u32(data.size())})) + data);
+    }
+    node.start(*this, journal);
+  }
+  i64 now() override { return 1; }
+  void send(NodeId, std::string_view) override {}
+  void wake_at(i64) override {}
+  void append(std::string_view) override {}
+  void flush() override {}
+};
+int bad = 0;
+void expect(bool ok, const char* what) {
+  printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+  bad += !ok;
+}
+}  // namespace
+
+int main() try {
+  for (u64 keep : {0, 3}) {
+    Folder f;
+    for (u64 n = 1; n <= 12; n++) f.log(n);
+    Shelf shelf(f.dir, keep * kSize);
+    shelf.reads = 12;
+    for (u64 seq : {200, 500, 800, 1000}) shelf.keep(seq, f.snapshot(seq, seq / 100));
+    expect(shelf.kept(500, 0, 1 << 20) == f.snapshot(500, 5) && shelf.kept(500, 3, 4) == f.snapshot(500, 5).substr(3, 4) && shelf.kept(501, 0, 9).empty(), "what was kept can be read again");
+    shelf.keep_only({0, 500, 800});
+    expect(f.snapshots() == std::set<u64>{500, 800, 1000}, "old snapshots go, and a newer one that the pair has not heard of stays");
+    expect(f.logs() == from_to(5 - keep, 12), keep ? "so much of the log stays for other readers" : "the log goes up to where the older snapshot needs it");
+    shelf.reads = 6;
+    shelf.keep_only({800, 1000});
+    expect(f.logs() == from_to(6 - keep, 12), "what our own repair service still reads stays");
+    shelf.reads = 12;
+    {
+      const Lock reader(f.dir, "", "", LOCK_SH);
+      shelf.keep_only({800, 1000});
+      expect(f.logs() == from_to(6 - keep, 12), "nothing goes while a new reader looks for its place");
+    }
+    shelf.keep_only({800, 1000});
+    expect(f.logs() == from_to(8 - keep, 12), "and it goes after that");
+  }
+  Folder f;
+  f.log(1), f.log(2);
+  Shelf shelf(f.dir, 0);
+  shelf.reads = 2;
+  shelf.keep_only({0});
+  expect(f.logs() == from_to(1, 2), "without a snapshot the whole log stays");
+
+  Folder g;
+  const Started before({100, 200, 300}), same({100, 200, 300, 400}), other({100, 200, 301});
+  {
+    LogWriter log(g.dir, 'R', 1 << 16);
+    while (log.seq() < 3) pair::add_released(log, before.node);
+  }
+  auto starts_again = [&](const Started& s, u64 happened) {
+    pair::Ahead ahead(g.dir, {}, 3);
+    try {
+      for (u64 i = 0; i <= happened; i++) ahead.look(s.node, i);
+    } catch (const StartAgain&) {
+      return true;
+    }
+    return false;
+  };
+  expect(!starts_again(same, 4), "a released log that was ahead is right");
+  expect(!starts_again(other, 2) && starts_again(other, 3), "another record came in the place of one that was released");
+
+  // The first snapshot was bad, so the start looked at it and did without. Then it is taken again.
+  Folder h;
+  Shelf again(h.dir, 0);
+  again.keep(500, std::string(300, 'b'));
+  again.kept(500, 0, 1 << 20);
+  const std::string good = h.snapshot(500, 5);
+  h.write(snapshot::path_of(h.dir, 'R', 0) + ".new", good);
+  put_in_place(snapshot::path_of(h.dir, 'R', 0) + ".new", snapshot::path_of(h.dir, 'R', 500));
+  expect(again.kept(500, 0, 1 << 20) == good, "a snapshot that was taken again is read, and not the one before under that name");
+
+  // Killed while it stored one from the other machine, each time another one.
+  for (u64 seq : {600, 700, 800}) h.write(snapshot::path_of(h.dir, 'R', seq) + ".new", "half");
+  const Shelf after(h.dir, 0);
+  int halves = 0;
+  for (auto& e : std::filesystem::directory_iterator(h.dir)) halves += e.path().extension() == ".new";
+  expect(!halves, "half a snapshot does not stay after a start");
+
+  // A machine that comes back again and again, and each time its released log is another one.
+  Folder old;
+  for (int n = 1; n <= 40; n++) {
+    const Started now({n * 1000 + 1, n * 1000 + 2});
+    pair::mend_released_log(old.dir, now.node, 1 << 16);
+    LogWriter log(old.dir, 'R', 1 << 16);
+    while (log.seq() < 2) pair::add_released(log, now.node);
+  }
+  int stay = 0;
+  for (auto& e : std::filesystem::directory_iterator(old.dir)) stay += e.path().filename().string().starts_with("R.old-");
+  expect(stay == 2 && std::filesystem::exists(old.dir + "/R.old-1"), "of the old released logs only the first and the last stay");
+
+  // The end of a part was on the disk before the next part had a name. So a bad place in it is damage,
+  // although no mark in the next one says so yet.
+  Folder j;
+  const std::string journal = j.dir + "/journal", piece = pair::stored_form(pair::kState, pair::bytes_of(pair::State{}));
+  pair::Part begins{};
+  {
+    pair::Journal w(journal, true, true);
+    w.add(piece), w.add(piece), w.add_part(pair::stored_form(pair::kPart, pair::bytes_of(begins))), w.write_out();
+  }
+  auto opens = [&] {
+    try {
+      return pair::Journal(journal, false, true).stored.size() > 2 * piece.size();
+    } catch (const std::exception&) {
+      return false;
+    }
+  };
+  expect(opens(), "a journal in two parts is read");
+  {
+    const File open(journal, O_RDWR);
+    if (pwrite(open.fd, "?", 1, off_t(piece.size() + 20)) != 1) fail("spoil it");
+  }
+  expect(!opens() && std::filesystem::exists(journal + "-2") && std::filesystem::file_size(journal) == 2 * piece.size(), "a bad place before the last part of a journal is damage, and nothing is cut");
+
+  // What says that something is safe comes after it on the disk.
+  auto in_order = [](const std::vector<Synced>& want) {
+    size_t n = 0;
+    for (auto& x : synced)
+      if (n < want.size() && x.name == want[n].name && x.size == want[n].size) n++;
+    return n == want.size();
+  };
+  Folder k;
+  synced.clear();
+  Shelf(k.dir, 0).keep(500, std::string(5000, 's'));
+  const std::string unnamed = snapshot::path_of("", 'R', 500).substr(1) + ".new";
+  expect(in_order({{unnamed, 5000}, {"folder", 0}}), "a snapshot is on the disk before it has its name, and then the name");
+  {
+    pair::Journal w(k.dir + "/journal", true, true);
+    synced.clear();
+    w.add("the end of a part"), w.add_part("next");
+    expect(in_order({{"journal", 17}}) && synced.size() == 1, "the end of a part of the journal is on the disk before the next one begins");
+    w.flush();
+    expect(in_order({{"journal", 17}, {"journal-2", 4}, {"folder", 0}}), "then the next part, and its name before anything is promised");
+  }
+  return bad != 0;
+} catch (const std::exception& e) {
+  return printf("FAIL %s\n", e.what()), 1;
+}

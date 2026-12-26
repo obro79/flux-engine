@@ -84,7 +84,7 @@ BUGS = [
         "if (t.sent < t.reports.forgotten()) {",
         "t.sent = std::max(t.sent, t.reports.forgotten());\n      if (false) {",
     ),
-    ("a trader far behind gets only slices", VENUE, "2 * (t.reports.size() - std::exchange(t.seen, t.reports.size()))", "0"),
+    ("a trader far behind gets only slices", VENUE, "const u64 slice = std::max<u64>(256, 2 * (t.reports.size() - std::exchange(t.seen, t.reports.size())));", "const u64 slice = 256;"),
     ("which changes are held is left out", VENUE, "io(session_), io(first_), io(last_);", "io(session_), io(last_);"),
     ("answers with a change it no longer has", VENUE, "ask.first < first_) {", "ask.first + 1 < first_) {"),
     ("the log is not on the disk before the snapshot", SNAP, "  full.save(0, full.size(), full.fd());\n", ""),
@@ -155,8 +155,8 @@ BUGS = [
     (
         "a failed snapshot counts",
         SNAP,
-        "        save(dir_, name_, {before, state_of(venue_), state_of(repair_)}, step_);\n        older_ = std::exchange(saved_, before);",
-        "        older_ = std::exchange(saved_, before);\n        save(dir_, name_, {before, state_of(venue_), state_of(repair_)}, step_);",
+        "        const Written w = save(dir_, name_, {before, state_of(venue_), state_of(repair_), {}}, step_);\n        older_ = std::exchange(saved_, before);",
+        "        older_ = std::exchange(saved_, before);\n        const Written w = save(dir_, name_, {before, state_of(venue_), state_of(repair_), {}}, step_);",
     ),
     (
         "a failed snapshot keeps its room",

@@ -3,6 +3,7 @@
     python3 tests/safe.py                       every test
     python3 tests/safe.py kill --kills 100      the ones you name
     python3 tests/safe.py --store memory        the same without disk syncs
+    python3 tests/safe.py chaos --small         with machines that keep little, so they forget all the time
     python3 tests/safe.py speed --rounds 5      against the exchange on one machine, in turn
 
 Three traders and a price follower stand outside. They are written from the message
@@ -193,6 +194,66 @@ def full(rig, rnd):
     return {"takeovers_when_full": 2}
 
 
+def disk_full(rig, rnd):
+    """The disk of the leading machine is full while everybody trades. It stops and says so, the other
+    one goes on, and once there is room it comes back."""
+    rig.trade(rnd)
+    rig.rest(0.5)
+    small = 1 - rig.led_agreed()
+    rig.signal(small, KILL)
+    # As much as --file-mb. A file of the released log is as large as that, and a part of the journal a little larger.
+    rig.start(small, room=16 << 20)
+    rig.whole()
+    rig.signal(1 - small, KILL)
+    rig.wait("the small one to lead", lambda: rig.leader() == small)
+    rig.start(1 - small)
+    rig.whole()
+    rig.wait("the disk to be full", lambda: rig.up[small].poll() is not None, 60)
+    before = now()
+    said = (rig.dir / f"stderr{small}").read_text().splitlines()[-1]
+    assert rig.up[small].returncode == 1 and "write journal" in said, f"it does not say why it stopped: {said}"
+    ms = first_answer(rig, before)
+    rig.rest(0.5)
+    rig.start(small)
+    rig.whole()
+    return {"it_said": said, "back_after_ms": round(ms), **rig.finish()}
+
+
+def wild(rig, rnd):
+    """One trader's program has gone wild. It sends orders and cancels as fast as it can, 50,000 at a time.
+    The others go on trading, also when the leader dies in the middle of that."""
+    rig.trade(rnd)
+    rig.rest(0.5)
+    command = [rig.build / "venue_client", "--role", "load", "--trader", 19, "--seed", 9, "--window", 50_000]
+    command += ["--count", 10**9, "--most", 200_000, *rig.client_ports()]
+    rig.loads.append(subprocess.Popen([str(x) for x in command], stderr=rig.errors[3]))
+
+    def longest_wait(seconds):
+        """Of the three traders, the longest time without an answer."""
+        end, had = time.monotonic() + seconds, [t.answered for t in rig.crowd]
+        since, worst = [time.monotonic()] * 3, 0
+        while time.monotonic() < end:
+            rig.rest(0.005)
+            for i, t in enumerate(rig.crowd):
+                worst = max(worst, time.monotonic() - since[i])
+                if t.answered != had[i]:
+                    had[i], since[i] = t.answered, time.monotonic()
+        return round(worst * 1000)
+
+    waited = longest_wait(2)
+    old, before = rig.led_agreed(), now()
+    rig.signal(old, KILL)
+    ms = first_answer(rig, before)
+    rig.start(old)
+    after = longest_wait(1)
+    assert max(waited, after) < 1000, f"one wild trader stops all the others: they waited {waited} and {after} ms"
+    facts = rig.finish()
+    log = venue.COMMAND.iter_unpack((rig.dir / "truth0/truth.commands").read_bytes())
+    facts["of_the_wild_one"] = sum(c[6] == 19 for c in log)
+    assert facts["of_the_wild_one"] > facts["commands"] / 4, f"that was not wild: {facts}"
+    return {"others_waited_ms": waited, "back_after_ms": round(ms), "then_waited_ms": after, **facts}
+
+
 def synced(rig, rnd):
     """What was synced is never thrown away as if it had not been. The pair used --store memory before, and
     then somebody starts a second program with that by mistake. After that both computers restart."""
@@ -376,11 +437,164 @@ def chaos(rig, rnd, seconds=30):
     return {"faults": faults, **rig.finish()}
 
 
-ALL = (kill, stocks, version_1, crowd, freeze, cut, witness, together, chaos, power, no_power, synced, full, swapped)
+def size_of(folder):
+    """Bytes on the disk in the folder of one machine. Files come and go meanwhile."""
+    total = 0
+    for p in folder.rglob("*"):
+        try:
+            total += p.stat().st_blocks * 512
+        except FileNotFoundError:
+            pass
+    return total
+
+
+def memory_of(rig, i):
+    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(rig.up[i].pid)], capture_output=True, text=True).stdout)
+
+
+def forget(rig, rnd, times=6):
+    """The machines keep little, and one is away for longer than that, with its disk or without. While
+    trading goes on it gets a snapshot and the rest, and then the other one is killed. The files and the memory
+    of a machine stop growing."""
+    rig.trade(rnd)
+    rig.rest(3)
+    oldest = lambda i: min(int(p.stem[2:]) for p in (rig.dir / str(i)).glob("R-*.log"))  # noqa: E731
+    newest = lambda i: max(int(p.stem[2:]) for p in (rig.dir / str(i)).glob("R-*.snapshot"))  # noqa: E731
+    disk, memory = [], []
+    for n in range(times):
+        old = rig.led_agreed()
+        rig.signal(old, KILL)
+        options = rig.lose(old, rnd) if n % 2 else []
+        behind = newest(1 - old)
+        rig.wait("the other one to go on alone", lambda old=old: rig.leader() == 1 - old)
+        # What is not in the last two snapshots is needed. So after four new ones this machine lacks something.
+        rig.wait("new snapshots", lambda old=old, b=behind: newest(1 - old) > b + 40_000, 60)
+        taken = rig.snapshots_taken_over()
+        rig.start(old, *options)
+        rig.wait("it to take a snapshot", lambda t=taken: rig.snapshots_taken_over() > t)
+        rig.whole()
+        rig.rest(rnd.uniform(0, 0.5))
+        disk.append(max(size_of(rig.dir / str(i)) for i in range(2)) >> 20)
+        memory.append(max(memory_of(rig, i) for i in range(2)) >> 10)
+    assert min(oldest(i) for i in range(2)) > 10, "no old file was deleted"
+    assert max(disk) < 120, f"the files of a machine take {disk} MB"
+    parts = [int(pair.newest_journal(rig.dir / str(i)).name[8:] or 1) for i in range(2)]
+    assert min(parts) > 1 and max(parts) > 5, f"the journals go on in one file: parts {parts}"  # A new disk counts from 1 again.
+    assert memory[-1] < memory[1] * 1.5, f"the memory of a machine grows: {memory} MB"
+    records = min(newest(i) for i in range(2))
+    assert records * 100 > 2 * (16 << 20), f"{records} records would have fitted in memory"  # At least 100 bytes each, see --max-mb below.
+    return {"times_away": times, "records": records, "snapshots_taken_over": rig.snapshots_taken_over(), "disk_mb": disk, "memory_mb": memory, **rig.finish()}
+
+
+def half_way(rig, rnd, times=3):
+    """A machine that was away for long is killed again and again while it takes the snapshot and starts with
+    it. Once it is back, the other one is killed at once. The log is far smaller than --behind-mb, and
+    the machine that is alone goes on trading all the same. Nothing half done stays on the disks."""
+    rig.trade(rnd)
+    rig.rest(2)
+    newest = lambda i: max(int(p.stem[2:]) for p in (rig.dir / str(i)).glob("R-*.snapshot"))  # noqa: E731
+    kills = halves = 0
+    for _ in range(times):
+        old = rig.led_agreed()
+        rig.signal(old, KILL)
+        behind, folder = newest(1 - old), rig.dir / str(old)
+        # More than fits in memory, at 100 bytes and more for each.
+        rig.wait("new snapshots", lambda old=old, b=behind: newest(1 - old) > b + 160_000, 60)
+        for n in range(8):
+            rig.start(old)
+            end, fuse = time.monotonic() + rnd.uniform(0.02, 0.6), rnd.uniform(0, 0.02)
+            while time.monotonic() < end and n % 2:  # Every second time as soon as a snapshot is being stored.
+                if any(folder.glob("*.snapshot.new")):
+                    end = time.monotonic() + fuse * (n % 4 // 2)
+                    break
+            time.sleep(max(0, end - time.monotonic()))
+            rig.archive.scan()
+            rig.signal(old, KILL)
+            halves += any(folder.glob("*.snapshot.new"))
+            kills += 1
+            rig.look()
+        rig.start(old)
+        rig.whole()
+        before = now()
+        rig.signal(1 - old, KILL)
+        first_answer(rig, before)
+        rig.start(1 - old)
+        rig.whole()
+    # A kill can come before it says that it took one. But then its released log has a hole, and is written anew.
+    jumps = sum((rig.dir / f"stderr{i}").read_text().count("Wrote it again from the journal") for i in range(2))
+    assert jumps >= times, "it came back without a snapshot, so this tests nothing"
+    assert not any("does not fit" in (rig.dir / f"stderr{i}").read_text() for i in range(2)), "orders were refused while one machine was away"
+    facts = rig.finish()
+    for i in range(2):
+        left = [p.name for p in (rig.dir / str(i)).iterdir() if p.name.endswith(".snapshot.new")]
+        kept = [p.name for p in (rig.dir / str(i)).glob("R.old-*")]
+        assert len(left) <= 1 and len(kept) <= 2, f"machine {i} keeps {left} and {kept}"
+    return {"kills": kills, "with_half_a_file": halves, "snapshots_taken_over": jumps, **facts}
+
+
+def rewritten(rig, rnd):
+    """Two of the three disks lose the last orders, although they had said that they have them. The third
+    machine has them, in its journal and in its released log. The two go on without it and put
+    others in their place. Nobody can save the old ones. But when the third is back it has to notice that
+    its released log says something else, and write it again."""
+
+    def orders(who, n):
+        client = [rig.build / "venue_client", "--role", "load", "--trader", who, "--seed", who, "--window", 200, "--count", n]
+        subprocess.run([str(x) for x in [*client, *rig.client_ports()]], check=True, stdout=subprocess.DEVNULL, timeout=60)
+
+    def stop(*machines):
+        for i in machines:
+            rig.signal(i, KILL)
+
+    orders(10, 20_000)
+    rig.whole()
+    odd = rig.led()
+    others = (1 - odd, 2)
+    for i in others:  # One after the other, so that `odd` goes on leading in the same term.
+        stop(i)
+        shutil.copytree(rig.dir / str(i), rig.dir / f"before{i}")
+        rig.start(i)
+        rig.rest(1)
+        rig.whole()
+    assert rig.led() == odd, "the lead went over, so this is another story"
+    orders(11, 5_000)
+    stop(0, 1, 2)
+    for i in others:
+        shutil.rmtree(rig.dir / str(i))
+        (rig.dir / f"before{i}").rename(rig.dir / str(i))
+        rig.start(i)
+    rig.wait("the two to go on", lambda: rig.leader() == 1 - odd)
+    orders(12, 10_000)
+    rig.start(odd)
+    rig.whole()
+    orders(13, 1_000)
+    rig.whole()
+    time.sleep(0.5)  # For the last release to get there.
+    said = (rig.dir / f"stderr{odd}").read_text()
+    for i in range(3):
+        rig.signal(i, signal.SIGTERM)
+    for p in rig.up.values():
+        assert p.wait(20) == 0, rig.log()
+    logs = [(rig.audit(i).dir / "truth.commands").read_bytes() for i in range(2)]
+    assert logs[0] == logs[1], "the released logs of the two machines differ"
+    assert "found other records in its released log" in said, "it did not notice, so this tests nothing"
+    return {"commands": len(logs[0]) // venue.COMMAND.size}
+
+
+ALL = (kill, stocks, version_1, crowd, freeze, cut, witness, together, chaos, forget, half_way, rewritten, power, no_power, synced, full, swapped)
+ALL += (disk_full, wild)
 TESTS = {test.__name__: test for test in ALL}
 # The others are run either way. A kill of all three at once is the harder test without syncs.
 STORE = dict(power="disk", swapped="disk", together="memory", no_power="memory", synced="memory", full="memory")
-MORE = {"full": ["--max-mb", 2]}  # Options for both machines.
+MORE = {  # Options for both machines.
+    "full": ["--max-mb", 2],
+    "half_way": ["--file-mb", 1, "--keep-mb", 4, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
+    "forget": ["--file-mb", 1, "--keep-mb", 4, "--behind-mb", 2, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
+}
+
+# For --small: the same, but for --keep-changes. Our follower asks now and then and uses no snapshots of
+# prices. When all machines die at once it would find that what it missed is gone.
+SMALL = [x for i, x in enumerate(MORE["forget"]) if "--keep-changes" not in MORE["forget"][max(0, i - 1) : i + 1]]
 
 
 def watched(build):
@@ -458,6 +672,7 @@ if __name__ == "__main__":
     parser.add_argument("--store", choices=["disk", "memory"], default="disk")
     parser.add_argument("--build", type=Path, default=venue.BUILD)
     parser.add_argument("--rounds", type=int, default=5, help="for speed")
+    parser.add_argument("--small", action="store_true", help="the machines forget as fast as in `forget`, in every test")
     parser.add_argument("--keep", action="store_true", help="keep each run's files")
     options = parser.parse_args()
     resource.setrlimit(resource.RLIMIT_NOFILE, (4096, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
@@ -470,7 +685,7 @@ if __name__ == "__main__":
             print(json.dumps({"test": name, "skipped": "only macOS can tell what was synced"}), flush=True)
             continue
         build = watched(options.build) if name == "power" else options.build
-        rig = Rig(build, STORE.get(name, options.store), more=MORE.get(name, ()))
+        rig = Rig(build, STORE.get(name, options.store), more=MORE.get(name, SMALL if options.small else ()))
         more = {"times": options.kills} if name == "kill" else {}
         try:
             result = TESTS[name](rig, random.Random(options.seed), **more)

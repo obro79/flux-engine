@@ -1,0 +1,200 @@
+// Two copies and a witness that forget (src/pair.hpp, rules 8 and 9), in a small exact world without
+// chance: what a machine still holds on to when the other one is gone for long, dies in the middle of
+// a snapshot, or gets a bad one. The random runs ask if a record is lost. This asks if anything is
+// kept for ever, or stops, for no good reason.
+#include <cstdio>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+
+#include "pair.hpp"
+using namespace flux;
+using pair::Pair;
+
+namespace {
+constexpr i64 kMs = 1'000'000;
+struct Town {
+  struct Machine : World {
+    Town* town = nullptr;
+    NodeId id = 0;
+    std::unique_ptr<Pair> pair;
+    std::deque<std::string> parts{""};
+    std::map<u64, std::string> snapshots;
+    std::vector<u64> needed;  // What the pair last said that it needs.
+    i64 due = INT64_MAX;
+    size_t most = 0;  // The most bytes of storage there ever were.
+    i64 now() override { return town->time; }
+    void send(NodeId to, std::string_view text) override { town->sent.push_back({id, to, std::string(text)}); }
+    void wake_at(i64 t) override { due = t; }
+    void append(std::string_view r) override { parts.back() += r, most = std::max(most, stored()); }
+    void flush() override {}
+    void append_part(std::string_view first) override { parts.emplace_back(first), most = std::max(most, stored()); }
+    void keep_parts(size_t n) override {
+      while (parts.size() > n) parts.pop_front();
+    }
+    void keep(u64 seq, std::string_view whole) override { snapshots[seq] = whole; }
+    std::string kept(u64 seq, size_t from, size_t many) override {
+      auto s = snapshots.find(seq);
+      return s == snapshots.end() || from >= s->second.size() ? "" : s->second.substr(from, many);
+    }
+    void keep_only(const std::vector<u64>& all) override {
+      needed = all;
+      std::erase_if(snapshots, [&](auto& s) { return std::find(all.begin(), all.end(), s.first) == all.end(); });
+    }
+    size_t stored() const {
+      size_t n = 0;
+      for (auto& p : parts) n += p.size();
+      return n;
+    }
+  };
+  struct Letter {
+    NodeId from, to;
+    std::string text;
+  };
+  pair::Config config;
+  Machine m[3];
+  std::vector<Letter> sent;
+  i64 time = 1'000 * kMs;
+  u64 made = 0;
+  std::function<bool(const Letter&)> lost = [](const Letter&) { return false; };
+
+  explicit Town(const pair::Config& c) : config(c) {
+    for (NodeId i = 0; i < 3; i++) m[i].town = this, m[i].id = i, boot(i);
+    go(1000);
+  }
+  void boot(NodeId i) {
+    std::string all;
+    for (auto& p : m[i].parts) all += p;
+    m[i].pair = std::make_unique<Pair>(i, config);
+    m[i].pair->start(m[i], all);
+  }
+  void kill(NodeId i) { m[i].pair.reset(), m[i].due = INT64_MAX; }
+  // Each step takes 1 ms, and so does each message.
+  void step() {
+    time += kMs;
+    for (auto& l : std::exchange(sent, {}))
+      if (m[l.to].pair && !lost(l)) alive(l.to, [&](Pair& p) { p.receive(m[l.to], l.from, l.text); });
+    for (NodeId i = 0; i < 3; i++)
+      if (m[i].pair && m[i].due <= time) m[i].due = INT64_MAX, alive(i, [&](Pair& p) { p.wake(m[i]); });
+  }
+  void alive(NodeId i, const std::function<void(Pair&)>& f) {
+    try {
+      f(*m[i].pair);
+    } catch (const StartAgain&) {
+      boot(i);
+    }
+  }
+  void go(int steps) {
+    while (steps--) step();
+  }
+  int leader() {
+    for (int i : {0, 1})
+      if (m[i].pair && m[i].pair->role() == Pair::Leader) return i;
+    return -1;
+  }
+  // One more record of so many bytes. False if it was not taken.
+  bool put(size_t bytes) {
+    const int i = leader();
+    const bool good = i >= 0 && m[i].pair->put_forward(m[i], pair::kFirstClient, made + 1, std::string(bytes, 'x'));
+    return made += good, good;
+  }
+  void snapshot(NodeId i, size_t bytes) {
+    const u64 seq = m[i].pair->released();
+    if (seq <= m[i].pair->begin() || m[i].snapshots.contains(seq)) return;
+    const std::string s(bytes, char('a' + seq % 26));
+    m[i].keep(seq, s), m[i].pair->have_snapshot(m[i], seq, s.size(), crc32(s.data(), s.size()));
+  }
+  // Orders for so many ms, and a snapshot on each machine that is up after every 50. How many were not taken.
+  u64 trade(int ms, size_t bytes = 100) {
+    u64 refused = 0;
+    for (int t = 1; t <= ms; t++) {
+      refused += !put(bytes), step();
+      for (NodeId i : {0u, 1u})
+        if (t % 50 == 0 && m[i].pair) snapshot(i, 5000);
+    }
+    return refused;
+  }
+};
+int bad = 0;
+void expect(bool ok, const char* what) {
+  printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+  bad += !ok;
+}
+pair::Config small() {
+  pair::Config c;
+  c.keep_bytes = 0, c.part_bytes = 4000, c.piece = 1000;
+  return c;
+}
+
+// The log holds less than is kept for a copy that is away. Then it must be let go of all the same,
+// or no order is taken until that copy is back.
+void a_full_log_forgets() {
+  auto c = small();
+  c.max_bytes = 40'000, c.keep_bytes = 1 << 30;
+  Town t(c);
+  t.kill(1);
+  t.go(500);
+  expect(t.leader() == 0 && t.trade(3000) == 0, "a machine that is alone for long goes on taking orders, however little memory it has");
+  t.boot(1);
+  t.trade(1000), t.go(500);
+  expect(!t.m[0].pair->alone() && t.m[1].pair->released() == t.made, "and the other one gets a snapshot and the rest");
+}
+// The other copy dies in the middle of a snapshot and does not come back. That snapshot, and the
+// files that go with it, must not stay for the rest of the day.
+void half_a_snapshot_is_let_go() {
+  Town t(small());
+  t.kill(1);
+  t.go(500), t.trade(500);
+  int pieces = 0;
+  t.lost = [&](const Town::Letter& l) { return pair::Say(l.text[0]) == pair::Say::Snapshot && ++pieces > 2; };
+  t.boot(1);
+  for (int i = 0; i < 1000 && pieces < 3; i++) t.step();
+  t.kill(1);
+  const u64 then = t.m[0].pair->released();
+  t.trade(1000);
+  bool old = false;
+  for (u64 seq : t.m[0].needed) old |= seq && seq <= then;
+  expect(pieces >= 3 && !old && t.m[0].snapshots.size() <= 2, "a snapshot that was half sent to a machine that then died is let go");
+}
+// The newest snapshot of the leader has gone bad on its disk, and nobody knows. The other copy
+// finds out when it has all of it. The next one must do.
+void a_bad_snapshot_is_not_sent_for_ever() {
+  auto c = small();
+  c.keep_bytes = 1 << 30;  // So there is room to wait for it.
+  Town t(c);
+  t.trade(300);
+  t.kill(1);
+  t.go(500), t.trade(300);
+  t.kill(0), t.boot(0);  // Now it has forgotten what the other one lacks.
+  t.go(1000);
+  t.m[0].snapshots.rbegin()->second[2500] ^= 1;
+  t.boot(1);
+  t.trade(2000), t.go(500);
+  expect(t.leader() == 0 && !t.m[0].pair->alone() && t.m[1].pair->released() == t.made, "after a bad snapshot the other machine gets the next one");
+}
+// More orders come than can be copied, for long. The storage must begin new parts all the same.
+void too_many_orders_do_not_fill_the_disk() {
+  auto c = small();
+  c.max_bytes = 12 << 20, c.part_bytes = 1 << 20;
+  Town t(c);
+  size_t bytes = 0;
+  for (int ms = 1; ms <= 400; ms++) {
+    for (int i = 0; i < 20; i++) bytes += t.put(100'000) * 100'000;
+    t.step();
+    if (ms % 10 == 0) t.snapshot(0, 5000), t.snapshot(1, 5000);
+  }
+  printf("     %zu MB of orders, at most %zu and %zu MB of storage\n", bytes >> 20, t.m[0].most >> 20, t.m[1].most >> 20);
+  expect(bytes > size_t(150) << 20 && t.m[0].most < size_t(100) << 20, "with more orders than can be copied the storage does not grow for ever");
+}
+}  // namespace
+
+int main() try {
+  a_full_log_forgets();
+  half_a_snapshot_is_let_go();
+  a_bad_snapshot_is_not_sent_for_ever();
+  too_many_orders_do_not_fill_the_disk();
+  return bad != 0;
+} catch (const std::exception& e) {
+  return printf("FAIL %s\n", e.what()), 1;
+}

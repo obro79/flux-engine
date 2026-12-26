@@ -50,6 +50,13 @@ inline void sync_disk(int fd) {
 #endif
   if (fsync(fd)) fail("sync to disk");
 }
+inline void write_all(int fd, std::string_view text, const std::string& path) {
+  while (!text.empty()) {
+    const ssize_t n = write(fd, text.data(), std::min<size_t>(text.size(), 1 << 30));  // macOS takes less than 2 GB at once.
+    if (n < 0 && errno != EINTR) fail("write " + path);
+    text.remove_prefix(size_t(std::max<ssize_t>(n, 0)));
+  }
+}
 // An open file, closed however we leave. Makes its folder too, if it may make the file.
 struct File {
   int fd;

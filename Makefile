@@ -35,7 +35,7 @@ $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp tests/*.hpp)
 $(OUT)/%: live/%.cpp $(wildcard src/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-TESTS := unit threads crashes match feed snapshot snapshot_files pair_node
+TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node
 HELPERS := pair_load pair_reader look
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
@@ -47,7 +47,7 @@ tsan:
 # The failure simulator: checks itself, then the pair, then the exchange, then one on the other.
 sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed $(OUT)/sim_safe
 	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000 && $(OUT)/sim_safe --runs 3000
-# Every order of events, for small cases of the pair's rules. With 4 cores and 3 GB it takes under 2 minutes.
+# Every order of events, for small cases of the pair's rules. With 4 cores and 5 GB it takes about 3 minutes.
 every-order: $(OUT)/every_order
 	$(OUT)/every_order
 # Breaks the simulator one line at a time. Its own test has to notice each time.

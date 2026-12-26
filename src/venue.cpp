@@ -59,11 +59,9 @@ struct Real : World {
 
 // Rebuilds everything from the whole log and writes it out, for tests to compare.
 // Then does the same from each snapshot and the rest of the log. All must agree.
+// If the start of the log is gone, all of this begins with the oldest snapshot instead.
 void audit(const std::string& dir, const std::string& out, u64 reports_kept, size_t changes_kept) {
   const Lock reading(dir, "", "", LOCK_SH);  // Nobody may delete files meanwhile.
-  std::vector<Md> md;
-  std::vector<Event> events;
-  Matcher again;
   const char name = log_files(dir, 'R').empty() ? 'V' : 'R';  // R: the released log of a pair.
   auto open = [&](const char* what) {
     FILE* f = fopen((out + what).c_str(), "wb");
@@ -83,48 +81,54 @@ void audit(const std::string& dir, const std::string& out, u64 reports_kept, siz
     return log.seq();
   };
   FILE *all = open(".commands"), *changes = open(".md"), *reports = open(".reports"), *levels = open(".book");
+  struct Both {
+    VenueNode venue;
+    RepairNode repair;
+    std::string state() { return snapshot::state_of(venue) + snapshot::state_of(repair); }
+    void take(const snapshot::Saved& s) { snapshot::put_into(venue, s.venue), snapshot::put_into(repair, s.repair); }
+  };
+  const Both nothing{VenueNode(kMaxOrders, reports_kept), RepairNode(changes_kept)};
+  const auto snapshots = snapshot::all(dir, name);
+  size_t unused = 0;
+  std::map<u64, snapshot::Saved> good;
+  for (u64 seq : snapshots) try {
+      good.emplace(seq, snapshot::load(dir, name, seq));
+    } catch (const std::exception& e) {  // No start would use it either.
+      fprintf(stderr, "the snapshot at record %llu is not used: %s\n", (unsigned long long)seq, e.what()), unused++;
+    }
   VenueNode venue;
+  RepairNode again;
+  Place begin;
+  if (const auto files = log_files(dir, name); !files.empty() && (files.front() > 1 || !map_log(log_path(dir, name, 1)).word(0))) {
+    if (good.empty()) throw std::runtime_error("the start of the log is gone, and there is no snapshot that it goes on from");
+    begin = good.begin()->second.at;
+    snapshot::put_into(venue, good.begin()->second.venue), snapshot::put_into(again, good.begin()->second.repair);
+  }
   const i64 began = now_ns();
-  const u64 commands = replay(venue, nullptr, {}, ~u64(0));
+  const u64 commands = replay(venue, nullptr, begin, ~u64(0));
   const double seconds = double(now_ns() - began) / 1e9;
-  LogReader second(dir, name);
+  LogReader second(dir, name, begin);
   Rec r;
   const char* p;
   while (second.seq() < commands && second.next(r, p)) {
     Command c = command_in(r, p);
     fwrite(&c, sizeof c, 1, all);
     if (is_session_mark(c)) continue;
-    events.clear(), md.clear();
-    again.apply(c, events);
-    add_market_data(events, c.t, md);
-    fwrite(md.data(), sizeof(Md), md.size(), changes);
+    again.follow(c);
+    fwrite(again.last_changes().data(), sizeof(Md), again.last_changes().size(), changes);
   }
   for (u16 t = 1; t < kTraders; t++)
     for (auto& x : venue.reports(t)) fwrite(&x, sizeof x, 1, reports);
   venue.book().each_level_from(0, [&](u16 stock, u8 s, u32 price, u64 qty, u32) { return fprintf(levels, "%u %u %u %llu\n", stock, s, price, (unsigned long long)qty) > 0; });
   for (FILE* f : {all, changes, reports, levels}) fclose(f);
 
-  struct Both {
-    VenueNode venue;
-    RepairNode repair;
-    std::string state() { return snapshot::state_of(venue) + snapshot::state_of(repair); }
-  };
-  const Both nothing{VenueNode(kMaxOrders, reports_kept), RepairNode(changes_kept)};
-  const auto snapshots = snapshot::all(dir, name);
-  size_t unused = 0;
   Both whole = nothing;
-  if (!snapshots.empty()) replay(whole.venue, &whole.repair, {}, commands);
-  for (u64 seq : snapshots) {
+  if (begin.seq) whole.take(good.begin()->second);
+  if (!snapshots.empty()) replay(whole.venue, &whole.repair, begin, commands);
+  for (auto& [seq, saved] : good) {
     if (seq > commands) continue;  // Made since we began.
-    snapshot::Saved saved;
-    try {
-      saved = snapshot::load(dir, name, seq);
-    } catch (const std::exception& e) {  // No start would use it either.
-      fprintf(stderr, "the snapshot at record %llu is not used: %s\n", (unsigned long long)seq, e.what()), unused++;
-      continue;
-    }
     Both jumped = nothing, same = whole;
-    snapshot::put_into(jumped.venue, saved.venue), snapshot::put_into(jumped.repair, saved.repair);
+    jumped.take(saved);
     replay(jumped.venue, &jumped.repair, saved.at, commands);
     // What was forgotten before the snapshot can not be compared: perhaps we keep more now.
     same.venue.forget_as(jumped.venue), same.repair.forget_as(jumped.repair);

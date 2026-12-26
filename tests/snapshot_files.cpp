@@ -370,9 +370,10 @@ void another_version() {
   CHECK(snapshot::newest(m.dir, 'V'));
   const std::string path = snapshot::path_of(m.dir, 'V', kFile);
   std::string text = read_file(path);
-  text[1]++;
-  const u32 sum = crc32(text.data(), text.size() - sizeof sum);
-  write_file(path, text.replace(text.size() - sizeof sum, sizeof sum, bytes(sum)));
+  const u32 size = 4;  // The checksum is in front, and then the version.
+  text[size + 1]++;
+  const u32 sum = crc32(text.data() + size, text.size() - size);
+  write_file(path, text.replace(0, size, bytes(sum)));
   CHECK(!snapshot::newest(m.dir, 'V'));
 }
 }  // namespace

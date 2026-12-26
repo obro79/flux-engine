@@ -190,6 +190,13 @@ class VenueNode : public Node {
   // also when a machine with a slower clock takes over. Sessions rely on that:
   // they are named by it.
   i64 next_time(World& w, i64 after = 0) { return newest_t_ = std::max({w.now(), newest_t_ + 1, after + 1}); }
+  // For a session, whose name must be new. A disk that lied may have lost the mark of the last
+  // one, and after a power cut the clock may stand anywhere. Then one more than the log says is
+  // the name that was used before, and a follower would take the two sessions for one.
+  i64 new_name(World& w, i64 after = 0) {
+    const i64 t = next_time(w, after);
+    return newest_t_ = t == w.now() ? t : t + w.now() % 1'000'000'000;
+  }
   void tell(World& w, NodeId to, u16 who, What what, Why why) {
     const Trader& t = trader_[who];
     const u64 gone = t.reports.forgotten();
@@ -223,7 +230,7 @@ class VenueNode : public Node {
   bool keeps(NodeId from, const Command& c) const { return logged_in(from, c) || (c.trader < kTraders && trader_[c.trader].asks == from); }
   void start(World& w, std::string_view stored) override {
     each_command(stored, [&](const Command& c) { restore(c); });
-    put_forward(w, session_mark(next_time(w)));
+    put_forward(w, session_mark(new_name(w)));
     w.flush();  // So the next start knows this name and takes a higher one, whatever its clock says.
   }
   void receive(World& w, NodeId from, std::string_view message) override {
@@ -326,6 +333,7 @@ class RepairNode : public Node {
     for (auto& m : md_) keep(m);
   }
   u64 changes() const { return last_; }
+  const std::vector<Md>& last_changes() const { return md_; }  // Those of the last order. A mark makes none.
   // As in VenueNode.
   template <class Io>
   void carry(Io& io) {
