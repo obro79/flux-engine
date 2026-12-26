@@ -221,8 +221,8 @@ class Rig:
                 assert p.returncode == -KILL, f"machine {i} died by itself: {self.log()}"
                 self.start(i)
 
-    def trade(self, rnd, loads=2, stocks=5, load_stocks=100, most=20_000):
-        """Three traders of our own, and more load from the C++ client."""
+    def trade(self, rnd, loads=2, stocks=5, load_stocks=10_000, most=20_000):
+        """Three traders of our own, and more load from the C++ client. All in thousands of stocks."""
         Trader.heard = {}
         self.crowd = [Trader(self.ports, 1 + i, rnd.randint(1, 10**6), 10**9, stocks) for i in range(3)]
         for t in self.crowd:

@@ -107,6 +107,8 @@ REAL = [
     ("one name for the new disks of all starts", PROGRAM, "config.blank = u64(random()) << 32 | random()", "config.blank = 1", "blank"),
     ("refuses without a word", SOCKETS, "    fprintf(stderr, \"pair %u: refused", "    if (false) fprintf(stderr, \"pair %u: refused", "big"),
     ("says every time that it refused something", SOCKETS, "if (now() - complained_ < 1'000'000'000) return void(unsaid_++);", "", "big"),
+    ("forgets at a restart what it had released", PROGRAM, "    node.known_released(log->seq());\n", "", "lied"),
+    ("does not look at the version", SOCKETS, "if (hello.version != kVersion) return", "if (false) return", "refusals"),
     ("no message over 4 MB", FORMAT, "kMaxMessage = kBatch + kMaxRecord + 1024", "kMaxMessage = 4 << 20", "big"),
 ]  # fmt: skip
 

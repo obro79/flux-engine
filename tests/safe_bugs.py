@@ -47,6 +47,7 @@ BUGS = [
     ("a trader with a newer report of the same session is told that the log lost it", SAFE, "i64(c.target) >= session()", "i64(c.target) > session()"),
     ("sure while the note says either", PAIR, "return alone() && agreed_ ? now", "return agreed_ ? now"),
     ("a machine that lost the lead goes on welcoming traders", SAFE, "      mine_ = 0;\n", ""),
+    ("forgets at a restart what it had released", PAIR, "released_ = std::max(released_, std::min(seq, last()));", ""),
     ("an order that was dropped can not come again", "pair_log.hpp", "newest_[log_.back().client] = log_.back().n - 1;", ";"),
     ("without syncs, confirms what is still inside the program", "pair_files.hpp", "    write_out();\n    if (!disk_) return;", "    if (!disk_) return;\n    write_out();"),
 ]  # fmt: skip
@@ -55,7 +56,9 @@ BUGS = [
 ONE = [
     ("a session may get the name of one that the disk forgot", VENUE, "session_mark(new_name(w))", "session_mark(next_time(w))", "a disk that lies or goes bad"),
     ("a pile of old messages keeps old prices good", FEED, "return see_age(w.now());  // A straggler", "return;  // A straggler", "a disk that lies or goes bad"),
-    ("uses prices with a wrong checksum", "venue_proto.hpp", " && packet_crc(h, body) == h.crc;", ";", "altered messages"),
+    ("uses prices with a wrong checksum", "venue_proto.hpp", " && crc32(body.data(), body.size()) == h.crc;", ";", "altered messages"),
+    ("waits for as many prices as a wrong count says", "venue_proto.hpp", " && crc32(&h, offsetof(Packet, head)) == h.head;", ";", "altered messages"),
+    ("keeps what only a later part of a snapshot had, though the log lost it", FEED, " && last_part_ < h.since;", ";", "a lost machine"),
     ("goes on when a command could not be stored", VENUE, "    w.append(bytes(c));\n", "    try {\n      w.append(bytes(c));\n    } catch (const std::runtime_error&) {\n    }\n", "a full disk"),
 ]  # fmt: skip
 
@@ -74,6 +77,7 @@ REAL = [
     ("a second start changes the folder before it is refused", PROGRAM, "  const Lock only(dir,", "  if (false) Lock(dir,", "synced"),
     ("a new leader can not begin when the log is full", SAFE, "stored(c), is_session_mark(c));", "stored(c));", "full"),
     ("does not mind the journal of another machine", PAIR, "if (state_.whose != me_) throw", "if (false) throw", "swapped"),
+    ("the program does not say what it had released", PROGRAM, "  venue.known_released(log.seq());\n", "", "lied"),
     ("lets in one trader for each round", DOOR, "n < kAtOnce && (fd =", "n < 1 && (fd =", "crowd"),
 ]  # fmt: skip
 

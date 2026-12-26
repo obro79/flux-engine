@@ -27,8 +27,7 @@ using namespace flux::sim;
 
 namespace {
 constexpr NodeId kPacer = 0, kWatch = 5, kTrade = 7, kNodes = 9;
-constexpr u32 kRoom = 1024, kOrders = 100, kLow = 980, kHigh = 1040;
-constexpr std::array<u16, 3> kStock{1, 2, kStocks - 1};
+constexpr u32 kRoom = 1024, kOrders = 100;
 
 std::atomic<u64> jumps{0}, repairs{0}, stops{0}, stuck{0};
 std::atomic<i64> oldest{0};  // Proof that the hard paths were walked.
@@ -171,23 +170,13 @@ struct Watcher : FeedNode {
   void check_age() {
     if (!good()) return;
     unproven |= std::exchange(proven_in, session()) != session();  // What the last one said may be lost.
-    if (std::exchange(unproven, false)) compare(truth.said[session()], next() - 1);
+    if (std::exchange(unproven, false)) compare_books(truth.sim, *this, truth.said[session()], next() - 1);
     if (!truth.timed) return;
     bool other = session() != truth.session;
     if (!other && next() > truth.md.size()) return;
     i64 age = truth.sim.time() - (other ? truth.began : truth.when[next() - 1]);
     for (i64 old = oldest; age > old && !oldest.compare_exchange_weak(old, age);) {}
     truth.sim.check(age < 110 * kMs, "a receiver called old prices good");
-  }
-  void compare(const std::vector<Md>& log, u64 n) {
-    std::map<u64, u64> at;
-    for (u64 i = 0; i < n; i++)
-      if (auto& m = log[i]; m.kind == MdKind::Level) at[Matcher::spot(m.stock, m.side, m.price)] = m.qty;
-    size_t there = 0;
-    for (u16 stock : kStock)
-      for (u8 s = 0; s < 2; s++)
-        for (u32 p = kLow; p < kHigh; p++) truth.sim.check(qty(stock, s, p) == at[Matcher::spot(stock, s, p)], "a receiver's book is wrong"), there += qty(stock, s, p) > 0;
-    truth.sim.check(there == levels(), "a receiver has a price that nobody asked for");
   }
 };
 struct Clicker : TraderNode {
@@ -218,7 +207,7 @@ struct Clicker : TraderNode {
     c.side = u8(below(2));
     c.price = 1000 + u32(below(20)) - (c.side ? 5 : 15);
     c.qty = 1 + u32(below(50));
-    c.stock = kStock[below(3)];
+    c.stock = any_stock(below(1 << 20));
     if (!asked.empty()) {
       const Command& old = asked[asked.size() - 1 - below(std::min<size_t>(asked.size(), 10))];
       c.target = old.id;
@@ -238,7 +227,7 @@ void finish(Sim& sim, Truth& truth, bool honest) {
       continue;
     }
     sim.check(w->good() && w->session() == truth.session && w->next() == truth.md.size() + 1, "it healed but a receiver is still behind");
-    if (sim.failure().empty()) w->compare(truth.md, truth.md.size());
+    if (sim.failure().empty()) compare_books(sim, *w, truth.md, truth.md.size());
   }
   auto& venue = sim.node<Exchange>(kExchange)->venue;
   for (u16 t = 1; t <= 2; t++) {
@@ -342,6 +331,16 @@ Scenario pile_of_old_messages(u32 kinds) {
   };
   return s;
 }
+// A receiver starts again and takes a snapshot in parts. Before it has them all, the exchange
+// loses power, and with it changes that some of those parts had included already.
+Scenario power_lost_between_parts(u32 kinds) {
+  Scenario s = scenario("feed, the log loses its end while a snapshot is on its way", kinds, true);
+  s.aim = [](u64 seed) {
+    const i64 t = kSec + i64(mix(seed, 1) % u64(kSec)), lost = t + kMs + i64(mix(seed, 2) % u64(3 * kMs));
+    return std::vector<Fault>{{Kill, kWatch, 0, t, t + 100 * kUs, 0, 1, false, 0}, {Power, kExchange, 0, lost, lost + 100 * kUs, 0, seed}};
+  };
+  return s;
+}
 }  // namespace
 
 int main(int n, char** a) {
@@ -350,9 +349,9 @@ int main(int n, char** a) {
   constexpr u32 kAll = kEverything & ~kBrokenWord, kNoPower = kAll & ~only({Power});
   int bad = 0;
   for (auto& s : {scenario("feed", kNoPower, false), scenario("feed, machines lost too", kAll, true),
-                  scenario("feed, the exchange's disk breaks its word", kAll | only({Lie, Rot}), true), pile_of_old_messages(kNoPower | only({Lie, Rot})), scenario("feed, clocks that jump", kNoPower | only({Jump}), false), both_asleep(kNoPower)}) {
+                  scenario("feed, the exchange's disk breaks its word", kAll | only({Lie, Rot}), true), pile_of_old_messages(kNoPower | only({Lie, Rot})), scenario("feed, clocks that jump", kNoPower | only({Jump}), false), both_asleep(kNoPower), power_lost_between_parts(kAll)}) {
     bad += explore(s, o);
-    if (s.aim && !o.seed && o.runs >= 1000 && oldest < 90 * kMs) printf("the ages are measured wrong: nobody used a price near the limit\n"), bad++;
+    if (s.name.ends_with("at once") && !o.seed && o.runs >= 1000 && oldest < 90 * kMs) printf("the ages are measured wrong: nobody used a price near the limit\n"), bad++;
     printf("  receivers asked for %llu repairs and jumped by snapshot %llu times, %llu traders stopped, %llu receivers wait for a session that is gone\n  oldest prices called good: %.1f ms\n\n", (unsigned long long)repairs.exchange(0),
            (unsigned long long)jumps.exchange(0), (unsigned long long)stops.exchange(0), (unsigned long long)stuck.exchange(0), double(oldest.exchange(0)) / 1e6);
   }

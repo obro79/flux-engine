@@ -281,7 +281,7 @@ def wild(rig, rnd):
     The others go on trading, also when the leader dies in the middle of that."""
     rig.trade(rnd)
     rig.rest(0.5)
-    command = [rig.build / "venue_client", "--role", "load", "--trader", 19, "--seed", 9, "--window", 50_000]
+    command = [rig.build / "venue_client", "--role", "load", "--trader", 19, "--seed", 9, "--window", 50_000, "--stocks", 10_000]
     command += ["--count", 10**9, "--most", 200_000, *rig.client_ports()]
     rig.loads.append(subprocess.Popen([str(x) for x in command], stderr=rig.errors[3]))
 

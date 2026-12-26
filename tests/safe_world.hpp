@@ -18,7 +18,6 @@ using pair::Pair;
 namespace {
 constexpr NodeId kPacer = 0, kWatch = 7, kTrade = 8, kNodes = 12;
 constexpr u32 kRoom = 1024, kOrders = 40;
-constexpr std::array<u16, 3> kStock{1, 2, kStocks - 1};
 constexpr u16 kWho[]{1, 2, 3, 1};  // Whom each trader program works for.
 std::atomic<u64> takeovers{0}, replaced{0}, stopped{0}, jumps{0}, forgot{0}, decided{0}, halted{0}, warned{0}, held{0};  // Proof that the hard paths were walked.
 std::atomic<i64> oldest{0};
@@ -315,18 +314,7 @@ struct Watcher : FeedNode {
     for (i64 old = oldest; age > old && !oldest.compare_exchange_weak(old, age);) {}
     truth.sim.check(age < 110 * kMs, "the follower called old prices good");
   }
-  void compare(u64 n) {
-    std::map<u64, u64> at;
-    for (u64 i = 0; i < n; i++)
-      if (auto& m = truth.md[i]; m.kind == MdKind::Level) at[Matcher::spot(m.stock, m.side, m.price)] = m.qty;
-    std::erase_if(at, [](auto& x) { return !x.second; });
-    each_level([&](u16 stock, u8 side, u32 price, u64 qty) {
-      auto x = at.find(Matcher::spot(stock, side, price));
-      truth.sim.check(x != at.end() && x->second == qty, "the follower's book is wrong");
-      if (x != at.end()) at.erase(x);
-    });
-    truth.sim.check(at.empty(), "the follower's book lacks a price");
-  }
+  void compare(u64 n) { compare_books(truth.sim, *this, truth.md, n); }
 };
 struct Clicker : TraderNode {
   Clicker(Truth& t, NodeId i, u16 w, u32 l, u64 s, u32 b) : TraderNode(w, 2), truth(t), me(i), who(w), life(l), luck(s), begins(b) {}
@@ -385,7 +373,7 @@ struct Clicker : TraderNode {
     c.qty = 1 + u32(below(50));
     if (c.act == Act::Cancel) c.target = last - below(std::min<u64>(last + 1, 9));
     // Follows from the number of the command, so that a cancel can name the same, mostly.
-    c.stock = kStock[mix(who, below(20) && c.act == Act::Cancel ? c.target : last + 1) % 3];
+    c.stock = any_stock(mix(who, below(20) && c.act == Act::Cancel ? c.target : last + 1));
     truth.asked[who][program].push_back(c);  // First, so that a kill in the middle can not hide it.
     truth.asked[who][program].back().id = last + 1;
     c.id = submit(w, c);

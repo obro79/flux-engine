@@ -5,11 +5,32 @@
 // notice. An order has none of its own: TCP finds the damage and sends it again. That is
 // an assumption (see venue_proto.hpp), and `guarded` is what it comes to.
 #pragma once
+#include <map>
+
 #include "pair_msg.hpp"
 #include "sim.hpp"
 #include "venue_proto.hpp"
 
 namespace flux::sim {
+// Four of five orders are in three stocks, so that they meet. The others are in any of them all.
+inline u16 any_stock(u64 luck) {
+  constexpr std::array<u16, 3> busy{1, 2, kStocks - 1};
+  return luck % 5 ? busy[luck / 5 % 3] : u16(1 + luck / 15 % (kStocks - 1));
+}
+// The books of a price follower against what the first `n` changes say, in every stock.
+template <class Follower>
+void compare_books(Sim& sim, const Follower& f, const std::vector<Md>& log, u64 n) {
+  std::map<u64, u64> at;
+  for (u64 i = 0; i < n; i++)
+    if (auto& m = log[i]; m.kind == MdKind::Level) at[Matcher::spot(m.stock, m.side, m.price)] = m.qty;
+  std::erase_if(at, [](auto& x) { return !x.second; });
+  f.each_level([&](u16 stock, u8 side, u32 price, u64 qty) {
+    auto x = at.find(Matcher::spot(stock, side, price));
+    sim.check(x != at.end() && x->second == qty, "a follower's book is wrong");
+    if (x != at.end()) at.erase(x);
+  });
+  sim.check(at.empty(), "a follower's book lacks a price");
+}
 inline std::string framed(std::string_view m) {
   std::string out;
   return pair::add_frame(out, m), out;

@@ -287,6 +287,9 @@ class Trader(threading.Thread):
 
     def __init__(self, port, who, seed, count, stocks=5):
         super().__init__(daemon=True)
+        # Without a range of its own it trades mostly in a few stocks, and now and then in any other. So whatever a
+        # test breaks, it breaks with thousands of stocks in the books.
+        self.anywhere = 0 if isinstance(stocks, range) else 0.2
         self.stocks = stocks if isinstance(stocks, range) else range(LAST_STOCK - stocks + 1, LAST_STOCK + 1)
         self.stock_of = [0]  # For each command, starting at 1.
         self.ports = port if isinstance(port, list) else [port]  # More than one: tries the next after each trouble.
@@ -343,7 +346,9 @@ class Trader(threading.Thread):
         price = 0 if act == MARKET else 5000 + r.randint(0, 20) - (5 if side else 15)
         target = max(0, number - r.randint(1, 20)) if act in (CANCEL, REPLACE) else 0
         # A cancel for the wrong stock now and then. It has to do nothing.
-        stock = self.stock_of[target] if target and r.random() < 0.95 else r.choice(self.stocks)
+        stock = r.randint(1, LAST_STOCK) if r.random() < self.anywhere else r.choice(self.stocks)
+        if target and r.random() < 0.95:
+            stock = self.stock_of[target]
         self.stock_of.append(stock)
         return command(act, number, self.who, price, r.randint(0, 50), side, target, self.program, stock)
 
