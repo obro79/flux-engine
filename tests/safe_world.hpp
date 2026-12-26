@@ -292,6 +292,7 @@ struct Watcher : FeedNode {
   Truth& truth;
   u64 expect = 0;
   bool unproven = false;
+  i64 newest = 0;  // Session it was in.
   void on_change(World&, u64 n, const Md& m) override {
     if (truth.memory.decided) return;
     truth.sim.check(expect && n == expect, "the follower skipped or repeated a change");
@@ -307,7 +308,11 @@ struct Watcher : FeedNode {
   void receive(World& w, NodeId from, std::string_view m) override { FeedNode::receive(w, from, m), check_age(); }
   void wake(World& w) override { FeedNode::wake(w), check_age(); }
   void check_age() {
-    if (!good() || truth.memory.decided) return;
+    if (truth.memory.decided) return;
+    // Asked here, because it rarely gets as far as a whole snapshot from an old leader.
+    truth.sim.check(session() >= newest, "the follower went back to an older session");
+    newest = session();
+    if (!good()) return;
     if (std::exchange(unproven, false)) compare(next() - 1);
     if (!truth.timed || next() > truth.md.size()) return;
     i64 age = truth.sim.time() - truth.when[next() - 1];  // Of the first change it does not know.
