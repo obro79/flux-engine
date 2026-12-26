@@ -39,7 +39,7 @@
         <div id="why"></div>
         <div class="buttons">
           <button class="primary" data-what="again" data-to="same">Play it again, same faults</button>
-          <button data-what="again" data-to="new">Start a new day</button>
+          <button data-what="again" data-to="new">Play it again, without what I pressed</button>
         </div>
       </section>
 
@@ -97,7 +97,7 @@
           <b>Freeze the leader</b><span>For 1 second. It wakes up replaced</span>
         </button>
         <button data-what="lose" data-to="A">
-          <b>Lose prices</b><span>One packet in five on line A, for 5 seconds</span>
+          <b>Lose prices</b><span>One in five on line A, for 5 seconds. Line B still has them</span>
         </button>
         <button data-what="both" data-to="both">
           <b>Kill leader and witness</b><span>This stops trading, on purpose</span>
@@ -124,11 +124,13 @@
         <summary>How is this measured?</summary>
         <p>
           The list of orders, and when each one is due, is written before anything runs. A player sends every order when
-          it is due and writes down each answer. The faults are real: a kill ends the program with signal 9.
+          it is due and writes down each answer. A made-up day is worked out from a number, its seed: the same seed always
+          gives the same orders. The faults are real: a kill ends the program with signal 9, which it cannot refuse.
+          Prices go out twice, on two lines, A and B. What is lost on one can be taken from the other.
         </p>
         <p>
           A separate checker, the judge, shares no code with the exchange. It reads the list, the answers, the prices that
-          two listeners received, and the log of each copy. It works every result out again and compares. While the day
+          two listeners received, and the log of each copy: the numbered list of everything it was asked to do. It works every result out again and compares. While the day
           runs it does this over and over, and once more when all has stopped.
         </p>
         <p>
@@ -137,7 +139,7 @@
         </p>
         <p>
           A number is green when the check covers time after the last fault. It is grey when the check is older than 5
-          seconds, or from before the fault. The four last words: <b>KEPT</b>, every promise held. <b>STOPPED</b>, nothing
+          seconds, or from before the fault, or could not look at everything because a copy is away. The four last words: <b>KEPT</b>, every promise held. <b>STOPPED</b>, nothing
           untrue was said, but trading stood still for longer than this day allows. <b>BROKEN</b>, a promise did not hold.
           <b>NOT KNOWN</b>, something could not be checked, so nobody can say.
         </p>
