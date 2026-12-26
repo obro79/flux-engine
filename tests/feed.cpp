@@ -601,7 +601,7 @@ void login_lost_with_the_lead() {
   struct Pair : VenueNode {
     using VenueNode::VenueNode;
     bool lost = false;  // On its way into the log, and will never get there.
-    bool put_forward(World& w, const Command& c) override { return lost || VenueNode::put_forward(w, c); }
+    bool put_forward(World& w, const Command& c, std::string_view = {}) override { return lost || VenueNode::put_forward(w, c); }
     void leads_again(World& w) { lost = false, forget_connections(), put_forward(w, session_mark(new_name(w))); }
   };
   Hands w(1000);
