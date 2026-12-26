@@ -486,7 +486,7 @@ class Pair : public Node {
     heard_leader_ = w.now();
     be_patient(w);
     const Piece p = take<Piece>(body);
-    if (body.size() / sizeof(Newest) < p.seal.clients) return;
+    if (p.seal.seq != m.seq || p.seal.term != m.seq_term || body.size() / sizeof(Newest) < p.seal.clients) return;
     const auto clients = take_list<Newest>(body, u32(p.seal.clients));
     const bool have = m.seq < log_.begin() || log_.has(m.seq, m.seq_term);  // Rule 9. A late piece must not take away what came after it.
     if (have && m.seq >= log_.begin() && log_.sum_at(m.seq) != p.seal.log) throw std::logic_error(kForgot);
