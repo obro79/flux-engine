@@ -5,8 +5,9 @@ exchange. Each time a test must fail. Otherwise the check is there for show.
 
 Works on copies, never on your files. First the code as it is has to pass, or every
 change would seem noticed. A line that is no longer in the source is reported, so this
-list cannot go stale quietly. Each change is one build of tests/day_judge.cpp: some 110 of them,
-about 20 minutes with two at a time.
+list cannot go stale quietly. Each change is one build of tests/day_judge.cpp: some 120 of them,
+about half an hour with two at a time. No forgeries at random here: they would notice
+some of these by luck, and the next time not.
 """
 
 import argparse
@@ -34,6 +35,9 @@ PLANTS = [
     (JUDGE, "the tape's head", "if (head_.zero || head_.from", "if (false && head_.from"),
     (JUDGE, "the tape's times", "if (n <= head_.standing ? l.due != 0 : l.due < due)", "if (false)"),
     (JUDGE, "the tape's first and last time", "if (head_.standing < head_.lines && (", "if (false && ("),
+    (JUDGE, "a line that is no order", "if (l.trader == 0 || l.act > Replace || l.side > 1)", "if (false)"),
+    (JUDGE, "trades from behind the tape", "if (u64(l.want) + l.wants > head_.trades)", "if (false)"),
+    (JUDGE, "an order of somebody else", "if (l.target && (line(l.target)", "if (false && (line(l.target)"),
     (JUDGE, "an order that the tape means", "if (l.target >= n) bad", "if (false) bad"),
     (JUDGE, "an empty tape", 'if (!head_.lines) unknown("the tape is empty")', ""),
     (JUDGE, "no word about faults", "if (!notes_.faults) return unknown(", "if (!notes_.faults) return (void)("),
@@ -47,6 +51,9 @@ PLANTS = [
     (JUDGE, "missing notes", "if (!notes_.sent || !notes_.heard) throw", "if (!notes_.sent || !notes_.heard) return; if (false) throw"),
     (JUDGE, "notes of another tape", "if (notes_.sent->size() != head_.lines * 8)", "if (false)"),
     (JUDGE, "sent out of order", "if (!notes_.many && before && sent(n) < sent(before))", "if (false)"),
+    (JUDGE, "sent before time began", "if (sent(n) < 0)", "if (false)"),
+    (JUDGE, "half a row of a follower", "if (f.size() % sizeof(Seen) && ", "if (false && "),
+    (JUDGE, "more than two copies", "if (notes_.logs.size() > 2)", "if (false)"),
     (JUDGE, "half a row", "if (h.size() % sizeof(Heard) && ", "if (false && "),
     (JUDGE, "no word about followers", "if (!notes_.seen) return unknown(", "if (!notes_.seen) return (void)("),
     (JUDGE, "a log without its beginning", "if (files.empty() || files[0].empty())", "if (false)"),
@@ -55,6 +62,8 @@ PLANTS = [
     (JUDGE, "a hole in the log", "if (word(file_, at) && good_head(f, at, h) && h.seq > seq_) wrong", "if (false) wrong"),
     (JUDGE, "a log that goes on in a later file", "if (!all_zero(files_[later])) wrong", "if (false) wrong"),
     (JUDGE, "the checksum of a record", " || crc(f.substr(at_ + sizeof h, h.len), kLogSeed) != h.crc", ""),
+    (JUDGE, "a number that is left out", "if (h.seq != seq_ + 1)", "if (false)"),
+    (JUDGE, "the length of a record", "if (h.len != sizeof c)", "if (false)"),
     # Promise 1, and 2 in its place.
     (JUDGE, "times in the log", "if (c.t <= last_time_)", "if (false)"),
     (JUDGE, "two formats", "if (one != *one_stock_)", "if (false)"),
@@ -76,7 +85,10 @@ PLANTS = [
     (JUDGE, "what a report says", "    same(r, e.told, e.line);", ""),
     (JUDGE, "what a repeat says", "    same(r, e.told, e.line);", "    if (!again) same(r, e.told, e.line);"),
     (JUDGE, "reports that the log does not give", "if (heard_at_ < heard_rows_) {", "if (false) {"),
-    (JUDGE, "a welcome that no exchange says", "if (r.number || r.program || r.price", "if (false && r.price"),
+    (JUDGE, "a welcome that no exchange says", "if (r.number || r.program || r.price || r.side || r.maker || r.magic != kToldMagic || !reason)", "if (false)"),
+    (JUDGE, "a notice of no known kind", "if (r.what > Refused)", "if (false)"),
+    (JUDGE, "a report that is repeated too late", 'unknown("a report was repeated', '(void)("a report was repeated'),
+    (JUDGE, "a welcome that is older than its reports", "if (r.session < session_of(r.trader, r.request))", "if (false)"),
     (JUDGE, "a welcome that forgot", "if (welcome && r.request < t.heard)", "if (false)"),
     (JUDGE, "a welcome from no session", "if (!named && (welcome || r.session))", "if (false)"),
     (JUDGE, "the session of a report in a welcome", "if (r.qty > r.request || r.previous", "if (false && r.previous"),
@@ -92,6 +104,8 @@ PLANTS = [
     (JUDGE, "a price change that was left out", "if (x.number != f.used + 1) wrong", "if (false) wrong"),
     (JUDGE, "what a price change says", "if (x != want) wrong", "if (false) wrong"),
     (JUDGE, "a follower that goes back", "if (x.number < f.used) wrong", "if (false) wrong"),
+    (JUDGE, "a row of no known kind", 'wrong("a row of no known kind");', "(void)0;"),
+    (JUDGE, "a first book that ends too early", "if (x.orders > f.rows - f.at - 1) wrong", "if (false) wrong"),
     (JUDGE, "a book from half a command", "if (x.number != v_.changes) wrong", "if (false) wrong"),
     (JUDGE, "half a command is good", "if (x.did == Good && !f.whole) wrong", "if (false) wrong"),
     (JUDGE, "good at another change", 'if (x.number != f.used) wrong("it called', 'if (false) wrong("it called'),
@@ -170,7 +184,7 @@ def attempt(plant):
         if made.returncode:
             return "does not compile: " + made.stderr[:800]
         try:
-            ran = subprocess.run(["./day_judge", "1000"], cwd=here, capture_output=True, text=True, timeout=600)
+            ran = subprocess.run(["./day_judge", "0"], cwd=here, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired:
             return None if plant else "takes too long"
         if not plant:
