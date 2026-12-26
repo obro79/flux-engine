@@ -211,7 +211,10 @@ class Exchange:
         if self.two:
             command += ["--give-port", self.gives[i], "--other", self.gives[1 - i]]
         (self.dir / str(i)).mkdir(exist_ok=True)
+        # new_setup() can come before the program has said what to do then, and it would die of it. It reads the setup anyway.
+        before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
         self.gate[i] = subprocess.Popen([str(x) for x in command], stderr=self.errors[i], stdout=subprocess.DEVNULL)
+        signal.signal(signal.SIGHUP, before)
 
     def kill(self, table, i):
         assert table[i].poll() is None, f"a program died by itself: {self.log()}"
