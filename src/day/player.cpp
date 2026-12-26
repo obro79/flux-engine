@@ -10,6 +10,9 @@
 //   DIR/sent   for each line of the tape an i64: when it was first sent, or 0. It is
 //              written BEFORE the line is handed to the network. So an order in the log
 //              that is not in here is one that nobody sent.
+//   DIR/ready  the same for when the player came to it. That less the time it was due is our
+//              own lateness, also if we had too much to send at once. From then until it was
+//              sent, it waited for the exchange.
 //   DIR/heard  rows of 88 bytes: an i64, when it was heard, then the 80 bytes of the
 //              Report as they came. Repeats, welcomes and refusals too.
 //
@@ -63,9 +66,9 @@ struct Heard {
 static_assert(sizeof(Heard) == 88);
 
 struct Notes {
-  Rows<i64> sent;
+  Rows<i64> ready, sent;
   Rows<Heard> heard;
-  Notes(const std::string& dir, size_t lines) : sent(dir + "/sent", lines), heard(dir + "/heard", 1024 + lines * 5 / 2) {}
+  Notes(const std::string& dir, size_t lines) : ready(dir + "/ready", lines), sent(dir + "/sent", lines), heard(dir + "/heard", 1024 + lines * 5 / 2) {}
   void hear(std::string_view m, i64 now) {
     Heard* row = heard.next();
     memcpy(row->report, m.data(), sizeof row->report);
@@ -94,16 +97,22 @@ struct Tape {
 
 struct Desk : Player {
   Notes& notes;
-  Histogram late, answer;  // Sent and answered, each less when it was due.
+  i64 heard_at = 0;               // The time in the notes of the report at hand.
+  Histogram ready, late, answer;  // Came to it, sent it and got the answer, each less when it was due.
   Desk(const Tape& tape, const Config& c, Notes& n) : Player(tape.head, tape.lines, c), notes(n), timed_(tape.head.standing) {}
+  void on_ready(World& w, size_t line) override {
+    const i64 now = w.now();
+    __atomic_store_n(notes.ready.at(line), now, __ATOMIC_RELEASE);
+    if (line >= timed_) ready.add(now - due(line));
+  }
   void on_first_send(World& w, size_t line) override {
     const i64 now = w.now();
     __atomic_store_n(notes.sent.at(line), now, __ATOMIC_RELEASE);
     if (line >= timed_) late.add(now - due(line));
   }
-  void on_report(World& w, const Report& r, bool fresh) override {
+  void on_report(World&, const Report& r, bool fresh) override {
     if (!fresh || !r.request) return;
-    if (const size_t line = line_of(r.trader, r.request); line >= timed_) answer.add(w.now() - due(line));
+    if (const size_t line = line_of(r.trader, r.request); line >= timed_) answer.add(heard_at - due(line));
   }
   void on_begin(World&, i64 start) override { fprintf(stderr, "player: the first timed line is due at %lld\n", (long long)start); }
 
@@ -195,7 +204,7 @@ int main(int argc, char** argv) try {
   const std::string dir = args.str("notes");
   std::filesystem::create_directories(dir);
   // A full disk would end the exchange too, which writes to the same one. So leave it something.
-  const u64 need = tape.head.lines * (sizeof(i64) + sizeof(Heard) * 5 / 2);
+  const u64 need = tape.head.lines * (2 * sizeof(i64) + sizeof(Heard) * 5 / 2);
   if (std::filesystem::space(dir).available < need + (u64(1) << 30)) throw std::runtime_error("the notes need " + std::to_string(need >> 20) + " MB, and less than 1 GB would be left on the disk");
   Notes notes(dir, tape.head.lines);
   Desk player(tape, config, notes);
@@ -209,7 +218,9 @@ int main(int argc, char** argv) try {
   std::vector<pollfd> polls;
   while (!stopping && !player.finished()) {
     const i64 now = now_ns();
-    stood_still = std::max(stood_still, now - top - waited);
+    const i64 stood = now - top - waited;
+    stood_still = std::max(stood_still, stood);
+    if (stood > 10'000'000) moved += stood;  // We could not have heard an answer meanwhile. It may be here already.
     top = now;
     if (answered != player.answered() || !player.owed()) answered = player.answered(), moved = now;
     if (now - moved > give_up) throw std::runtime_error("nothing was answered for " + std::to_string(give_up / 1'000'000) + " ms, after " + std::to_string(answered) + " of " + std::to_string(tape.head.lines) + " lines");
@@ -224,7 +235,7 @@ int main(int argc, char** argv) try {
       if (!c.number) continue;
       if (c.dialing >= 0 && polls[k].revents) c.dialed();
       const auto take = [&](std::string_view m) {
-        notes.hear(m, now_ns());
+        notes.hear(m, player.heard_at = now_ns());
         player.receive(world, c.number, m);
       };
       if (c.pipe && !c.pipe->read(report_size, [] { return true; }, take)) c.end();
@@ -235,11 +246,11 @@ int main(int argc, char** argv) try {
       if (c.pipe && !c.pipe->flush()) c.end();
   }
   const bool whole = player.finished();
-  notes.sent.end(tape.head.lines);
+  notes.ready.end(tape.head.lines), notes.sent.end(tape.head.lines);
   notes.heard.end(notes.heard.used());
-  printf("{\"finished\":%s,\"lines\":%llu,\"answered\":%llu,\"heard\":%zu,\"start\":%lld,\"program\":%lld,\"connections\":%zu,\"opened\":%llu,\"sent_again\":%llu,\"stood_still_ms\":%.3f,\"late\":%s,\"answer\":%s}\n",
+  printf("{\"finished\":%s,\"lines\":%llu,\"answered\":%llu,\"heard\":%zu,\"start\":%lld,\"program\":%lld,\"connections\":%zu,\"opened\":%llu,\"sent_again\":%llu,\"stood_still_ms\":%.3f,\"ready\":%s,\"late\":%s,\"answer\":%s}\n",
          whole ? "true" : "false", (unsigned long long)tape.head.lines, (unsigned long long)player.answered(), notes.heard.used(), (long long)player.began_at(), (long long)player.program(), player.ways(),
-         (unsigned long long)player.opened(), (unsigned long long)player.again(), double(stood_still) / 1e6, player.late.json().c_str(), player.answer.json().c_str());
+         (unsigned long long)player.opened(), (unsigned long long)player.again(), double(stood_still) / 1e6, player.ready.json().c_str(), player.late.json().c_str(), player.answer.json().c_str());
   return whole ? 0 : 1;
 } catch (const std::exception& e) {
   fprintf(stderr, "player: %s\n", e.what());

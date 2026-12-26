@@ -27,7 +27,7 @@ from pathlib import Path
 
 import safe_rig
 import venue
-from venue import CANCEL, COMMAND, IOC, LIMIT, LOGIN, MARKET, POST_ONLY, REPLACE, REPORT
+from venue import CANCEL, COMMAND, IOC, LIMIT, LOGIN, MARKET, POST_ONLY, REPLACE, REPORT, WELCOME
 
 BUILD = Path(__file__).parent.parent / "build"
 HEAD = struct.Struct("<QQQQqqIIII")  # magic lines trades standing first last from ticks crc zero
@@ -36,6 +36,11 @@ assert (HEAD.size, LINE.size) == (64, 32)
 MAGIC = 0x3145504154584C46
 SECOND = 1_000_000_000
 KILL, STOP, CONT = signal.SIGKILL, signal.SIGSTOP, signal.SIGCONT
+CLOCK = time.CLOCK_MONOTONIC_RAW if sys.platform == "darwin" else time.CLOCK_BOOTTIME  # As now_ns().
+
+
+def now():
+    return time.clock_gettime_ns(CLOCK)
 
 
 def made_up(path, rnd, lines, seconds, traders=60):
@@ -83,7 +88,9 @@ class Run:
     def heard(self):
         """When, and what, with the bytes as they came. A killed player leaves zeros at the end."""
         data = (self.notes / "heard").read_bytes()
-        rows = [(struct.unpack_from("<q", data, i)[0], data[i + 8 : i + 88]) for i in range(0, len(data) // 88 * 88, 88)]
+        rows = [
+            (struct.unpack_from("<q", data, i)[0], data[i + 8 : i + 88]) for i in range(0, len(data) // 88 * 88, 88)
+        ]
         while rows and not rows[-1][0]:
             rows.pop()
         assert all(when for when, _ in rows), "a hole in the notes"
@@ -124,7 +131,7 @@ def check(run, truth, one, whole=True):
     log = [c for c in COMMAND.iter_unpack((truth / "truth.commands").read_bytes()) if c[6] and c[7] != LOGIN]
     done, order = collections.Counter(), []
     for c in log:
-        _, id_, target, _, price, qty, who, act, side, _ = c
+        t, id_, target, _, price, qty, who, act, side, _ = c
         assert id_ == done[who] + 1, f"trader {who}: order {id_} is in the log after {done[who]}"
         line = lines_of[who][done[who]]
         done[who] += 1
@@ -134,19 +141,22 @@ def check(run, truth, one, whole=True):
         )
         assert not one or line == len(order), f"after line {len(order)} of the tape the log has line {line + 1}"
         assert sent[line], f"line {line + 1} is in the log, and the notes do not say that it was sent"
+        assert sent[line] <= t, f"line {line + 1} was in the log {t - sent[line]} ns before the notes say it was sent"
         order.append(line)
     assert not whole or len(order) == len(run.tape), f"{len(order)} of {len(run.tape)} lines are in the log"
 
     reports = collections.defaultdict(list)
     for (r,) in struct.iter_unpack("80s", (truth / "truth.reports").read_bytes()):
         reports[REPORT.unpack(r)[10]].append(r)
-    heard, repeats, last = collections.Counter(), 0, 0
+    heard, repeats, last, welcomed = collections.Counter(), 0, 0, set()
     for when, r in run.heard():
         assert when >= last, "the times in the notes go back"
         last = when
-        n, _, _, request, *_, who, _, _, _, _, _ = REPORT.unpack(r)
-        if not n:
-            continue  # A welcome or a refusal.
+        n, t, _, request, *_, who, what, _, _, _, _ = REPORT.unpack(r)
+        assert when >= t, "the notes say that something was heard before it happened"
+        if not n:  # A welcome or a refusal.
+            welcomed |= {who} if what == WELCOME else set()
+            continue
         assert n <= heard[who] + 1, f"trader {who} was told report {n} after {heard[who]}"
         assert reports[who][n - 1] == r, f"trader {who} was told a report {n} that the log does not give"
         repeats += n <= heard[who]
@@ -154,6 +164,7 @@ def check(run, truth, one, whole=True):
             heard[who] = n
             if request:
                 answered[lines_of[who][request - 1]] = when
+    assert welcomed == set(lines_of), "the notes lack the welcome of a trader"
     if whole:
         assert all(heard[who] == len(r) for who, r in reports.items()), "a report was never heard"
         assert len(answered) == len(run.tape), "a line was never answered"
@@ -161,6 +172,7 @@ def check(run, truth, one, whole=True):
     for line in order:
         latest = max(latest, sent[line])
         assert latest <= answered.get(line, latest), "an order went ahead of one that was answered before it was sent"
+    run.answered = answered
     moved = sum(b < a for a, b in zip(order, order[1:], strict=False))
     return {"in_log": len(order), "reports": sum(heard.values()), "repeats": repeats, "out_of_order": moved}
 
@@ -168,11 +180,29 @@ def check(run, truth, one, whole=True):
 def on_time(run, result, speed):
     """No line went out before it was due, and that follows from the start alone."""
     sent, first = run.sent(), next(x[0] for x in run.tape if x[0])
-    for (due, *_), t in zip(run.tape, sent, strict=True):
-        assert not due or t >= result["start"] + (due - first) / speed - 1, "a line was sent before it was due"
+    ready = [t for (t,) in struct.iter_unpack("<q", (run.notes / "ready").read_bytes())]
+    for (due, *_), came, t in zip(run.tape, ready, sent, strict=True):
+        assert not due or came >= result["start"] + (due - first) / speed - 1, "a line was ready before it was due"
+        assert 0 < came <= t, "a line was sent before it was ready"
+    return ready, sent
 
 
-def play(rig, rnd, ports, trouble, *options, lines=60_000, seconds=12, speed=2):
+def summary(run, result, speed):
+    """The delays that the player prints are those of its notes, each counted from when the line was DUE."""
+    first = next(x[0] for x in run.tape if x[0])
+    ready, sent = on_time(run, result, speed)
+    for name, times in {"ready": ready, "late": sent, "answer": run.answered}.items():
+        delays = sorted(times[i] - result["start"] - (x[0] - first) / speed for i, x in enumerate(run.tape) if x[0])
+        said = result[name]
+        assert said["count"] == len(delays), f"{name}: {said['count']} of {len(delays)} timed lines were counted"
+        for key, q in {"p50": 0.5, "p99": 0.99, "p999": 0.999, "max": 1}.items():
+            true = delays[min(int(len(delays) * q), len(delays) - 1)]
+            assert abs(said[key] - true) < 1000 + true * 0.05, (
+                f"{name} {key}: {said[key]} was printed, {true:.0f} is true"
+            )
+
+
+def play(rig, rnd, ports, trouble, *options, lines=60_000, seconds=15, speed=2.5):
     """Plays a day while trouble(run) does its worst."""
     tape = made_up(rig.dir / "tape", rnd, lines, seconds)
     run = Run(rig, tape, ports, "--speed", speed, *options)
@@ -183,8 +213,14 @@ def play(rig, rnd, ports, trouble, *options, lines=60_000, seconds=12, speed=2):
     finally:
         run.close()
     assert result["finished"] and result["answered"] == lines
-    on_time(run, result, speed)
+    run.speed = speed
     return run, result
+
+
+def judged(run, result, truth, one):
+    said = check(run, truth, one)
+    summary(run, result, run.speed)
+    return said
 
 
 def told(result, **more):
@@ -218,7 +254,7 @@ def one_exchange(rnd, *options, one=True):
         rig.venue.terminate()
         assert rig.venue.wait(20) == 0, rig.log()
         rig.audit()
-        return rig, told(result, **done, **check(run, rig.dir, one))
+        return rig, told(result, **done, **judged(run, result, rig.dir, one))
     except BaseException as e:
         e.rig = rig
         raise
@@ -259,13 +295,14 @@ def two_machines(rnd, *options, one=True, store="memory"):
         ports = ",".join(map(str, rig.ports))
         run, result = play(rig, rnd, ports, trouble, *options, lines=60_000, seconds=30)
         rig.whole()
+        time.sleep(1)  # That the last orders are final, the other machine hears with the next heartbeat.
         for i in range(3):
             rig.signal(i, signal.SIGTERM)
         assert all(p.wait(20) == 0 for p in rig.up.values()), rig.log()
         truths = [rig.audit(i) for i in range(2)]
         logs = [(t.dir / "truth.commands").read_bytes() for t in truths]
         assert logs[0] == logs[1], "the two machines ended with different logs"
-        return rig, told(result, **done, sessions=len(truths[0].sessions), **check(run, truths[0].dir, one))
+        return rig, told(result, **done, sessions=len(truths[0].sessions), **judged(run, result, truths[0].dir, one))
     except BaseException as e:
         e.rig = rig
         raise
@@ -277,6 +314,46 @@ def two(rnd):
 
 def two_many(rnd):
     return two_machines(rnd, "--connections", 40, one=False)
+
+
+def frozen(rnd):
+    """The player itself stands still. The run must show that, and not blame the exchange for it."""
+    rig = venue.Rig(BUILD)
+    try:
+        rig.ready()
+        stops = []
+
+        def trouble(run):
+            for _ in range(5):
+                time.sleep(rnd.uniform(0.2, 0.5))
+                run.going()
+                run.p.send_signal(STOP)
+                begin = now()
+                time.sleep(rnd.uniform(0.4, 0.6))
+                stops.append((begin, now()))
+                run.p.send_signal(CONT)
+
+        # The exchange has less time to answer than the player stands still.
+        run, result = play(rig, rnd, rig.port, trouble, "--give-up-ms", 350)
+        rig.venue.terminate()
+        assert rig.venue.wait(20) == 0, rig.log()
+        rig.audit()
+        said = judged(run, result, rig.dir, True)
+        ready, _ = on_time(run, result, run.speed)
+        first = next(x[0] for x in run.tape if x[0])
+        for begin, end in stops:
+            due = [result["start"] + (x[0] - first) / run.speed if x[0] else 0 for x in run.tape]
+            inside = [i for i, t in enumerate(due) if begin + 20_000_000 < t < end]
+            assert inside, "nothing was due while the player stood still. Then this tested nothing"
+            assert all(ready[i] >= end for i in inside), "the player stood still, and its notes say that it did not"
+        longest = max(end - begin for begin, end in stops) / 1e6
+        assert result["stood_still_ms"] > longest - 60, (
+            f"it stood still for {longest} ms and says {result['stood_still_ms']}"
+        )
+        return rig, told(result, freezes=len(stops), **said)
+    except BaseException as e:
+        e.rig = rig
+        raise
 
 
 def killed(rnd):
@@ -305,6 +382,29 @@ def killed(rnd):
         assert again.p.wait(20) == 1 and "begins empty" in again.said(), again.said()
         again.close()
         return rig, {"sent": sent, **said}
+    except BaseException as e:
+        e.rig = rig
+        raise
+
+
+def stopped(rnd):
+    """The player is told to stop in the middle. It must not look like a whole day."""
+    rig = venue.Rig(BUILD)
+    try:
+        rig.ready()
+        run = Run(rig, made_up(rig.dir / "tape", rnd, 60_000, 12), rig.port, "--speed", 4)
+        run.begun()
+        time.sleep(rnd.uniform(0.3, 1))
+        run.p.terminate()
+        out, _ = run.p.communicate(timeout=20)
+        said = json.loads(out)
+        assert run.p.returncode == 1 and not said["finished"], "it was stopped, and says that it played to the end"
+        assert 0 < said["answered"] < 60_000 and len(run.sent()) == 60_000 and len(run.heard()) == said["heard"]
+        run.close()
+        rig.venue.terminate()
+        assert rig.venue.wait(20) == 0, rig.log()
+        rig.audit()
+        return rig, {"answered": said["answered"], **check(run, rig.dir, True, whole=False)}
     except BaseException as e:
         e.rig = rig
         raise
@@ -348,7 +448,16 @@ def bad_tapes(rnd):
         raise
 
 
-TESTS = {"alone": alone, "many": many, "two": two, "two_many": two_many, "killed": killed, "bad_tapes": bad_tapes}
+TESTS = {
+    "alone": alone,
+    "many": many,
+    "two": two,
+    "two_many": two_many,
+    "frozen": frozen,
+    "killed": killed,
+    "stopped": stopped,
+    "bad_tapes": bad_tapes,
+}
 
 
 def main():

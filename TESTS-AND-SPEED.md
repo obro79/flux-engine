@@ -30,6 +30,7 @@ Each script has more tests than are listed here.
 | All three programs are killed at once | It goes on, and nothing told is lost | `safe.py together` |
 | Power is lost everywhere (imitated) | With `--store disk` it goes on, and nothing told is lost. **With `--store memory` it stays down for good**, and says so | `safe.py power` (macOS), `safe.py no_power` |
 | The witness is gone, and then the leader too | Trading goes on without the witness. With the second one gone it stops until one is back | `safe.py witness` |
+| A made-up day is played into the exchange over one connection for all traders, while it is killed and frozen | The log is the day, order by order, so every trade is the one of a day without faults. With 40 connections that holds for each trader, and no order goes ahead of one that was answered before it was sent. The player's notes and printed delays agree with the times in the log, also when the player itself stands still | `player.py`, and `sim_player.cpp` in the pretend world |
 | Only one copy has the newest records, and it is gone | The other refuses to lead, rather than forget them | `pair.py halt`, on the shared log alone |
 | **The exchange's decisions, in the simulator** | | |
 | Lost, late and repeated messages, kills, power cuts, freezes and slow clocks, from a seed | No promise is broken. A failure is cut down to a short list of faults | `make sim` |
