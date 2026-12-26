@@ -17,7 +17,6 @@
 """
 
 import argparse
-import os
 import random
 import shutil
 import signal
@@ -28,8 +27,7 @@ import threading
 import time
 
 import nasdaq_trade as trade
-from nasdaq_client import OuchSession
-from nasdaq_reference import Bad, decode, encode
+from nasdaq_reference import decode, encode
 from nasdaq_trade import USERS, Exchange, ask_all, log_in, raw
 
 
@@ -530,37 +528,36 @@ def ending(rnd, seconds):
 
 
 def frozen(rnd, seconds):
-    asleep = []
+    asleep, lock = [], threading.Lock()
+
+    def wake():
+        with lock:
+            while asleep:
+                asleep.pop(rnd.randrange(len(asleep))).send_signal(signal.SIGCONT)
+                time.sleep(rnd.choice([0, 0.05]))
 
     def freeze(exchange, r):
-        while asleep:
-            os.kill(asleep.pop().pid, signal.SIGCONT)
-        if exchange.alone() or r.random() < 0.2:
+        wake()
+        if exchange.alone():
             return 0
         i = exchange.led()
-        asleep.extend(r.choice([[exchange.up[i]], [exchange.gate[i]], [exchange.up[i], exchange.gate[i]]]))
-        for p in asleep:
-            p.send_signal(signal.SIGSTOP)
-        time.sleep(r.choice([0.02, 0.1, 0.25, 0.4]))
-        if r.random() < 0.5:
-            while asleep:
-                asleep.pop(r.randrange(len(asleep))).send_signal(signal.SIGCONT)
+        with lock:
+            asleep.extend(r.choice([[exchange.up[i]], [exchange.gate[i]], [exchange.up[i], exchange.gate[i]]]))
+            for p in asleep:
+                p.send_signal(signal.SIGSTOP)
+        # By another thread, because the clients may have to wait for it.
+        timer = threading.Timer(r.choice([0.02, 0.1, 0.25, 0.4, 1.5]), wake)
+        timer.daemon = True
+        timer.start()
         return 1
 
     was = Exchange.back
-
-    def back(self):
-        while asleep:
-            asleep.pop().send_signal(signal.SIGCONT)
-        was(self)
-
-    Exchange.back = back
+    Exchange.back = lambda self: (wake(), was(self))
     try:
         trade.run("two machines that stand still", True, rnd.randrange(1000), seconds, freeze, cut=20_000, loss=0.05)
     finally:
         Exchange.back = was
-        while asleep:
-            asleep.pop().send_signal(signal.SIGCONT)
+        wake()
 
 
 TESTS = [steps, takeover, numbers, twins, again, mute, ending, frozen]
