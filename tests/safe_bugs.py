@@ -62,7 +62,7 @@ FORGETS = [
     ("a follower calls the books good before they have caught up", FEED, "newest_ = std::max(newest_, h.first);  // The books", "// The books"),
     ("forgets what has not happened here yet", PAIR, "u64 end = seals_.back().seq;", "u64 end = last();"),
 ]  # fmt: skip
-PROGRAM, DOOR, SHELF = "safe.cpp", "venue_net.hpp", "safe_files.hpp"
+PROGRAM, DOOR, SHELF, SNAP = "safe.cpp", "venue_net.hpp", "safe_files.hpp", "venue_snapshot.hpp"
 
 # One more is not here, because no test finds it: a file of the released log is deleted while the repair service
 # of the same program still reads it (`world.shelf.reads = ~u64(0)`). It is never that far behind in a test.
@@ -91,8 +91,8 @@ REAL = [
     ("no snapshot counts", PROGRAM, "    for (auto& w : finished.take()) offered.push_back(w);", "", "forget"),
     ("the journal goes on in one file for ever", PROGRAM, "config.part_bytes = size_t(args.num(\"file-mb\")) << 20;", "", "forget"),
     ("does not notice other records in its released log", "pair_files.hpp", "|| !in_journal(node, r)) throw StartAgain", ") throw StartAgain", "shelf"),
-    ("deletes nothing of the released log", SHELF, "if (bytes <= most_) return;", "return;", "shelf"),
-    ("deletes what the older snapshot needs of the released log", SHELF, "n < std::min(file, reads)", "n < std::max(file, reads)", "shelf"),
+    ("deletes nothing of the released log", SNAP, "if (bytes <= keep) return;", "return;", "shelf"),
+    ("deletes what the older snapshot needs of the released log", SHELF, "std::min(file, reads), most_", "std::max(file, reads), most_", "shelf"),
     ("reads the snapshot that was under that name before", SHELF, "if (open_ != seq || !from)", "if (open_ != seq)", "shelf"),
     ("half a snapshot stays", SHELF, "for (auto& h : halves) std::filesystem::remove(h);", "", "shelf"),
     ("every old released log stays", "pair_files.hpp", "for (u64 k : before) std::filesystem::remove_all", "for (u64 k : before) if (false) std::filesystem::remove_all", "shelf"),

@@ -106,6 +106,36 @@ class Edge {
   bool is_outside(u16 trader) const { return book_.is_outside(trader); }
   const Matcher& book() const { return book_; }
 
+  // All that it knows, one way or the other, for a new one that goes on from here. It comes
+  // from the log alone, so after the same record it is the same on both machines, byte for byte.
+  template <class Io>
+  void carry(Io& io) {
+    book_.carry(io);
+    io(newest_), io(exchange_), io(wall_), io(wall_at_), io(midnight_), io(time_), io(refs_), io(match_), io(open_), io(over_);
+    io.text(session_);
+    if (!session_.empty()) stream(io, itch_, 0);
+    for (u16 stock = 1; stock < kStocks; stock++) {
+      io.text(name_[stock]);
+      if (Io::kReads && !name_[stock].empty()) number_[name_[stock]] = stock;
+    }
+    std::vector<u16> traders;
+    for (auto& [trader, a] : accounts_) traders.push_back(trader);
+    io.list(traders);
+    for (u16 trader : traders) {
+      Account& a = accounts_[trader];
+      a.trader = trader, io.text(a.user), io.text(a.firm), stream(io, a.stream, trader);
+    }
+    std::vector<u64> keys;
+    for (auto& [k, l] : live_) keys.push_back(k);
+    std::sort(keys.begin(), keys.end());
+    io.list(keys);
+    if constexpr (Io::kReads) live_.reserve(keys.size());
+    for (u64 k : keys) {
+      Live& l = live_[k];
+      io(l.ref), io(l.price), io(l.open), io(l.side), io(l.capacity), io(l.named), io(l.ioc);
+    }
+  }
+
  private:
   struct Live {
     u64 ref;  // What everybody knows it by, in both formats.
@@ -130,6 +160,13 @@ class Edge {
 
   static constexpr i64 kLatest = (i64(1) << 48) - 1;  // More does not fit in 6 bytes. That is after 78 hours.
   static u64 key(u16 trader, u64 id) { return Orders::key(trader, id); }
+  template <class Io>
+  void stream(Io& io, std::unique_ptr<soup::Messages>& s, u16 trader) {
+    std::string state;
+    if constexpr (!Io::kReads) state = s->state();
+    io.text(state);
+    if constexpr (Io::kReads) s = make_(session_, trader), s->go_on(state);
+  }
 
   // ---- The day.
   void begin_day(std::string_view text) {
@@ -217,12 +254,11 @@ class Edge {
   }
 
   // ---- The answers.
-  // None after the session. Each machine ends it at another moment, by its own clock, so the log can go on after that.
   template <class M>
   void answer(Account& a, const M& m) {
     out_.clear();
     ouch::write(out_, m);
-    if (!a.stream->over()) a.stream->add(out_);
+    a.stream->add(out_);
   }
   // With the channel of the order, if it has one.
   template <class M>

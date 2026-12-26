@@ -58,6 +58,7 @@ struct Writer {
     (*this)(u64(all.size()));
     for (auto& x : all) (*this)(x);
   }
+  void text(const std::string& s) { (*this)(u64(s.size())), out += s; }
 };
 struct Reader {
   static constexpr bool kReads = true;
@@ -75,6 +76,12 @@ struct Reader {
       typename List::value_type x;
       (*this)(x), all.insert(all.end(), x);
     }
+  }
+  void text(std::string& s) {
+    u64 n;
+    (*this)(n);
+    if (in.size() < n) throw std::runtime_error("a snapshot is shorter than it should be");
+    s = in.substr(0, n), in.remove_prefix(n);
   }
 };
 template <class N>
@@ -203,11 +210,23 @@ inline std::shared_ptr<const Saved> newest(const std::string& dir, char name, u6
   return nullptr;
 }
 
+// Deletes log files before this one, oldest first. The last `keep` bytes of them stay for programs
+// that read the log from outside, such as nasdaq_gate. One that died can not fill the disk.
+inline void delete_logs(const std::string& dir, char name, u64 before, u64 keep, const Step& step) {
+  std::vector<std::pair<u64, u64>> old;
+  u64 bytes = 0;
+  for (u64 file : log_files(dir, name))
+    if (file < before) old.push_back({file, std::filesystem::file_size(log_path(dir, name, file))}), bytes += old.back().second;
+  for (auto [file, size] : old) {
+    if (bytes <= keep) return;
+    std::filesystem::remove(log_path(dir, name, file)), bytes -= size, step("log-deleted");
+  }
+}
 // Steps 4 and 5. `kept` are the places of the last two, older first. An older one
 // that does not exist is the start of the log, and then no log file can go. Nor can
 // one that somebody still reads: our repair service is in file `read` now, and
 // other programs hold the lock that the whole folder has.
-inline void delete_old(const std::string& dir, char name, const std::array<Place, 2>& kept, u64 read, bool logs, const Step& step) {
+inline void delete_old(const std::string& dir, char name, const std::array<Place, 2>& kept, u64 read, bool logs, u64 keep, const Step& step) {
   std::unique_ptr<Lock> alone;
   try {
     alone = std::make_unique<Lock>(dir, "", "somebody reads the old files");
@@ -216,9 +235,7 @@ inline void delete_old(const std::string& dir, char name, const std::array<Place
   }
   for (u64 seq : all(dir, name))
     if (seq != kept[0].seq && seq != kept[1].seq) std::filesystem::remove(path_of(dir, name, seq)), step("snapshot-deleted");
-  if (!logs) return;
-  for (u64 file : log_files(dir, name))
-    if (file < std::min(kept[0].file, read)) std::filesystem::remove(log_path(dir, name, file)), step("log-deleted");
+  if (logs) delete_logs(dir, name, std::min(kept[0].file, read), keep, step);
 }
 
 struct Choice {
@@ -227,6 +244,7 @@ struct Choice {
   i64 every;       // No two snapshots begin within this many ns. 0: one for each log file, for tests.
   bool delete_logs;
   u32 orders = kMaxOrders;  // Room in the book. The tests need less.
+  u64 keep_bytes = 0;       // Of the log files that could go.
   // On two machines the pair decides when an old one may go, and so it has to know of each new
   // one. Then nothing is deleted here.
   std::function<void(const Written&)> hand_over = {};
@@ -262,13 +280,13 @@ class Taker {
     if (log_.place().file != before.file && before.seq > saved_.seq && now_ns() >= due_) try {
         // Perhaps we could not delete last time: somebody was reading, or we were killed. On
         // a full disk there is no room for a new snapshot before the old files are gone.
-        if (older_.seq) delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, step_);
+        if (older_.seq) delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, choice_.keep_bytes, step_);
         const i64 began = now_ns();
         due_ = began + choice_.every;
         const Written w = save(dir_, name_, {before, state_of(venue_), state_of(repair_), {}}, step_);
         older_ = std::exchange(saved_, before);
         if (choice_.hand_over) choice_.hand_over(w), older_ = {};
-        else delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, step_);
+        else delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, choice_.keep_bytes, step_);
         // Then reads on for as long as that took. If saving takes longer than filling a file,
         // and we did it after each one, we would fall behind for ever.
         const i64 now = now_ns();

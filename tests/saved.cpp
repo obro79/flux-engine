@@ -1,0 +1,425 @@
+// What a gateway keeps on its disk (src/nasdaq/saved.hpp and gate_files.hpp), and the ways to
+// begin with it. The truth is always a gateway that read the log from its first record, with
+// everything in memory.
+//
+//   build/saved
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <string>
+#include <vector>
+
+// Every sync from here on is written down: the name of the file, or "folder".
+inline std::vector<std::string> synced;
+inline void note_sync(int fd) {
+  char path[1024]{};
+#if defined(__APPLE__)
+  fcntl(fd, F_GETPATH, path);
+#else
+  if (readlink(("/proc/self/fd/" + std::to_string(fd)).c_str(), path, sizeof path - 1) < 0) return;
+#endif
+  struct stat s;
+  if (fstat(fd, &s)) return;
+  const std::string all = path;
+  synced.push_back(S_ISDIR(s.st_mode) ? "folder" : all.substr(all.rfind('/') + 1));
+}
+inline int noted_fsync(int fd) { return note_sync(fd), fsync(fd); }
+#define fsync noted_fsync
+#if defined(__APPLE__)
+template <class... Rest>
+int noted_fcntl(int fd, int what, Rest... rest) {
+  if (what == F_FULLFSYNC) note_sync(fd);
+  return fcntl(fd, what, rest...);
+}
+#define fcntl noted_fcntl
+#endif
+
+#include "gate_disk.hpp"
+#include "nasdaq/gate_files.hpp"
+#include "outside_flow.hpp"
+using namespace flux;
+using nasdaq::Beginning, nasdaq::Edge, nasdaq::Finder, nasdaq::Question, nasdaq::Tape;
+
+namespace {
+constexpr u32 kFew = 300;  // Orders at once.
+constexpr u64 kEach = 8;   // Messages in a block.
+constexpr i64 kMs = 1'000'000;
+
+Edge::Make in_memory() {
+  return [](const std::string& s, u16) { return std::make_unique<soup::Stream>(s); };
+}
+// A day in a log: record n is log[n - 1]. Four accounts who send OUCH, others in our own format, and sessions that change.
+struct Record {
+  Command c;
+  std::string tails;
+};
+struct Day {
+  std::vector<Record> log;
+  Edge edge{in_memory(), kFew};
+  Random rnd;
+  u64 sent = 0;
+  u32 ref[5]{};
+  void put(Command c, std::string_view text) {
+    c.t = i64(log.size() + 1) * 1000;
+    const std::string whole = from_outside(c) ? with_text(c, text) : std::string(bytes(c));
+    memcpy(&c, whole.data(), sizeof c);
+    log.push_back({c, whole.substr(sizeof c)});
+    edge.follow(c, log.back().tails);
+  }
+  void outside(Act act, u16 trader, u16 stock, std::string_view text) {
+    Command c{};
+    c.act = act, c.trader = trader, c.stock = stock, c.magic = kOutsideMagic;
+    put(c, nasdaq::stamped({i64(log.size()) * 1'000'000 + 40'000'000'000'000, 1, ++sent}, text));
+  }
+  void ask(u16 trader, const ouch::Inbound& m) {
+    std::string text;
+    ouch::write(text, m);
+    const auto t = nasdaq::to_command(text, trader, ouch::Firm(std::string_view("FRM" + std::to_string(trader))), [&](const ouch::Symbol& s) { return edge.stock(s.view()); });
+    if (!t.ignored) put(t.c, nasdaq::stamped({i64(log.size()) * 1'000'000 + 40'000'000'000'000, 1, ++sent}, text));
+  }
+  Day(u64 luck, size_t records) : rnd{luck * 2654435769 + 1} {
+    put(session_mark(1), "");
+    outside(Act::Day, 0, 0, bytes(nasdaq::DayText{0, {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'}, {}}));
+    outside(Act::List, 0, 1, "AAPL"), outside(Act::List, 0, kStocks - 1, "LAST");
+    for (u16 t = 1; t <= 4; t++) outside(Act::Account, t, 0, soup::pad_right("USER" + std::to_string(t), 6) + "FRM" + std::to_string(t));
+    outside(Act::OpenDay, 0, 0, "");
+    static constexpr const char* kName[]{"AAPL", "LAST", "#7"};
+    while (log.size() < records) {
+      const u16 trader = u16(1 + rnd.below(4));
+      const u64 roll = rnd.below(1000), price = 1'000'000 + 100 * rnd.below(12);
+      u32& last = ref[trader];
+      const u32 old = last - u32(rnd.below(std::min<u32>(last + 1, 20)));
+      if (roll < 3) put(session_mark(1), "");
+      else if (log.size() == records / 10 * 9) outside(Act::EndDay, 0, 0, "");
+      else if (roll < 100) {
+        Command c{};
+        c.act = Act::Limit, c.trader = 9, c.stock = u16(rnd.below(2) ? 1 : 7), c.id = log.size(), c.side = u8(rnd.below(2)), c.price = 10'000 + u32(rnd.below(12)), c.qty = 1 + u32(rnd.below(50)), c.magic = kCommandMagic;
+        put(c, "");
+      } else if (roll < 600)
+        ask(trader, ouch::EnterOrder{++last, rnd.below(2) ? ouch::Side::Buy : ouch::Side::Sell, 1 + u32(rnd.below(50)), kName[rnd.below(3)], price, rnd.below(4) ? ouch::TimeInForce::Day : ouch::TimeInForce::Ioc,
+                                     rnd.below(5) ? ouch::Display::Visible : ouch::Display::Attributable, ouch::Capacity::Agency, ouch::YesNo::No, ouch::CrossType::Continuous, "", {}});
+      else if (roll < 750) ask(trader, ouch::ReplaceOrder{old, ++last, 1 + u32(rnd.below(80)), price, ouch::TimeInForce::Day, ouch::Display::Visible, ouch::YesNo::No, "", {}});
+      else ask(trader, ouch::CancelOrder{old, u32(rnd.below(30)), {}});
+    }
+  }
+};
+
+// Whether an edge tells what the truth tells, from message `from` of each stream on.
+void same(Edge& a, Edge& truth, u64 back = ~u64(0)) {
+  auto both = [&](const soup::Messages& x, const soup::Messages& y) {
+    CHECK(x.next() == y.next());
+    for (u64 n = x.next() > back ? x.next() - back : 1; n < y.next(); n++) CHECK(x.at(n) == y.at(n));
+  };
+  CHECK(a.begun() == truth.begun() && a.accounts().size() == truth.accounts().size());
+  if (truth.begun()) both(a.prices(), truth.prices());
+  for (auto& [trader, x] : truth.accounts()) {
+    CHECK(*a.find(trader) == x);
+    both(*a.find(trader)->stream, *x.stream);
+  }
+}
+
+// One gateway without its sockets: the disk, and what it has in memory.
+struct Gateway {
+  nasdaq::Disk& disk;
+  Tape tape;
+  Edge edge;
+  u64 read;
+  Gateway(nasdaq::Disk& d, const Beginning& b) : disk(d), tape(d, kEach), edge(tape.make(), kFew), read(b.at.seq) { nasdaq::put_into(tape, edge, b); }
+  void follow(const Day& day, u64 to) {
+    for (; read < to; read++) edge.follow(day.log[read].c, day.log[read].tails);
+  }
+  Place place() const { return {1, 0, read, 77}; }
+  std::string state() { return nasdaq::pack(place(), tape, edge); }
+  void save() { disk.keep(read, state()); }
+};
+Edge truth_at(const Day& day, u64 to) {
+  Edge e(in_memory(), kFew);
+  for (u64 n = 0; n < to; n++) e.follow(day.log[n].c, day.log[n].tails);
+  return e;
+}
+
+// A stream in the file against one in memory.
+void streams() {
+  PretendDisk disk;
+  Tape tape(disk, 256);
+  auto make = tape.make();
+  const auto a = make("ABC", 1), b = make("ABC", 2);
+  soup::Stream x("ABC"), y("ABC");
+  Random rnd{3};
+  for (int i = 0; i < 40'000; i++) {
+    auto [f, m] = rnd.below(3) ? std::pair<soup::Messages*, soup::Messages*>{a.get(), &x} : std::pair<soup::Messages*, soup::Messages*>{b.get(), &y};
+    std::string s(rnd.below(rnd.below(100) ? 60 : 3000), char(i));
+    f->add(s), m->add(s);
+    const u64 n = 1 + rnd.below(m->next() - 1);
+    CHECK(f->next() == m->next() && f->at(n) == m->at(n) && f->at(m->next() - 1) == s);
+  }
+  for (u64 n = 1; n < x.next(); n++) CHECK(a->at(n) == x.at(n));
+  for (u64 bad : {u64(0), x.next()}) {
+    bool thrown = false;
+    try {
+      a->at(bad);
+    } catch (const std::out_of_range&) {
+      thrown = true;
+    }
+    CHECK(thrown);
+  }
+  // After the end it takes more, and tells nobody.
+  const std::string last(a->at(a->next() - 1));
+  const u64 next = a->next();
+  a->end();
+  for (int i = 0; i < 1000; i++) a->add("late");
+  CHECK(a->over() && a->next() == next && a->at(next - 1) == last);
+  printf("ok   a stream in a file has what one in memory has\n");
+}
+
+// Saved after any record, and gone on from there, it says and saves the same as one that never stopped.
+void goes_on() {
+  for (seed = 1; seed <= 20; seed++) {
+    Day day(seed, 2000);
+    PretendDisk one, two;
+    Gateway whole(one, {});
+    for (u64 at = 0; at < day.log.size();) {
+      const u64 to = std::min<u64>(day.log.size(), at + 1 + day.rnd.below(day.rnd.below(3) ? 20 : 600));
+      const std::string before = at ? two.state(at, 0, ~size_t(0)) : "";
+      CHECK(!at || nasdaq::good_state(before));
+      Gateway part(two, {at ? *nasdaq::place_of(before) : Place{}, before});
+      CHECK(part.read == at);
+      // The session can end before the log does, on each machine at another moment. What is kept stays the same.
+      if (part.edge.over() && day.rnd.below(2)) part.edge.prices().end(), part.edge.find(1)->stream->end();
+      part.follow(day, to), whole.follow(day, to);
+      CHECK(part.state() == whole.state());
+      part.save(), at = to;
+    }
+    CHECK(one.messages == two.messages && two.kept.size() == 2);
+    Gateway last(two, {{1, 0, day.log.size(), 77}, two.kept.rbegin()->second});
+    same(last.edge, day.edge);
+    CHECK(day.edge.over() && day.edge.prices().next() > 500);
+  }
+  printf("ok   a gateway that goes on from what it saved tells and saves the same\n");
+}
+
+// The log of one machine: it has the records after `begin`, up to `end`.
+struct Log {
+  u64 begin = 0, end = 0;
+  bool has(const Place& p) const { return p.seq ? p.seq > begin && p.seq <= end && p.head == 77 : !begin; }
+};
+// Until there is a way to begin, or `most` ms. `other`: the disk of the other gateway, or null if it is dead.
+std::optional<Beginning> find(Finder& f, i64& now, Gateway* other, int most = 5000, Random* luck = nullptr) {
+  std::vector<std::string> late;
+  for (int i = 0; i < most; i++, now += kMs) {
+    if (auto b = f.find(now)) return b;
+    const auto q = f.ask(now);
+    if (!q || !other) continue;
+    bool save = false;
+    std::string answer = nasdaq::give(other->disk, *q, other->read, save, luck ? 1 + luck->below(3000) : nasdaq::kPiece);
+    if (save) other->save();
+    if (!luck) f.hear(now, answer);
+    else if (luck->below(4)) late.push_back(std::move(answer));  // Lost, late, twice, and out of order.
+    while (luck && !late.empty() && luck->below(3)) {
+      const size_t k = luck->below(late.size());
+      f.hear(now, late[k]);
+      if (luck->below(5)) late.erase(late.begin() + long(k));
+    }
+  }
+  return {};
+}
+
+void own_ways() {
+  seed = 7;
+  Day day(seed, 600);
+  PretendDisk disk;
+  {
+    Gateway g(disk, {});
+    for (u64 at : {200, 400}) g.follow(day, at), g.save();
+  }
+  const auto kept = disk.kept;
+  Log log{100, 600};
+  i64 now = 1;
+  auto begin = [&](bool again = false) {
+    Finder f(disk, [&](const Place& p) { return log.has(p); }, false, again);
+    const auto b = f.find(now);
+    CHECK(bool(b) == f.complaint.empty());
+    return b;
+  };
+  CHECK(begin()->at.seq == 400 && disk.kept.size() == 2);
+  log.end = 399;  // The end of the log was lost, and with it the record of the newest one.
+  CHECK(begin()->at.seq == 200 && disk.kept.size() == 1);
+  disk.kept = kept, log.end = 600;
+  disk.kept[400].back() ^= 1;
+  CHECK(begin()->at.seq == 200 && disk.kept.size() == 1);
+  disk.kept = kept, disk.kept[400].resize(10);
+  CHECK(begin()->at.seq == 200);
+  disk.kept = kept;
+  for (auto& [seq, s] : disk.kept) s[sizeof(u32)] ^= 1;  // Of another version of this program, as its checksum is right.
+  for (auto& [seq, s] : disk.kept) {
+    const u32 sum = crc32(s.data() + sizeof sum, s.size() - sizeof sum);
+    memcpy(s.data(), &sum, sizeof sum);
+  }
+  CHECK(!begin() && disk.kept.size() == 2);
+  log.begin = 0;
+  CHECK(begin()->whole.empty() && disk.kept.empty());
+  disk.kept = kept;
+  CHECK(begin()->at.seq == 400);
+  CHECK(begin(true)->whole.empty() && disk.kept.empty());  // Something was wrong with it. The first record is better.
+  disk.kept = kept, log.begin = 400;
+  CHECK(!begin() && !begin(true));
+  printf("ok   it begins with its newest good state that fits the log, or with the first record, or not at all\n");
+}
+
+void from_the_other() {
+  for (seed = 1; seed <= 60; seed++) {
+    Day day(seed, 1200);
+    Random& rnd = day.rnd;
+    PretendDisk mine, theirs;
+    Gateway other(theirs, {});
+    const u64 at = 300 + rnd.below(500), saved = 100 + rnd.below(at - 100), gone = rnd.below(3) ? 100 + rnd.below(at - 100) : at - 1;
+    if (rnd.below(4)) other.follow(day, saved), other.save();
+    other.follow(day, at);
+    // Ours was away since record 100, or its disk is new. Or it has all, and some of it is damaged.
+    const u64 kind = rnd.below(3);
+    if (kind) {
+      Gateway g(mine, {});
+      g.follow(day, kind == 1 ? 100 : at);
+      if (kind == 1) g.save();
+      for (int i = 0; i < 3 && !mine.messages.empty(); i++) mine.messages[rnd.below(mine.messages.size())] ^= 1;
+    }
+    Log log{gone, at};
+    i64 now = 1;
+    Finder f(mine, [&](const Place& p) { return log.has(p); }, true, rnd.below(2));
+    CHECK(!find(f, now, nullptr, 3000));  // The other one is dead, and there is no way.
+    if (rnd.below(2)) {                   // It is killed half way, and begins the search anew.
+      Finder g(mine, [&](const Place& p) { return log.has(p); }, true, false);
+      int steps = int(rnd.below(20));
+      mine.dies = [&] { if (!steps--) throw 1; };
+      try {
+        find(g, now, &other);
+      } catch (int) {
+      }
+      mine.dies = [] {};
+    }
+    const auto b = find(f, now, &other, 20'000, &rnd);
+    CHECK(b && b->at.seq > gone && b->at.seq <= at);
+    if (kind == 2) CHECK(f.fetched <= 3);  // Only what was damaged.
+    Gateway g(mine, *b);
+    g.follow(day, at);
+    CHECK(g.state() == other.state());
+    CHECK(mine.messages.substr(0, g.tape.end()) == theirs.messages);
+    g.follow(day, day.log.size());
+    same(g.edge, day.edge);
+    // It is on our own disk now.
+    i64 later = now;
+    Finder again(mine, [&](const Place& p) { return log.has(p); }, false, false);
+    CHECK(find(again, later, nullptr)->at.seq == b->at.seq);
+  }
+  printf("ok   a gateway that is too far behind gets all from the other one, and only what it lacks\n");
+}
+// The state of the other one can be ahead of our log for a moment. And its messages can be damaged too.
+void not_yet() {
+  seed = 5;
+  Day day(seed, 900);
+  PretendDisk mine, theirs;
+  Gateway other(theirs, {});
+  other.follow(day, 800), other.save();
+  Log log{600, 700};
+  i64 now = 1;
+  Finder f(mine, [&](const Place& p) { return log.has(p); }, true, false);
+  CHECK(!find(f, now, &other, 100));
+  log.end = 800;
+  CHECK(find(f, now, &other, 10)->at.seq == 800);
+  mine = {}, theirs.messages[50] ^= 1;
+  Finder g(mine, [&](const Place& p) { return log.has(p); }, true, false);
+  CHECK(!find(g, now, &other, 3000) && g.complaint == "the other gateway has damaged messages" && mine.kept.empty());
+  theirs.messages[50] ^= 1;
+  CHECK(find(g, now, &other)->at.seq == 800);
+  // Two of its states are damaged. A new one is not.
+  mine = {}, theirs.kept.begin()->second.back() ^= 1, other.follow(day, 850), log.end = 900;
+  Finder h(mine, [&](const Place& p) { return log.has(p); }, true, false);
+  CHECK(find(h, now, &other)->at.seq == 850);
+  // Ours is damaged and the other gateway is dead: after a second it goes on with what it has.
+  Finder k(mine, [&](const Place& p) { return log.has(p); }, true, true);
+  const i64 began = now;
+  CHECK(find(k, now, nullptr)->at.seq == 850 && now - began >= Finder::kPatience && now - began < 2 * Finder::kPatience);
+  // With the other one alive it gets a newer one.
+  other.follow(day, 880), other.save();
+  Finder m(mine, [&](const Place& p) { return log.has(p); }, true, true);
+  CHECK(find(m, now, &other)->at.seq == 880);
+  printf("ok   it waits for its log, asks for a newer state, and never takes a damaged one\n");
+}
+
+struct Dir {
+  std::string path;
+  Dir() {
+    char name[] = "/tmp/flux-saved-XXXXXX";
+    if (!mkdtemp(name)) fail("make a folder");
+    path = name;
+  }
+  ~Dir() { std::filesystem::remove_all(path); }
+};
+// On real files, killed between any two steps.
+void files() {
+  seed = 11;
+  Day day(seed, 1500);
+  const std::vector<const char*> steps{"messages-saved", "written", "saved", "named", "dropped"};
+  for (const char* step : steps)
+    for (int nth = 1; nth <= 4; nth++) {
+      Dir d;
+      const pid_t child = fork();
+      if (!child) {
+        nasdaq::Folder disk(d.path, [&, n = 0](const char* s) mutable { if (s == std::string(step) && ++n == nth) _exit(9); });
+        Gateway g(disk, {});
+        for (u64 at = 200; at <= 1400; at += 200) g.follow(day, at), g.save();
+        _exit(0);
+      }
+      int how = 0;
+      waitpid(child, &how, 0);
+      CHECK(WIFEXITED(how) && WEXITSTATUS(how) == 9);
+      nasdaq::Folder disk(d.path, [](const char*) {});
+      const bool named = step == steps[3] || step == steps[4];
+      const u64 expected = 200 * u64(nth - 1 + named + (step == steps[4] ? 2 : 0));
+      Finder f(disk, [](const Place&) { return true; }, false, false);
+      const auto b = f.find(1);
+      CHECK(b && b->at.seq == expected);
+      Gateway g(disk, *b);
+      g.follow(day, day.log.size());
+      same(g.edge, day.edge);
+    }
+  Dir d;
+  nasdaq::Folder disk(d.path, [](const char*) {});
+  Gateway g(disk, {});
+  g.follow(day, 700), synced.clear(), g.save();
+  // The messages first, then the state, and its name last.
+  CHECK((synced == std::vector<std::string>{"messages", "state.new", "folder"}));
+  CHECK(disk.states() == std::vector<u64>{700} && disk.size_of(700) == g.state().size() && !disk.size_of(1) && disk.state(1, 0, 10).empty() && disk.state(700, disk.size_of(700), 10).empty());
+  g.follow(day, 800), g.save(), g.follow(day, 900), g.save();
+  CHECK((disk.states() == std::vector<u64>{800, 900}));
+  // A bad place among the messages is noticed when somebody wants them, and not told to him.
+  char x;
+  const int fd = ::open((d.path + "/messages").c_str(), O_RDWR);
+  CHECK(pread(fd, &x, 1, 40) == 1);
+  x ^= 4;
+  CHECK(pwrite(fd, &x, 1, 40) == 1);
+  close(fd);
+  Edge truth = truth_at(day, 900);
+  int bad = 0;
+  for (auto& [trader, a] : truth.accounts())
+    for (u64 n = 1; n < a.stream->next(); n++) try {
+        CHECK(g.edge.find(trader)->stream->at(n) == a.stream->at(n));
+      } catch (const StartAgain&) {
+        bad++;
+      }
+  for (u64 n = 1; n < truth.prices().next(); n++) try {
+      CHECK(g.edge.prices().at(n) == truth.prices().at(n));
+    } catch (const StartAgain&) {
+      bad++;
+    }
+  CHECK(bad == int(kEach));
+  printf("ok   a kill between any two steps leaves a state to go on from, and a bad place is noticed\n");
+}
+}  // namespace
+
+int main() {
+  streams(), goes_on(), own_ways(), from_the_other(), not_yet(), files();
+  return 0;
+}

@@ -161,12 +161,14 @@ def multicast(group, port):
 class Exchange:
     """The real programs: one `venue`, or two `safe` with a witness, and a nasdaq_gate beside each."""
 
-    def __init__(self, two, seed, cut=0, loss=0.0, linger=10_000):
+    def __init__(self, two, seed, cut=0, loss=0.0, linger=10_000, options=("--file-mb", 16), gate_options=()):
         self.dir = Path(tempfile.mkdtemp(prefix="flux-nasdaq-"))
         self.two, self.machines, self.linger = two, range(2 if two else 1), linger
-        ports = venue.free_ports(18)
+        self.options, self.gate_options = options, gate_options
+        ports = venue.free_ports(20)
         self.peers, self.native, self.repair, self.old_lines = ports[:3], ports[3:5], ports[5:7], ports[7:9]
         self.lines, self.soup, self.asks = ports[9:11], ports[11:13], ports[13:15]
+        self.gives = ports[15:17]
         self.up, self.gate = {}, {}
         self.errors = [open(self.dir / f"stderr{i}", "a") for i in range(3)]
         self.stocks, self.ended = dict(STOCKS), False
@@ -196,16 +198,18 @@ class Exchange:
         self.errors[i].flush()
         if self.two:
             command = [BUILD / ("pair" if i == 2 else "safe"), "--id", i, "--listen", f"127.0.0.1:{self.peers[i]}"]
-            command += ["--peers", ",".join(f"127.0.0.1:{p}" for p in self.peers), "--file-mb", 16, *options]
+            command += ["--peers", ",".join(f"127.0.0.1:{p}" for p in self.peers), *(self.options if i < 2 else ()), *options]
         else:
-            command = [BUILD / "venue", "--file-mb", 16]
+            command = [BUILD / "venue", *self.options]
         if i < 2:
             command += ["--port", self.native[i], "--repair-port", self.repair[i], "--feed-port-a", self.old_lines[0], "--feed-port-b", self.old_lines[1]]
         self.up[i] = subprocess.Popen([str(x) for x in [*command, "--dir", self.dir / str(i)]], stderr=self.errors[i], stdout=subprocess.DEVNULL)
 
-    def start_gate(self, i):
+    def start_gate(self, i, *options):
         command = [BUILD / "nasdaq_gate", "--dir", self.dir / str(i), "--exchange", self.native[i], "--setup", self.dir / "setup", "--port", self.soup[i], "--ask-port", self.asks[i]]
-        command += ["--feed-port-a", self.lines[0], "--feed-port-b", self.lines[1], "--linger-ms", self.linger, "--beat-ms", 100]
+        command += ["--feed-port-a", self.lines[0], "--feed-port-b", self.lines[1], "--linger-ms", self.linger, "--beat-ms", 100, *self.gate_options, *options]
+        if self.two:
+            command += ["--give-port", self.gives[i], "--other", self.gives[1 - i]]
         (self.dir / str(i)).mkdir(exist_ok=True)
         self.gate[i] = subprocess.Popen([str(x) for x in command], stderr=self.errors[i], stdout=subprocess.DEVNULL)
 
@@ -374,11 +378,12 @@ class Bot:
                     s.send("Modify Order Request", user_ref_num=ref, side=r.choice("STE"), quantity=r.randint(max(1, total - 5), total), **more)
 
 
-def raw(exchange, user):
-    """All the messages of one account, from the first, as bytes. Asked for by hand, to see every bit."""
+def raw(exchange, user, on=None):
+    """All the messages of one account, from the first, as bytes. Asked for by hand, to see every bit.
+    From whichever machine leads, or only from machine `on`."""
     end = time.monotonic() + 20
     while True:
-        for port in exchange.soup[: len(exchange.machines)]:
+        for port in exchange.soup[: len(exchange.machines)] if on is None else [exchange.soup[on]]:
             try:
                 with socket.create_connection(("127.0.0.1", port), 2) as s:
                     s.sendall(encode("soup", "Login Request Packet", dict(username=user, password=USERS[user][1], requested_session="", requested_sequence_number=1)))
@@ -481,10 +486,10 @@ def compare(exchange, bots):
     return len(sides), len(public), count
 
 
-def run(name, two, seed, seconds, trouble=None, cut=0, loss=0.0):
-    exchange, fine = Exchange(two, seed, cut, loss), False
+def run(name, two, seed, seconds, trouble=None, cut=0, loss=0.0, users=tuple(USERS), **more):
+    exchange, fine = Exchange(two, seed, cut, loss, **more), False
     try:
-        bots = [Bot(exchange, user, seed) for user in USERS]
+        bots = [Bot(exchange, user, seed) for user in users]
         rnd, end, next_trouble, troubles = random.Random(seed), time.monotonic() + seconds, time.monotonic() + 1, 0
         added = False
         while time.monotonic() < end:

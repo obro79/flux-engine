@@ -136,9 +136,13 @@ struct Program : Node {
 // there than it knows to be released.
 struct Released {
   u64 begin = 0;
-  std::vector<Command> all;
+  std::deque<std::string> all;  // Each command, and what follows it if it came from outside.
   u64 last() const { return begin + all.size(); }
-  const Command& at(u64 seq) const { return all.at(seq - begin - 1); }
+  const std::string& whole(u64 seq) const { return all.at(seq - begin - 1); }
+  Command at(u64 seq) const {
+    Command c;
+    return memcpy(&c, whole(seq).data(), sizeof c), c;
+  }
 };
 // One machine: the thread that takes orders, the one that answers for missing changes, and the
 // one that takes snapshots. Those two read the released log a little later.
@@ -194,7 +198,7 @@ struct Machine : Program {
     const u64 next = taker.taken + every;
     if (!every || offered.seq || log.last() < next + mix(luck, next) % 20) return;
     while (taker.read < next) {
-      const Command& c = log.at(++taker.read);
+      const Command c = log.at(++taker.read);
       taker.venue.restore(c), taker.repair.follow(c, true);
     }
     const std::string all = snapshot::pack({{1, 0, next, 0}, snapshot::state_of(taker.venue), snapshot::state_of(taker.repair), {}});
@@ -209,19 +213,20 @@ struct Machine : Program {
     write_log();
     follow_to(venue.applied());
   }
+  std::string released(u64 seq) const { return venue.pair().entry(seq).data.substr(sizeof(Rec)); }
   // As pair::Ahead and add_released() do it.
   void write_log() {
     for (const u64 end = std::min(venue.applied(), log.last()); same_until < end;)
-      if (++same_until; !same(log.at(same_until), venue.command(same_until))) {
+      if (++same_until; log.whole(same_until) != released(same_until)) {
         log.all.resize(same_until - log.begin - 1);  // What the next start does.
         throw StartAgain();
       }
-    while (log.last() < venue.applied()) log.all.push_back(venue.command(log.last() + 1));
+    while (log.last() < venue.applied()) log.all.push_back(released(log.last() + 1));
     same_until = venue.applied();
   }
   void follow_to(u64 end) {
     while (read < end) {
-      const Command& c = log.at(++read);
+      const Command c = log.at(++read);
       repair.follow(c, c.t != venue.mine());
     }
   }

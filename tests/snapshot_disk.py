@@ -50,7 +50,7 @@ class Disk:
         run("mount", "-o", "loop", self.image, self.dir)
 
     def start(self, *options):
-        line = [BUILD / "venue", "--dir", self.dir, "--file-mb", 1, "--delete-logs", "yes", *self.ports, *self.options, *options]
+        line = [BUILD / "venue", "--dir", self.dir, "--file-mb", 1, "--delete-logs", "yes", "--keep-mb", 0, *self.ports, *self.options, *options]
         self.venue = subprocess.Popen([str(x) for x in line], stderr=self.errors, stdout=subprocess.DEVNULL)
 
     def log_in(self):

@@ -39,7 +39,7 @@ $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp tests/
 $(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node nasdaq_orders nasdaq_prices outside day_judge day_rules
+TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node nasdaq_orders nasdaq_prices outside saved day_judge day_rules
 HELPERS := pair_load pair_reader look nasdaq_mirror
 $(OUT)/day_judge: src/day/judge.cpp
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)

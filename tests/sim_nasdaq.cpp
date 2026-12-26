@@ -15,12 +15,13 @@
 // A connection carries bytes in order and in pieces of any size. If one piece is lost or late,
 // the connection breaks there. A gateway is also killed alone, and the bytes between it and its
 // exchange take their time and are lost when the lead is.
+#include "gate_disk.hpp"
 #include "nasdaq/gate.hpp"
 #include "safe_world.hpp"
 
 namespace {
 constexpr u32 kEach = 40;  // Orders that must be answered, from each client.
-std::atomic<u64> answers{0}, breaks{0}, gates{0}, led{0}, repaired{0}, dead_ends{0}, torn{0};
+std::atomic<u64> answers{0}, breaks{0}, gates{0}, led{0}, repaired{0}, dead_ends{0}, torn{0}, gates_in_work{0}, anew{0}, fetched{0}, went_on{0}, saved{0}, full{0}, days_lost{0}, rotten{0};
 constexpr i64 kHours = 3600 * kSec;
 
 const nasdaq::Setup& setup(bool more, bool over) {
@@ -85,7 +86,8 @@ struct Story {
       auto* m = sim.node<M>(kExchange + i);
       if (!m) continue;
       auto& [life, records] = seen[i];
-      if (life != sim.lives(kExchange + i)) seen[i] = {sim.lives(kExchange + i), 0};
+      if (life != sim.lives(kExchange + i)) seen[i] = {sim.lives(kExchange + i), m->venue.pair().begin()};
+      sim.check(records <= final.size(), "a snapshot has records that were not released");
       for (; records < m->venue.applied(); records++) {
         auto& data = m->venue.pair().entry(records + 1).data;
         if (records == final.size()) final.push_back(data), happens(data);
@@ -99,37 +101,76 @@ struct Story {
   }
 };
 
-struct Host : Node {
-  static constexpr NodeId kGate = 1'000'000;
-  SafeVenue venue;
-  Story& story;
-  std::unique_ptr<nasdaq::Gate> gate;
-  Via out{[this](World& w, NodeId to, std::string_view m) {
-    if (to >= kGate) return to == link ? void(to_gate.append(m)) : void();
-    if (to >= kExchange) w.send(to, m);  // The price lines of the exchange itself are the business of sim_safe.cpp.
-  }};
+// What a gateway has beside the exchange on its machine. It is a program of its own, so it can live
+// on when that one dies, and the other way round.
+struct Beside {
+  PretendDisk disk;
+  Released log;
+  struct Program {  // What a kill takes away.
+    nasdaq::Tape tape;
+    nasdaq::Gate gate;
+    Place at;
+    Program(nasdaq::Disk& d, const nasdaq::Gate::Times& t) : tape(d, 8), gate(tape.make(), kRoom, t) {}
+  };
+  std::unique_ptr<nasdaq::Finder> finder;  // It has one of these two.
+  std::unique_ptr<Program> program;
   struct Line {
     u32 connection = 0, got = 0, sent = 0;
     bool open = false;
   } line[4];
-  u64 luck, read = 0;
+  bool save = false;     // The other one needs a newer state.
+  bool at_work = false;  // If that is still so later, it was killed in the middle.
+  void kill() {
+    program = nullptr, finder = nullptr, at_work = save = false;
+    for (auto& l : line) l = {};
+  }
+};
+struct Host : Machine {
+  static constexpr NodeId kGate = 1'000'000;
+  struct Dies {};
+  Story& story;
+  Beside& b;
+  const NodeId me;
+  u64 luck;
   NodeId link = kGate;
   std::string to_gate, to_venue;
   bool broken = true, more = false, over = false;  // The connection between the two. The gateway may not know it yet.
   i64 retry = 0, due = 0;
+  u64 log_keeps = 0, saves_each = ~u64(0);
+  bool rots = false;  // Now and then a byte on the gateway's disk changes.
 
-  Host(NodeId id, pair::Config c, bool syncs, Story& s, u64 l) : venue(id, c, kRoom, 3), story(s), luck(l) { out.syncs = syncs, new_gate(); }
+  Host(NodeId id, pair::Config c, bool syncs, const bool& f, u64 e, Story& s, u64 l, Beside& beside) : Machine(id, c, syncs, f, e, l, beside.log), story(s), b(beside), me(id), luck(l) {
+    out.forward = [this](World& w, NodeId to, std::string_view m) {
+      if (to >= kGate) return to == link ? void(to_gate.append(m)) : void();
+      if (to >= kExchange) w.send(to, m);  // The price lines of the exchange itself are the business of sim_safe.cpp.
+    };
+    if (b.at_work || roll(2)) b.kill();
+    b.finder = nullptr;  // It would look at the log with our eyes.
+    if (b.program) b.program->gate.exchange_lost();
+    // It looks for what the setup says now. That may be more than it was told before the exchange died.
+    b.disk.dies = [this] {
+      if (rough() && roll(60) == 0) throw Dies();
+    };
+  }
   u64 roll(u64 n) { return (luck = mix(luck, n, 0x6A7E)) % n; }
-  void new_gate() {
+  bool rough() const { return story.sim.time() < kRough; }
+  nasdaq::Gate* gate() { return b.program ? &b.program->gate : nullptr; }
+  // The record that a state goes on from, as the log has it.
+  Place place(u64 seq) const { return seq ? Place{1, 0, seq, crc32(story.final[seq - 1].data(), story.final[seq - 1].size())} : Place{}; }
+  bool in_log(const Place& p) const { return p.seq ? p.seq >= std::max<u64>(log.begin, 1) && p.seq <= log.last() && p == place(p.seq) : !log.begin && log.last(); }
+  void look_for_state(bool again) { b.program = nullptr, b.finder = std::make_unique<nasdaq::Finder>(b.disk, [this](const Place& p) { return in_log(p); }, true, again); }
+  void begin_gate(const nasdaq::Beginning& from) {
     nasdaq::Gate::Times t;
     t.ping = 10 * kMs, t.give_up = 100 * kMs, t.beat = 20 * kMs, t.linger = kLinger;
     t.soup = {.heartbeat = 50 * kMs, .silence = 200 * kMs, .login = 200 * kMs};
-    gate = std::make_unique<nasdaq::Gate>(in_memory, kRoom, t);
-    gate->of_a_pair = true, gate->configure(setup(more, over));
-    read = 0, broken = true, to_gate.clear(), to_venue.clear();
+    fetched += b.finder->fetched, went_on += from.at.seq != 0;
+    b.finder = nullptr, b.program = std::make_unique<Beside::Program>(b.disk, t);
+    nasdaq::put_into(b.program->tape, gate()->edge(), from), b.program->at = from.at;
+    gate()->of_a_pair = true, gate()->configure(setup(more, over));
+    broken = true, to_gate.clear(), to_venue.clear();
   }
   void start(World& w, std::string_view stored) override {
-    venue.start(venue_world(w), stored);
+    Machine::start(venue_world(w), stored);
     pump(w);
   }
   // The exchange and the gateway each want to be woken. The earlier one counts.
@@ -141,74 +182,141 @@ struct Host : Node {
     void wake_at(i64 t) override { *due = t; }
     void append(std::string_view r) override { w->append(r); }
     void flush() override { w->flush(); }
+    void append_part(std::string_view r) override { w->append_part(r); }
+    void keep_parts(size_t n) override { w->keep_parts(n); }
+    void keep(u64 n, std::string_view all) override { w->keep(n, all); }
+    std::string kept(u64 n, size_t from, size_t most) override { return w->kept(n, from, most); }
+    void keep_only(const std::vector<u64>& n) override { w->keep_only(n); }
   } late;
-  World& venue_world(World& w) { return late.w = &w, late.due = &due, out.to(late); }
+  World& venue_world(World& w) { return late.w = &w, late.due = &due, late; }
   void wake(World& w) override {
-    if (w.now() >= due) venue.wake(venue_world(w));
+    if (w.now() >= due) Machine::wake(venue_world(w));
     pump(w);
   }
   void receive(World& w, NodeId from, std::string_view m) override {
-    if (from == kRepair) {
+    if (u64 magic = 0; m.size() >= sizeof magic && (memcpy(&magic, m.data(), sizeof magic), magic == nasdaq::kGiveMagic)) {
+      other_gate(w, m);
+    } else if (from == kRepair) {
       std::string answer;
-      if (gate->answer(answer, m)) w.send(kRepair, answer);
+      at_gate(w, [&] { if (gate() && gate()->answer(answer, m)) w.send(kRepair, answer); });
     } else if (from < kTrade) {
-      venue.receive(venue_world(w), from, m);
+      Machine::receive(venue_world(w), from, m);
     } else {
-      client(w, from - kTrade, m);
+      at_gate(w, [&] { client(w, from - kTrade, m); });
     }
     pump(w);
+  }
+  // Whatever the gateway does. It can be killed at any step on its disk, or find something damaged there.
+  template <class F>
+  void at_gate(World& w, F f) {
+    b.at_work = true;
+    try {
+      f();
+    } catch (const Dies&) {
+      gates_in_work++, gate_dies(w);
+    } catch (const StartAgain&) {
+      anew++, gate_dies(w), look_for_state(true);
+    }
+    b.at_work = false;
+  }
+  void gate_dies(World& w) {
+    const auto was = std::to_array(b.line);
+    b.kill();
+    for (u32 i = 0; i < 4; i++)
+      if (was[i].open) w.send(kTrade + i, piece(was[i].connection, kClosed, ""));
+  }
+  void other_gate(World& w, std::string_view m) {
+    const NodeId other = kExchange + 1 - me;
+    if (m.size() != sizeof(nasdaq::Question)) return at_gate(w, [&] { if (b.finder) b.finder->hear(w.now(), m); });
+    nasdaq::Question q;
+    memcpy(&q, m.data(), sizeof q);
+    if (b.program) w.send(other, nasdaq::give(b.disk, q, b.program->at.seq, b.save, 300 + roll(20'000)));
   }
   void client(World& w, u32 who, std::string_view m) {
     Piece p;
     memcpy(&p, m.data(), sizeof p);
     m.remove_prefix(sizeof p);
-    Line& l = line[who];
+    Beside::Line& l = b.line[who];
     if (p.connection < l.connection) return;
     const u32 id = p.connection * 4 + who;
     if (p.connection > l.connection) {
-      if (l.open) gate->client_closed(l.connection * 4 + who);
+      if (l.open) gate()->client_closed(l.connection * 4 + who);
       l = {p.connection, 0, 0, false};
-      if (p.at != 0 || !gate->open()) return w.send(kTrade + who, piece(p.connection, kClosed, ""));
-      l.open = true, gate->client_opened(id, w.now());
+      if (p.at != 0 || !gate() || !gate()->open()) return w.send(kTrade + who, piece(p.connection, kClosed, ""));
+      l.open = true, gate()->client_opened(id, w.now());
     }
     if (!l.open || p.at + u64(m.size()) <= l.got) return;
     if (p.at != l.got) return close(w, who);
     l.got += u32(m.size());
-    gate->client_said(id, w.now(), w.now(), m);
+    gate()->client_said(id, w.now(), w.now(), m);
   }
   void close(World& w, u32 who) {
-    Line& l = line[who];
+    Beside::Line& l = b.line[who];
     if (!std::exchange(l.open, false)) return;
-    gate->client_closed(l.connection * 4 + who);
+    gate()->client_closed(l.connection * 4 + who);
     w.send(kTrade + who, piece(l.connection, kClosed, ""));
   }
   // What the two programs do when they get the processor.
   void pump(World& w) {
-    const i64 now = w.now();
     if (venue.take_lost_lead()) broken = true, to_venue.clear();
-    if (story.sim.time() < kRough && roll(4000) == 0) {
-      gates++;
-      for (u32 i = 0; i < 4; i++) close(w, i);
-      new_gate();
-    }
-    if (!more && story.sim.time() > 2 * kSec) more = true, gate->configure(setup(true, over));
-    if (!over && story.sim.time() > story.ends) over = true, gate->configure(setup(more, true));
+    write_log(), full += !venue.take_refusal().empty();
     story.look<Host>();  // Now, because it can be killed right after it has told somebody.
+    follow_to(venue.applied());
+    // What no start of the exchange needs goes, but for the last part of it.
+    if (auto& shots = story.sim.snapshots(kExchange + me); every && shots.size() > 1)
+      while (log.begin + log_keeps < shots.begin()->first) log.begin++, log.all.pop_front();
+    if (!more && story.sim.time() > 2 * kSec) more = true, setup_changes();
+    if (!over && story.sim.time() > story.ends) over = true, setup_changes();
+    if (rough() && roll(4000) == 0) gates++, gate_dies(w);
+    at_gate(w, [&] { gate_works(w); });
+    w.wake_at(std::min(due, w.now() + 3 * kMs));
+  }
+  // Whether it has all it needs to begin by itself.
+  bool can_begin() {
+    if (in_log({})) return true;
+    for (auto& [seq, whole] : b.disk.kept)
+      if (in_log(*nasdaq::place_of(whole)) && nasdaq::good_state(whole)) return true;
+    return false;
+  }
+  void setup_changes() {
+    if (gate()) gate()->configure(setup(more, over));
+  }
+  void gate_works(World& w) {
+    const i64 now = w.now();
+    if (!b.program) {
+      if (!b.finder) look_for_state(false);
+      if (const auto from = b.finder->find(now)) {
+        begin_gate(*from);
+      } else {
+        if (const auto q = b.finder->ask(now)) w.send(kExchange + 1 - me, bytes(*q));
+        return;
+      }
+    }
+    if (rots && rough() && roll(300) == 0) {
+      std::string& x = b.disk.kept.empty() || roll(3) ? b.disk.messages : b.disk.kept.rbegin()->second;
+      if (!x.empty()) x[roll(x.size())] ^= char(1 + roll(255)), rotten++;
+    }
+    nasdaq::Gate& g = *gate();
+    Place& at = b.program->at;
+    // The log can be another one since it last looked. Or it has lost what comes next.
+    if (at.seq ? !in_log(at) : log.begin) throw StartAgain{};
     // The gateway reads the log, not always to its end.
-    for (u64 n = roll(3) ? ~u64(0) : roll(4); n && read < venue.applied(); n--) {
-      const std::string_view whole = std::string_view(venue.pair().entry(++read).data).substr(sizeof(Rec));
+    for (u64 n = roll(3) ? ~u64(0) : roll(4); n && at.seq < log.last() && at.seq < venue.applied(); n--) {
+      if (at.seq && at.seq % saves_each == 0) keep_state();
+      const std::string& whole = log.whole(at.seq + 1);
       Command c;
       memcpy(&c, whole.data(), sizeof c);
-      gate->follow(c, whole.substr(sizeof c));
+      g.follow(c, std::string_view(whole).substr(sizeof c)), at = place(at.seq + 1);
     }
-    if (read == venue.applied()) gate->at_end(now);
+    if (at.seq == venue.applied()) g.at_end(now);
+    if (b.save && at.seq) keep_state();
     // Their connection.
-    if (broken && gate->connected() && roll(3) == 0) gate->exchange_lost();  // It hears of it a little later.
-    if (!gate->connected()) {
+    if (broken && g.connected() && roll(3) == 0) g.exchange_lost();  // It hears of it a little later.
+    if (!g.connected()) {
       if (!broken) broken = true, to_venue.clear();
-      if (now >= retry) retry = now + 10 * kMs, link++, broken = false, to_gate.clear(), to_venue.clear(), gate->exchange_opened(now, now);
+      if (now >= retry) retry = now + 10 * kMs, link++, broken = false, to_gate.clear(), to_venue.clear(), g.exchange_opened(now, now);
     }
-    std::string& leaves = gate->to_exchange();
+    std::string& leaves = g.to_exchange();
     const size_t part = roll(3) ? leaves.size() : roll(leaves.size() + 1);
     if (!broken) to_venue += leaves.substr(0, part);
     leaves.erase(0, part);
@@ -219,26 +327,28 @@ struct Host : Node {
       if (to_venue.size() < size) break;
       const std::string m = to_venue.substr(0, size);
       to_venue.erase(0, size);
-      venue.receive(venue_world(w), link, m);
+      venue.receive(out.to(venue_world(w)), link, m);
       if (!venue.keeps(link, c)) broken = true, to_venue.clear();  // As the program does. The answer can still be read.
       if (venue.take_lost_lead()) broken = true, to_venue.clear();
     }
-    if (!to_gate.empty() && roll(3)) gate->exchange_said(now, std::exchange(to_gate, {}));
-    gate->tick(now, now, [](i64 wall) { return wall - 10 * kHours; }, [&](std::string_view p) {
-      const bool rough = story.sim.time() < kRough;  // One in 64 is lost on both.
-      if (!rough || roll(8)) w.send(kLineA, p);
-      if (!rough || roll(8)) w.send(kLineB, p);
+    if (!to_gate.empty() && roll(3)) g.exchange_said(now, std::exchange(to_gate, {}));
+    g.tick(now, now, [](i64 wall) { return wall - 10 * kHours; }, [&](std::string_view p) {
+      if (!rough() || roll(8)) w.send(kLineA, p);  // One in 64 is lost on both.
+      if (!rough() || roll(8)) w.send(kLineB, p);
     });
     for (u32 i = 0; i < 4; i++) {
-      Line& l = line[i];
-      soup::Server* c = l.open ? gate->client(l.connection * 4 + i) : nullptr;
+      Beside::Line& l = b.line[i];
+      soup::Server* c = l.open ? g.client(l.connection * 4 + i) : nullptr;
       if (!c) continue;
       const std::string all(c->output());
-      in_pieces(luck, story.sim.time() < kRough, all, l.sent, [&](u32 at, std::string_view m) { w.send(kTrade + i, piece(l.connection, at, m)); });
+      in_pieces(luck, rough(), all, l.sent, [&](u32 from, std::string_view m) { w.send(kTrade + i, piece(l.connection, from, m)); });
       c->sent(now, all.size());
       if (c->should_close()) close(w, i);
     }
-    w.wake_at(std::min(due, now + 3 * kMs));
+  }
+  void keep_state() {
+    b.save = false, saved++;
+    b.disk.keep(b.program->at.seq, nasdaq::pack(b.program->at, b.program->tape, gate()->edge()));
   }
 };
 
@@ -424,7 +534,7 @@ struct Listener : Node, mold::Receiver {
 
 struct Setting {
   int blank_in_10 = 0;
-  bool memory = false, repeats = false;
+  bool memory = false, repeats = false, forgets = true, full = false, rots = false;
   i64 ends = 0;  // The day does, at this time or up to a second later.
   std::vector<Fault> (*aim)(u64) = nullptr;
   int most = 16;
@@ -438,9 +548,31 @@ Scenario scenario(std::string name, const Setting set) {
     u64 disks = 0;
     const bool forgot = false;  // No disk breaks its word here.
     bool restarted[kNodes]{};
-    sim.before_loss = [&](NodeId id) { restarted[id] = true; };
+    Beside beside[2];
+    sim.before_loss = [&](NodeId id) {
+      restarted[id] = true;
+      if (id != kExchange && id != kExchange + 1) return;
+      Beside& b = beside[id - kExchange];
+      b.kill();
+      auto luck = [n = mix(sim.seed(), id, sim.lives(id))]() mutable { return n = mix(n); };
+      b.disk.lose_power(luck);
+      // The end of the log is not on the disk yet. But it is at least up to the newest snapshot.
+      const auto& shots = sim.snapshots(id);
+      for (u64 n = luck() % 40, sure = shots.empty() ? 0 : shots.rbegin()->first; n && b.log.last() > std::max(sure, b.log.begin); n--) b.log.all.pop_back();
+    };
+    // The machines have a checksum on their own lines. The rest has only that of TCP or UDP, and we rely on it: see sim_lines.hpp.
+    size_t sent = 0;
+    auto among_us = [](NodeId from, NodeId to) { return from >= kExchange && from <= kExchange + 2 && to >= kExchange && to <= kExchange + 2; };
+    sim.pack = [&](NodeId from, NodeId to, std::string_view m) {
+      auto out = among_us(from, to) ? framed(m) : guarded(m);
+      return sent = out.size(), out;
+    };
+    sim.unpack = [&](NodeId from, NodeId to, std::string& m) { return among_us(from, to) ? unframed(sim, m, sent) : unguarded(m); };
+    bool blank[2]{};
+    auto roll_disk = [&](NodeId i) { return mix(sim.seed(), 0xB1B + i, sim.lives(kExchange + i)) % 2; };
     auto mend = [&](NodeId i, std::string_view stored) -> size_t {
-      if (i < 2 && int(mix(sim.seed(), 0xB1A + i, sim.lives(kExchange + i)) % 10) < set.blank_in_10 && sim.lives(kExchange + i)) return disks++, 0;
+      if (i < 2) blank[i] = false;
+      if (i < 2 && int(mix(sim.seed(), 0xB1A + i, sim.lives(kExchange + i)) % 10) < set.blank_in_10 && sim.lives(kExchange + i)) return blank[i] = true, disks++, 0;
       if (i < 2 && set.memory && std::exchange(restarted[kExchange + i], false)) return disks++, 0;
       return pair::whole(stored);
     };
@@ -449,8 +581,18 @@ Scenario scenario(std::string name, const Setting set) {
     for (NodeId i : {0u, 1u})
       sim.add("machine " + std::to_string(i), [&, i] {
         pair::Config c;
-        if (sim.lives(kExchange + i) && sim.disk(kExchange + i).empty()) c.blank = ++disks;
-        return std::make_unique<Host>(i, c, !set.memory, story, mix(sim.seed(), 0x605 + i, sim.lives(kExchange + i)));
+        Beside& b = beside[i];
+        auto some = [&](u64 which, u64 most) { return mix(sim.seed(), 0xF0, which) % most; };
+        if (sim.lives(kExchange + i) && sim.disk(kExchange + i).empty()) {
+          c.blank = ++disks, b.log = {};
+          if (blank[i] || roll_disk(i)) b.kill(), b.disk = {};  // Without syncs the journal is not used, but what the gateway keeps is good.
+        }
+        if (set.forgets) c.keep_bytes = some(1, 2) * some(2, 8000), c.part_bytes = 1000 + some(3, 6000), c.piece = 1500 + some(4, 20'000);
+        if (set.full) c.max_bytes = 9500 + some(1, 4000), c.part_bytes = 1000 + some(3, 1500);  // There is room for a few snapshots' worth of orders.
+        auto h = std::make_unique<Host>(i, c, !set.memory, forgot, set.forgets ? 8 + some(5, set.full ? 5 : 30) : 0, story, mix(sim.seed(), 0x605 + i, sim.lives(kExchange + i)), b);
+        h->log_keeps = some(6, 120), h->saves_each = 5 + some(7, 40);
+        if (set.rots && !i) h->rots = true;
+        return h;
       }, [&, i](std::string_view stored) { return mend(i, stored); });
     sim.add("witness", [&] { return std::make_unique<Witness>(forgot); }, [&](std::string_view stored) { return mend(2, stored); });
     sim.add("listener", [&] { return std::make_unique<Listener>(story); });
@@ -465,6 +607,13 @@ Scenario scenario(std::string name, const Setting set) {
     bool lost_one = disks;
     for (NodeId i = 0; i < 3; i++) lost_one |= !sim.node(kExchange + i);
     if (lost_one && !can_go_on(sim)) return void(dead_ends++);
+    // If both gateways were away for too long, nobody has the first messages of the day any more, and both stay closed.
+    // The same if a bad place on one disk is what the other one needs.
+    int run = 0, could = 0;
+    for (NodeId i : {0u, 1u})
+      if (auto* h = sim.node<Host>(kExchange + i)) run += bool(h->b.program), could += h->can_begin();
+    sim.check(run || !could || set.rots, "it healed but no gateway runs, and one could");
+    if (run < (set.rots ? 2 : 1)) return void(days_lost++);
     for (u32 i = 0; i < 4; i++) {
       auto* c = sim.node<Customer>(kTrade + i);
       // At the end of the session it is too late for what was sent last. All before that has its answer.
@@ -480,15 +629,23 @@ Scenario scenario(std::string name, const Setting set) {
     auto* l = sim.node<Listener>(kWatch);
     sim.check(l->next() == story.edge.prices().next(), "it healed but the listener has not heard everything");
     l->compare();
+    std::vector<std::string> states;
     for (NodeId i : {0u, 1u})
       if (auto* h = sim.node<Host>(kExchange + i)) {
+        if (h->rots) continue;  // Its disk may have a bad place that nobody has asked for yet.
+        sim.check(bool(h->b.program), "it healed but a gateway does not run");
+        if (!h->b.program) continue;
         auto same = [&](const soup::Messages& a, const soup::Messages& b) {
           sim.check(a.over() ? a.next() <= b.next() : a.next() == b.next(), "it healed but a machine lacks messages");
           sim.check(a.over() == bool(set.ends), "the session ends when the day does");
           for (u64 n = 1; n < std::min(a.next(), b.next()); n++) sim.check(a.at(n) == b.at(n), "the two machines have different messages");
         };
-        same(h->gate->edge().prices(), story.edge.prices());
-        for (auto& [trader, a] : story.edge.accounts()) same(*h->gate->edge().find(trader)->stream, *a.stream);
+        auto& edge = h->gate()->edge();
+        const Place& at = h->b.program->at;
+        states.push_back(at.seq == story.final.size() ? nasdaq::pack(at, h->b.program->tape, edge) : "");
+        sim.check(!states.back().empty() && states.back() == states.front(), "the two gateways would save something different");
+        same(edge.prices(), story.edge.prices());
+        for (auto& [trader, a] : story.edge.accounts()) same(*edge.find(trader)->stream, *a.stream);
       }
   };
   return s;
@@ -516,10 +673,17 @@ int main(int n, char** a) {
   int failed = 0;
   for (auto& s : {scenario("nasdaq, no more than torn connections and lost packets", {.most = 0}), scenario("nasdaq, orders are dropped and the lead comes back", {.aim = dropped_and_back}), scenario("nasdaq, an old leader goes on talking", {.aim = old_leader}),
                   scenario("nasdaq", {}), scenario("nasdaq, any restart may bring a blank disk", {.blank_in_10 = 3}), scenario("nasdaq, stored in memory only", {.memory = true}),
-                  scenario("nasdaq, everything is sent again and again", {.repeats = true}), scenario("nasdaq, the day ends in the middle of the trouble", {.ends = 3 * kSec}), scenario("nasdaq, the day ends when it is quiet again", {.ends = 5500 * kMs})}) {
+                  scenario("nasdaq, everything is sent again and again", {.repeats = true}), scenario("nasdaq, the day ends in the middle of the trouble", {.ends = 3 * kSec}), scenario("nasdaq, the day ends when it is quiet again", {.ends = 5500 * kMs}),
+                  scenario("nasdaq, nothing is ever forgotten", {.forgets = false}), scenario("nasdaq, the log is full now and then", {.full = true}), scenario("nasdaq, the disk of a gateway goes bad", {.rots = true})}) {
     failed += explore(s, o);
-    printf("  %llu answers, %llu connections ended, %llu of them torn, %llu gateways killed alone, %llu times a machine began to lead, %llu packets asked for, %llu times stopped for good\n\n", (unsigned long long)answers.exchange(0), (unsigned long long)breaks.exchange(0), (unsigned long long)torn.exchange(0),
-           (unsigned long long)gates.exchange(0), (unsigned long long)led.exchange(0), (unsigned long long)repaired.exchange(0), (unsigned long long)dead_ends.exchange(0));
+    auto say = [](std::initializer_list<std::pair<const char*, std::atomic<u64>*>> all) {
+      const char* before = "  ";
+      for (auto& [what, count] : all) printf("%s%llu %s", std::exchange(before, ", "), (unsigned long long)count->exchange(0), what);
+      printf("\n");
+    };
+    say({{"answers", &answers}, {"connections ended", &breaks}, {"of them torn", &torn}, {"times a machine began to lead", &led}, {"packets asked for", &repaired}, {"times the log was full", &full}, {"times stopped for good", &dead_ends}});
+    say({{"gateways killed alone", &gates}, {"in the middle of saving", &gates_in_work}, {"times one saved its state", &saved}, {"times one went on from there", &went_on}, {"began anew", &anew}, {"blocks came from the other one", &fetched}, {"bad places on a disk", &rotten}, {"times the day was lost", &days_lost}});
+    printf("\n");
   }
   return failed;
 }

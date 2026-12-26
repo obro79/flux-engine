@@ -473,7 +473,7 @@ def snapshot(rig, rnd):
     rig.kill()
     shutil.rmtree(rig.dir / "log", ignore_errors=True)
     keep = 20_000
-    rig.options = ("--snapshot-ms", 0, "--delete-logs", "yes", "--keep-reports", keep, "--keep-changes", 50_000)
+    rig.options = ("--snapshot-ms", 0, "--delete-logs", "yes", "--keep-mb", 0, "--keep-reports", keep, "--keep-changes", 50_000)
     rig.start()
     rig.keep_deleted()
     rig.ready()
@@ -1051,7 +1051,7 @@ def power(rig, rnd):
     log, copy = rig.dir / "log", rig.dir / "disk"
     copy.mkdir()
     environment = {**os.environ, "DISK_COPY": str(copy)}
-    rig.options = ("--snapshot-ms", 0, "--delete-logs", "yes", "--keep-reports", 10_000, "--keep-changes", 10_000)
+    rig.options = ("--snapshot-ms", 0, "--delete-logs", "yes", "--keep-mb", 0, "--keep-reports", 10_000, "--keep-changes", 10_000)
     rig.keep_deleted()
 
     def start():

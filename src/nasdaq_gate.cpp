@@ -5,17 +5,20 @@
 //
 //   nasdaq_gate --dir d0 --exchange 7111 --setup stocks.txt --port 7131 --ask-port 7132 --feed-port-a 7133 --feed-port-b 7134
 //
-// --dir is that of `venue` or `safe`. It needs the log from its first record, so do not
-// let the exchange delete old files. The streams are kept in files in its folder "streams",
-// which are worked out again at every start and can be deleted when this is not running.
+// --dir is that of `venue` or `safe`. The messages of the day and what is needed to go on after
+// a kill are in its folder "streams" (nasdaq/saved.hpp). The exchange may forget the old part of
+// its log: a gateway that was away for longer than --keep-mb of it asks the one on the other
+// machine. For that each has a --give-port, and --other is the one of the other gateway.
 // kill -HUP makes it read the setup again. Everything is on 127.0.0.1.
+#include <sys/wait.h>
+
 #include <csignal>
 #include <ctime>
 #include <fstream>
 #include <sstream>
 
-#include "nasdaq/file_stream.hpp"
 #include "nasdaq/gate.hpp"
+#include "nasdaq/gate_files.hpp"
 #include "venue_net.hpp"
 #include "venue_snapshot.hpp"
 using namespace flux;
@@ -67,93 +70,221 @@ int listening(int port, int kind) {
   fcntl(fd, F_SETFL, O_NONBLOCK);
   return fd;
 }
-}  // namespace
+struct Socket {  // Closed however we leave.
+  int fd = -1;
+  explicit Socket(int f = -1) : fd(f) {}
+  Socket(Socket&& o) noexcept : fd(std::exchange(o.fd, -1)) {}
+  Socket& operator=(Socket&& o) noexcept { return std::swap(fd, o.fd), *this; }
+  ~Socket() {
+    if (fd >= 0) ::close(fd);
+  }
+};
+// Can the log be read from the record after this one? From the first one, if it is Place{}.
+bool in_log(const std::string& dir, char name, const Place& at) {
+  if (!at.seq) return map_log(log_path(dir, name, 1)).word(0);
+  try {
+    return LogReader(dir, name, at).resume();
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+// One question to the other gateway. Empty: no answer.
+std::string ask_other(Socket& link, const std::string& port, const nasdaq::Question& q) {
+  if (link.fd < 0) {
+    link.fd = open_link(port, false);
+    if (link.fd < 0) return {};
+    const timeval patience{1, 0};
+    fcntl(link.fd, F_SETFL, 0), setsockopt(link.fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof patience);
+  }
+  std::string in(sizeof(nasdaq::AnswerHead), 0);
+  auto fill = [&](size_t from) {
+    for (ssize_t n; from < in.size(); from += size_t(n))
+      if ((n = recv(link.fd, in.data() + from, in.size() - from, 0)) <= 0) return false;
+    return true;
+  };
+  nasdaq::AnswerHead h{};
+  bool fine = ::send(link.fd, &q, sizeof q, 0) == sizeof q && fill(0);
+  if (fine) memcpy(&h, in.data(), sizeof h), fine = h.size <= nasdaq::kPiece;
+  if (fine) in.resize(sizeof h + h.size), fine = fill(sizeof h);
+  if (!fine) link = Socket(), in.clear();
+  return in;
+}
+// The other gateway, when it asks.
+struct Giver {
+  Socket door, link;
+  std::string in, out;
+  bool save = false;  // It needs a newer state than there is.
+  void look(nasdaq::Disk& disk, u64 followed) {
+    if (const int fd = door.fd < 0 ? -1 : accept(door.fd, nullptr, nullptr); fd >= 0) tune(fd), link = Socket(fd), in.clear(), out.clear();  // There is only one other.
+    if (link.fd < 0) return;
+    bool fine = pull(link.fd, [&](std::string_view m) { in += m; });
+    if (nasdaq::Question q; out.empty() && in.size() >= sizeof q) {
+      memcpy(&q, in.data(), sizeof q), in.erase(0, sizeof q);
+      fine &= q.magic == nasdaq::kGiveMagic;
+      if (fine) out = nasdaq::give(disk, q, followed, save);
+    }
+    size_t took = 0;
+    fine = fine && push(link.fd, out, took), out.erase(0, took);
+    if (!fine || in.size() > sizeof(nasdaq::Question)) link = Socket();
+  }
+};
+// Saves what the gateway is now, in a copy of this program (fork), so that nobody waits. The copy has
+// our memory as it is at this moment. It also has our lock, so the next gateway begins after it is done.
+class Saver {
+  const std::string dir_;
+  const i64 every_;
+  pid_t copy_ = 0;
+  i64 began_ = 0, due_ = 0;
 
-int main(int argc, char** argv) try {
-  Args args(argc, argv, {{"dir", ""}, {"exchange", "7101"}, {"setup", ""}, {"port", "7131"}, {"ask-port", "7132"}, {"feed-port-a", "7133"}, {"feed-port-b", "7134"},
-                         {"beat-ms", "250"}, {"give-up-ms", "1000"}, {"linger-ms", "10000"}, {"spin", "no"}});
-  stop_on_signals();
-  signal(SIGHUP, [](int) { read_again = true; });
-  setenv("TZ", "America/New_York", 1), tzset();
+ public:
+  Saver(std::string dir, i64 every) : dir_(std::move(dir)), every_(every) {}
+  bool may(i64 now) {
+    if (copy_ > 0) {
+      if (!waitpid(copy_, nullptr, WNOHANG)) return false;
+      copy_ = 0, due_ = std::max(began_ + every_, now + (now - began_));  // It rests for as long as that took.
+    }
+    return now >= due_;
+  }
+  // `full`: this log file is full, and has to be on the disk too. Else a power cut could leave the state without its record.
+  void save(char name, u64 full, const Place& at, nasdaq::Disk& disk, nasdaq::Tape& tape, nasdaq::Edge& edge, const std::vector<int>& sockets) {
+    began_ = now_ns();
+    fflush(stderr);
+    if ((copy_ = fork()) < 0) return complain(strerror(errno));
+    if (copy_) return;
+    for (int fd : sockets) close(fd);  // Or our clients would not notice if we die now.
+    signal(SIGTERM, SIG_IGN), signal(SIGINT, SIG_IGN);  // It ends soon.
+    try {
+      if (full) {
+        const Map log = map_log(log_path(dir_, name, full));
+        if (!log) throw std::runtime_error("the log file is gone");
+        log.save(0, log.size(), log.fd());
+      }
+      disk.keep(at.seq, nasdaq::pack(at, tape, edge));
+      _exit(0);
+    } catch (const std::exception& e) {
+      complain(e.what()), _exit(1);
+    }
+  }
+  static void complain(const char* why) { fprintf(stderr, "nasdaq_gate: could not save its state: %s. Will try again after another log file\n", why); }
+  ~Saver() {
+    if (copy_ > 0) waitpid(copy_, nullptr, 0);
+  }
+};
+
+// One life. It ends when somebody stops it, or with StartAgain if something that it needs is gone or damaged.
+void live(const Args& args, nasdaq::Disk& disk, bool again) {
   static constexpr size_t kMost = 512;  // Connections.
-  need_files(kMost + 2 * kTraders + 64);
-  const std::string dir = args.str("dir"), streams = dir + "/streams";
-  if (dir.empty() || args.str("setup").empty()) throw std::runtime_error("--dir and --setup are needed");
-  std::filesystem::create_directories(streams);
-  const Lock only(streams, "nasdaq_gate", "another nasdaq_gate runs in " + dir), reading(dir, "", "", LOCK_SH);  // Nobody may delete log files meanwhile.
-  for (auto& e : std::filesystem::directory_iterator(streams))
-    if (e.path().extension() == ".stream") std::filesystem::remove(e.path());
+  const std::string dir = args.str("dir"), other = args.str("other");
+  // ---- The way to begin. Nobody can connect meanwhile, so everybody goes to the other machine.
+  char name = 0;
+  while (!stopping && !name) {
+    if (std::filesystem::exists(dir)) name = !log_files(dir, 'R').empty() ? 'R' : !log_files(dir, 'V').empty() ? 'V' : 0;  // R: the released log of a pair.
+    // Nothing has happened yet? A log that came with a snapshot begins with a later file, and that one can have a hole in front.
+    if (const auto files = name ? log_files(dir, name) : std::vector<u64>(); name && (files.empty() || (files.front() == 1 && !map_log(log_path(dir, name, 1)).word(0)))) name = 0;
+    if (!name) usleep(1000);
+  }
+  nasdaq::Finder finder(disk, [&](const Place& at) { return in_log(dir, name, at); }, !other.empty(), again);
+  std::optional<nasdaq::Beginning> begin;
+  Socket to_other;
+  for (std::string said; !stopping && !(begin = finder.find(now_ns()));) {
+    if (auto what = std::exchange(finder.complaint, {}); !what.empty() && what != said) fprintf(stderr, "nasdaq_gate: %s\n", (said = what).c_str());
+    const auto q = finder.ask(now_ns());
+    if (q) finder.hear(now_ns(), ask_other(to_other, other, *q));
+    else usleep(5000);
+  }
+  if (stopping) return;
+  to_other = Socket();
+  if (finder.fetched) fprintf(stderr, "nasdaq_gate: got %llu blocks of messages from the other gateway\n", (unsigned long long)finder.fetched);
 
   nasdaq::Gate::Times times;
   times.beat = args.num("beat-ms") * 1'000'000, times.give_up = args.num("give-up-ms") * 1'000'000, times.linger = args.num("linger-ms") * 1'000'000;
-  auto make = [&](const std::string& session, u16 trader) {
-    return std::make_unique<nasdaq::FileStream>(session, streams + "/" + (trader ? "account-" + std::to_string(trader) : "itch") + ".stream");
-  };
-  nasdaq::Gate gate(make, kMaxOrders, times);
+  nasdaq::Tape tape(disk);
+  nasdaq::Gate gate(tape.make(), kMaxOrders, times);
+  nasdaq::put_into(tape, gate.edge(), *begin);
+  gate.of_a_pair = name == 'R';
   gate.configure(setup_in(args.str("setup")));
+  LogReader log(dir, name, begin->at);
+  begin.reset();
+  Saver saver(dir, args.num("save-ms") * 1'000'000);
 
-  const int door = listening(int(args.num("port")), SOCK_STREAM), asks = listening(int(args.num("ask-port")), SOCK_DGRAM), udp = multicast_sender();
+  const Socket door(listening(int(args.num("port")), SOCK_STREAM)), asks(listening(int(args.num("ask-port")), SOCK_DGRAM)), udp(multicast_sender());
+  Giver giver;
+  if (args.num("give-port")) giver.door = Socket(listening(int(args.num("give-port")), SOCK_STREAM));
   const int port_a = int(args.num("feed-port-a")), port_b = int(args.num("feed-port-b"));
   u64 unsent = 0;
   auto lines = [&](std::string_view p) {
     for (int line = 0; line < 2; line++) {
       auto at = group(line, line ? port_b : port_a);
-      if (sendto(udp, p.data(), p.size(), 0, reinterpret_cast<sockaddr*>(&at), sizeof at) < 0) unsent++;  // A listener asks for it.
+      if (sendto(udp.fd, p.data(), p.size(), 0, reinterpret_cast<sockaddr*>(&at), sizeof at) < 0) unsent++;  // A listener asks for it.
     }
   };
 
-  char name = 0;
-  std::optional<LogReader> log;
-  int exchange = -1;
-  i64 tried = 0;
+  Socket exchange;
+  i64 tried = 0, looked = 0;
   bool was_open = false;
-  std::map<u32, int> clients;
+  std::map<u32, Socket> clients;
   u32 next_client = 1;
   std::vector<pollfd> polls;
   std::string answer;
   while (!stopping) {
     // ---- The log first. All answers come from there.
-    if (!log && std::filesystem::exists(dir)) {
-      name = !log_files(dir, 'R').empty() ? 'R' : !log_files(dir, 'V').empty() ? 'V' : 0;  // R: the released log of a pair.
-      gate.of_a_pair = name == 'R';
-      if (name) log.emplace(dir, name);
-    }
     int n = 0;
-    if (log) {
-      Rec r;
-      const char* p;
-      while (n < 1000 && log->next(r, p)) {
-        const Command c = command_in(r, p);
-        gate.follow(c, {p + sizeof c, r.len - sizeof c}), n++;
+    auto save = [&](const Place& at, u64 full) {
+      if (!saver.may(now_ns())) return;
+      std::vector<int> sockets{door.fd, asks.fd, udp.fd, giver.door.fd, giver.link.fd, exchange.fd};
+      for (auto& [id, s] : clients) sockets.push_back(s.fd);
+      saver.save(name, full, at, disk, tape, gate.edge(), sockets), giver.save = false;
+    };
+    Rec r;
+    const char* p;
+    for (Command c; n < 1000; n++) {
+      const Place before = log.place();
+      try {
+        if (!log.next(r, p)) break;
+        c = command_in(r, p);
+      } catch (const std::runtime_error& e) {
+        fprintf(stderr, "nasdaq_gate: %s\n", e.what());
+        throw StartAgain{"the log can not be read on from here"};
       }
-      if (n < 1000) gate.at_end(now_ns());
+      // The first record of another file: nothing is written to the one before any more, so it can be forced onto the disk.
+      if (before.seq && log.place().file != before.file) save(before, before.file);
+      gate.follow(c, {p + sizeof c, r.len - sizeof c});
     }
+    if (const i64 now = now_ns(); !n && now - looked > 100'000'000) {
+      looked = now;
+      // A file that is open can still be read when it is gone.
+      if (!std::filesystem::exists(log_path(dir, name, log.place().file))) throw StartAgain{"the log is another one now"};
+    }
+    if (n < 1000) gate.at_end(now_ns());
+    giver.look(disk, log.seq());
+    if (giver.save) save(log.place(), 0);
     // ---- The exchange.
-    if (exchange < 0 && now_ns() - tried >= 100'000'000) {
+    if (exchange.fd < 0 && now_ns() - tried >= 100'000'000) {
       tried = now_ns();
-      exchange = open_link(args.str("exchange"), false);
-      if (exchange >= 0) tune(exchange), gate.exchange_opened(tried, tried);
+      exchange.fd = open_link(args.str("exchange"), false);
+      if (exchange.fd >= 0) tune(exchange.fd), gate.exchange_opened(tried, tried);
     }
     // ---- Whoever has something to say.
     const bool listens = gate.listens();
-    polls.assign({{door, POLLIN, 0}, {asks, POLLIN, 0}, {exchange, short(POLLIN | (gate.to_exchange().empty() ? 0 : POLLOUT)), 0}});
+    polls.assign({{door.fd, POLLIN, 0}, {asks.fd, POLLIN, 0}, {exchange.fd, short(POLLIN | (gate.to_exchange().empty() ? 0 : POLLOUT)), 0},
+                  {giver.door.fd, POLLIN, 0}, {giver.link.fd, short(giver.out.empty() ? POLLIN : POLLOUT), 0}});
     for (auto& [id, fd] : clients) {
       soup::Server* c = gate.client(id);
-      polls.push_back({fd, short((listens ? POLLIN : 0) | (c && !c->output().empty() ? POLLOUT : 0)), 0});
+      polls.push_back({fd.fd, short((listens ? POLLIN : 0) | (c && !c->output().empty() ? POLLOUT : 0)), 0});
     }
     if (poll(polls.data(), nfds_t(polls.size()), n || args.yes("spin") || gate.waits() ? 0 : 1) < 0 && errno != EINTR) fail("poll");
-    if (exchange >= 0 && polls[2].revents & ~POLLOUT && !pull(exchange, [&](std::string_view m) { gate.exchange_said(now_ns(), m); })) gate.exchange_lost();
-    size_t k = 3;
+    if (exchange.fd >= 0 && polls[2].revents & ~POLLOUT && !pull(exchange.fd, [&](std::string_view m) { gate.exchange_said(now_ns(), m); })) gate.exchange_lost();
+    size_t k = 5;
     std::vector<u32> gone;
     for (auto& [id, fd] : clients)
-      if (const short what = polls[k++].revents; what & ~POLLOUT && !pull(fd, [&](std::string_view m) { gate.client_said(id, now_ns(), wall_now(), m); })) gone.push_back(id);
+      if (const short what = polls[k++].revents; what & ~POLLOUT && !pull(fd.fd, [&](std::string_view m) { gate.client_said(id, now_ns(), wall_now(), m); })) gone.push_back(id);
     for (int m = 0; m < 64; m++) {
       sockaddr_in who{};
       socklen_t size = sizeof who;
       char question[64];
-      const ssize_t got = recvfrom(asks, question, sizeof question, 0, reinterpret_cast<sockaddr*>(&who), &size);
+      const ssize_t got = recvfrom(asks.fd, question, sizeof question, 0, reinterpret_cast<sockaddr*>(&who), &size);
       if (got < 0) break;
-      if (gate.answer(answer, {question, size_t(got)})) sendto(asks, answer.data(), answer.size(), 0, reinterpret_cast<sockaddr*>(&who), size);
+      if (gate.answer(answer, {question, size_t(got)})) sendto(asks.fd, answer.data(), answer.size(), 0, reinterpret_cast<sockaddr*>(&who), size);
     }
     if (read_again.exchange(false)) try {
         if (!gate.configure(setup_in(args.str("setup")))) fprintf(stderr, "nasdaq_gate: an account was changed or taken away. Everybody has to log in again\n");
@@ -162,25 +293,25 @@ int main(int argc, char** argv) try {
       }
     // ---- What to say.
     gate.tick(now_ns(), wall_now(), midnight, lines);
-    if (exchange >= 0) {
+    if (exchange.fd >= 0) {
       size_t took = 0;
-      if (!push(exchange, gate.to_exchange(), took)) gate.exchange_lost();
+      if (!push(exchange.fd, gate.to_exchange(), took)) gate.exchange_lost();
       else gate.to_exchange().erase(0, took);
-      if (!gate.connected()) close(std::exchange(exchange, -1));
+      if (!gate.connected()) exchange = Socket();
     }
     for (auto& [id, fd] : clients) {
       soup::Server* c = gate.client(id);
       size_t took = 0;
-      if (!push(fd, c->output(), took)) gone.push_back(id);
+      if (!push(fd.fd, c->output(), took)) gone.push_back(id);
       else c->sent(now_ns(), took);
       if (c->should_close()) gone.push_back(id);
     }
     for (u32 id : gone)
-      if (const auto i = clients.find(id); i != clients.end()) close(i->second), clients.erase(i), gate.client_closed(id);
-    for (int fd; (fd = accept(door, nullptr, nullptr)) >= 0;) {
+      if (const auto i = clients.find(id); i != clients.end()) clients.erase(i), gate.client_closed(id);
+    for (int fd; (fd = accept(door.fd, nullptr, nullptr)) >= 0;) {
       // Closed at once is an answer too: try the other machine.
       if (gate.open() && clients.size() == kMost)
-        if (const auto i = clients.find(gate.to_make_room()); i != clients.end()) close(i->second), gate.client_closed(i->first), clients.erase(i);
+        if (const auto i = clients.find(gate.to_make_room()); i != clients.end()) gate.client_closed(i->first), clients.erase(i);
       if (!gate.open() || clients.size() == kMost) {
         close(fd);
         continue;
@@ -188,18 +319,54 @@ int main(int argc, char** argv) try {
       tune(fd);
       const int size = 64 << 10;  // The kernel has 256 MB for the whole machine, and there can be many of these.
       setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size), setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
-      clients[next_client] = fd, gate.client_opened(next_client++, now_ns());
+      clients[next_client] = Socket(fd), gate.client_opened(next_client++, now_ns());
     }
     for (auto& what : gate.take_complaints()) fprintf(stderr, "nasdaq_gate: %s\n", what.c_str());
     if (gate.open() != was_open) {
       was_open = !was_open;
-      if (was_open) fprintf(stderr, "nasdaq_gate: open, session %s, after %llu records\n", gate.edge().session().c_str(), (unsigned long long)log->seq());
+      if (was_open) fprintf(stderr, "nasdaq_gate: open, session %s, after %llu records\n", gate.edge().session().c_str(), (unsigned long long)log.seq());
       else fprintf(stderr, "nasdaq_gate: closed. The exchange here does not lead, or not surely\n");
     }
   }
-  printf("{\"records\":%llu,\"prices\":%llu,\"ignored\":%llu,\"unsent\":%llu}\n", (unsigned long long)(log ? log->seq() : 0), (unsigned long long)(gate.edge().begun() ? gate.edge().prices().next() - 1 : 0),
+  printf("{\"records\":%llu,\"prices\":%llu,\"ignored\":%llu,\"unsent\":%llu}\n", (unsigned long long)log.seq(), (unsigned long long)(gate.edge().begun() ? gate.edge().prices().next() - 1 : 0),
          (unsigned long long)gate.ignored, (unsigned long long)unsent);
-  return 0;
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  Args args(argc, argv, {{"dir", ""}, {"exchange", "7101"}, {"setup", ""}, {"port", "7131"}, {"ask-port", "7132"}, {"feed-port-a", "7133"}, {"feed-port-b", "7134"},
+                         {"give-port", "0"}, {"other", ""}, {"save-ms", "1000"}, {"die-at", ""}, {"die-on", "0"},
+                         {"beat-ms", "250"}, {"give-up-ms", "1000"}, {"linger-ms", "10000"}, {"spin", "no"}});
+  stop_on_signals();
+  signal(SIGHUP, [](int) { read_again = true; });
+  setenv("TZ", "America/New_York", 1), tzset();
+  need_files(512 + 2 * kTraders + 64);
+  const std::string dir = args.str("dir"), streams = dir + "/streams";
+  if (dir.empty() || args.str("setup").empty()) throw std::runtime_error("--dir and --setup are needed");
+  std::filesystem::create_directories(streams);
+  // The last one can have been killed while a copy of it was saving. That one has the lock until it is done.
+  std::unique_ptr<Lock> only;
+  for (int tries = 0; !only; tries++) try {
+      only = std::make_unique<Lock>(streams, "nasdaq_gate", "another nasdaq_gate runs in " + dir);
+    } catch (const std::exception&) {
+      if (tries == 100 || stopping) throw;
+      usleep(50'000);
+    }
+  const pid_t me = getpid();
+  void* shared = mmap(nullptr, sizeof(i64), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);  // The copies count together.
+  if (shared == MAP_FAILED) fail("no memory");
+  nasdaq::Folder disk(streams, [&, n = static_cast<i64*>(shared)](const char* point) {
+    if (args.str("die-at") != point || ++*n < args.num("die-on")) return;
+    kill(me, SIGKILL), kill(getpid(), SIGKILL);
+  });
+  setup_in(args.str("setup"));  // If it can not be read, now is the time to say so.
+  for (bool again = false;; again = true) try {
+      live(args, disk, again);
+      return 0;
+    } catch (const StartAgain& s) {
+      fprintf(stderr, "nasdaq_gate: %s. It starts again\n", s.why);
+      usleep(100'000);  // Whatever is wrong, not all the time.
+    }
 } catch (const std::exception& e) {
   fprintf(stderr, "nasdaq_gate: %s\n", e.what());
   return 1;

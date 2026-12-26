@@ -81,16 +81,7 @@ class Shelf {
     } catch (const std::exception&) {
       return;  // Next time.
     }
-    if (file == ~u64(0)) return;
-    std::vector<u64> old;
-    u64 bytes = 0;
-    for (u64 n : log_files(dir_, 'R'))
-      if (n < std::min(file, reads)) old.push_back(n), bytes += std::filesystem::file_size(log_path(dir_, 'R', n));
-    for (u64 n : old) {
-      if (bytes <= most_) return;
-      bytes -= std::filesystem::file_size(log_path(dir_, 'R', n));
-      std::filesystem::remove(log_path(dir_, 'R', n));
-    }
+    if (file != ~u64(0)) snapshot::delete_logs(dir_, 'R', std::min(file, reads), most_, [](const char*) {});
   }
 };
 }  // namespace flux

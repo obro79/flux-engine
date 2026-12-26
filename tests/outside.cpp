@@ -3,79 +3,14 @@
 //
 //   build/outside               checks by hand, and snapshots in the middle of random commands
 //   build/outside trace N SEED  commands and events, for tests/reference_outside.py
-#include "nasdaq/file_stream.hpp"
 #include "nasdaq/gate.hpp"
+#include "outside_flow.hpp"
 #include "snapshot_world.hpp"
 #include "venue_io.hpp"
 using namespace flux;
 
 namespace {
 constexpr u32 kFew = 120;  // Orders at once. Full now and then.
-
-// Four traders from outside and three of our own, in three stocks, near one price. All kinds of
-// commands, some of them nonsense, over one day. The middle of `most` commands is the busy part.
-struct Flow {
-  Random rnd;
-  u64 most, n = 0;
-  std::array<u64, 8> id{};
-  std::array<std::array<u32, 8>, 8> number{};  // By trader and channel.
-  static u32 price(u64 roll) { return 1000 + u32(roll); }
-  Command next() {
-    Command c{};
-    Wish w{};
-    c.magic = kCommandMagic, c.t = i64(++n);
-    const u64 roll = rnd.below(1000);
-    c.trader = u16(1 + rnd.below(7)), c.side = u8(rnd.below(2)), c.price = price(rnd.below(8)) + (c.side ? 3 : 0), c.qty = 1 + u32(rnd.below(60));
-    c.stock = u16(1 + rnd.below(3));
-    auto finish = [&](Act act) { return c.act = act, c.magic = kOutsideMagic, set_wish(c, w), c; };
-    if (n < 40) {  // Some orders before anybody is an account, also of those who want to be one.
-      if (rnd.below(8) == 0) return c.trader = u16(1 + rnd.below(4)), finish(Act::Account);
-    } else if (n == 40) {
-      return finish(Act::Day);
-    } else if (n == most - most / 10) {
-      return finish(Act::EndDay);
-    } else if (roll < 5) {
-      return c.trader = u16(rnd.below(20) ? 1 + rnd.below(4) : rnd.below(300)), finish(rnd.below(3) ? Act::Account : Act::Day);
-    }
-    if (c.trader > 4 || n < 40 || rnd.below(50) == 0) {  // Our own format. Also from somebody who is an account.
-      c.id = ++id[c.trader] | u64(1) << 41;               // Apart from the numbers of the others, so that both can be told apart here.
-      c.act = roll < 500 ? Act::Limit : roll < 550 ? Act::PostOnly : roll < 600 ? Act::Ioc : roll < 900 ? Act::Cancel : Act::Replace;
-      c.target = (id[c.trader] - rnd.below(std::min<u64>(id[c.trader], 20))) | u64(1) << 41;
-      return c;
-    }
-    const u64 channel = rnd.below(4) ? 0 : 1 + rnd.below(3);
-    u32& last = number[c.trader][channel];
-    const u32 mine = roll % 37 ? last + 1 + u32(rnd.below(30) ? 0 : rnd.below(5)) : last - u32(rnd.below(std::min<u32>(last + 1, 3)));
-    c.id = channel << 32 | mine;
-    const u32 recent = last - u32(rnd.below(std::min<u32>(last + 1, 15)));
-    w.kind = Act(rnd.below(10) ? rnd.below(4) : 0), w.sale = u8(c.side ? rnd.below(3) : 0), w.group = u16(rnd.below(3));
-    if (rnd.below(60) == 0) switch (rnd.below(8)) {
-        case 0: c.price = u32(rnd.below(2)) * kPrices; break;
-        case 1: c.qty = u32(rnd.below(2)) * (kMaxQty + 1); break;
-        case 2: c.stock = u16(rnd.below(2) * 65'535); break;
-        case 3: c.side = u8(rnd.below(256)); break;
-        case 4: w.kind = Act(rnd.below(256)); break;
-        case 5: w.sale = u8(rnd.below(256)); break;
-        case 6: c.id |= rnd.below(1 << 20) << 40; break;
-        case 7: c.trader = u16(rnd.below(2) ? 0 : rnd.below(65'536)); break;
-      }
-    if (roll < 480) return last = std::max(last, mine), finish(Act::Enter);
-    c.target = channel << 32 | recent;
-    if (roll < 700) {
-      if (rnd.below(3)) w.sale = 3;
-      w.bad = rnd.below(20) == 0;
-      return last = std::max(last, mine), finish(Act::Swap);
-    }
-    if (roll < 850) return c.id = 0, c.qty = rnd.below(2) ? 0 : c.qty, finish(Act::Reduce);
-    if (roll < 940) return c.id = 0, finish(Act::Modify);
-    last = std::max(last, mine);
-    if (roll < 955) return c.stock = u16(rnd.below(4)), w.sale = u8(rnd.below(16)), w.bad = rnd.below(2), finish(Act::MassCancel);
-    if (roll < 965) return finish(Act::Block);
-    if (roll < 980) return finish(Act::Unblock);
-    if (roll < 990) return finish(Act::Query);
-    return w.code = u16(rnd.below(64)), finish(Act::Refuse);
-  }
-};
 
 void trace(u64 commands, u64 start) {
   Matcher m(kFew);
@@ -499,33 +434,6 @@ void text() {
   printf("ok   a text of any length behind its command\n");
 }
 
-void files() {
-  const std::string path = std::filesystem::temp_directory_path().string() + "/flux-outside-" + std::to_string(getpid()) + "/s.stream";
-  {
-    nasdaq::FileStream f("ABC", path);
-    soup::Stream m("ABC");
-    Random rnd{3};
-    for (int i = 0; i < 20'000; i++) {
-      std::string s(rnd.below(rnd.below(100) ? 60 : 3000), char(i));
-      f.add(s), m.add(s);
-      const u64 n = 1 + rnd.below(m.next() - 1);
-      CHECK(f.next() == m.next() && f.at(n) == m.at(n) && f.at(m.next() - 1) == s);
-    }
-    for (u64 n = 1; n < m.next(); n++) CHECK(f.at(n) == m.at(n));
-    for (u64 bad : {u64(0), m.next()}) {
-      bool thrown = false;
-      try {
-        f.at(bad);
-      } catch (const std::out_of_range&) {
-        thrown = true;
-      }
-      CHECK(thrown);
-    }
-  }
-  std::filesystem::remove_all(std::filesystem::path(path).parent_path());
-  printf("ok   a stream in a file has what one in memory has\n");
-}
-
 void setup() {
   const auto s = nasdaq::Setup::read("# all\n\nstock 1 AAPL\r\n  stock 16383\tBRK.A # the last\naccount User1 pass 255 FIRM\naccount u2 x 1 F2\nend-of-day");
   CHECK(s.stocks.size() == 2 && s.stocks.at(16383) == "BRK.A" && s.users.at(255).login.password == "pass" && s.users.at(1).firm == "F2" && s.end);
@@ -634,6 +542,6 @@ void one_gate() {
 
 int main(int argc, char** argv) {
   if (argc > 3 && std::string(argv[1]) == "trace") return trace(strtoull(argv[2], nullptr, 10), strtoull(argv[3], nullptr, 10)), 0;
-  text(), files(), setup(), one_gate(), doors(), snapshots(), limits(), turns(), after_the_end(), never_reads(), other_clock(), clocks();
+  text(), setup(), one_gate(), doors(), snapshots(), limits(), turns(), after_the_end(), never_reads(), other_clock(), clocks();
   return 0;
 }

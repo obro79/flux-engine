@@ -110,7 +110,7 @@ inline void put_accepted(std::string& out, std::string_view session, u64 number)
 // is up to whoever makes one.
 class Messages {
   std::string name_;
-  bool over_ = false;
+  u64 end_ = 0;  // The number after the last one, once the session is over.
 
  public:
   explicit Messages(std::string name) : name_(std::move(name)) {
@@ -118,29 +118,34 @@ class Messages {
       throw std::invalid_argument("a session is named by 1 to 10 letters and digits, not \"" + name_ + "\"");
   }
   virtual ~Messages() = default;
+  // What is added after the end is kept, but nobody hears of it. Each gateway ends the session by
+  // its own clock, and what it keeps has to be the same as what the other one keeps.
   void add(std::string_view message) {
-    if (over_) throw std::logic_error("the session is over");
     if (message.size() > kMaxMessage) throw std::length_error("a SoupBinTCP message has at most 65534 bytes");
     put(message);
   }
   // Nothing more will come. Whoever is logged in still gets the rest, but nobody can log in
   // any more. So call this when every client has had time to come back for what it missed.
-  void end() { over_ = true; }
-  bool over() const { return over_; }
+  void end() { end_ = next(); }
+  bool over() const { return end_; }
   const std::string& name() const { return name_; }
-  virtual u64 next() const = 0;
+  u64 next() const { return end_ ? end_ : count() + 1; }
   virtual std::string_view at(u64 number) const = 0;  // Good until the next call of anything here.
+  // What another one like this needs to go on from here. Only for a stream that is saved: see saved.hpp.
+  virtual std::string state() const { throw std::logic_error("this stream can not be saved"); }
+  virtual void go_on(std::string_view) { throw std::logic_error("this stream can not be saved"); }
 
  protected:
+  virtual u64 count() const = 0;
   virtual void put(std::string_view message) = 0;
 };
 class Stream : public Messages {  // In memory.
   std::vector<std::string> messages_;
+  u64 count() const override { return messages_.size(); }
   void put(std::string_view message) override { messages_.emplace_back(message); }
 
  public:
   using Messages::Messages;
-  u64 next() const override { return messages_.size() + 1; }
   std::string_view at(u64 number) const override { return messages_.at(number - 1); }
 };
 

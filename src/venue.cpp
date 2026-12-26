@@ -141,7 +141,7 @@ void audit(const std::string& dir, const std::string& out, u64 reports_kept, siz
 
 int main(int argc, char** argv) try {
   Args args(argc, argv, {{"dir", ""}, {"port", "7101"}, {"repair-port", "7102"}, {"feed-port-a", "7103"}, {"feed-port-b", "7104"}, {"file-mb", "64"}, {"sync-ms", "1000"},
-                         {"spin", "0"}, {"die-at", ""}, {"die-on", "0"}, {"audit", ""}, {"snapshots", "yes"}, {"snapshot-ms", "1000"}, {"delete-logs", "no"},
+                         {"spin", "0"}, {"die-at", ""}, {"die-on", "0"}, {"audit", ""}, {"snapshots", "yes"}, {"snapshot-ms", "1000"}, {"delete-logs", "no"}, {"keep-mb", "1024"},  // Of old log files, for nasdaq_gate and others.
                          // How many of each trader's reports a program that comes back can ask for, and how many
                          // price changes a follower can. They are 88 and 32 bytes each, in memory and in a snapshot.
                          // More than before counts from now on: what a snapshot no longer has does not come back.
@@ -150,7 +150,7 @@ int main(int argc, char** argv) try {
   const std::string dir = args.str("dir");
   if (dir.empty()) throw std::runtime_error("--dir is needed");
   if (args.num("keep-reports") < 1 || args.num("keep-changes") < 1) throw std::runtime_error("at least 1 has to be kept");
-  const snapshot::Choice keep{u64(args.num("keep-reports")), size_t(args.num("keep-changes")), args.num("snapshot-ms") * 1'000'000, args.yes("delete-logs")};
+  const snapshot::Choice keep{u64(args.num("keep-reports")), size_t(args.num("keep-changes")), args.num("snapshot-ms") * 1'000'000, args.yes("delete-logs"), kMaxOrders, u64(args.num("keep-mb")) << 20};
   if (!args.str("audit").empty()) return audit(dir, args.str("audit"), keep.reports, keep.changes), 0;
 
   need_files(2 * Door::kMost + 64);  // The 64 are for the log and its readers, the price lines and the doors.
