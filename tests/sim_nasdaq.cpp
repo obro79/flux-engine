@@ -23,10 +23,10 @@ constexpr u32 kEach = 40;  // Orders that must be answered, from each client.
 std::atomic<u64> answers{0}, breaks{0}, gates{0}, led{0}, repaired{0}, dead_ends{0}, torn{0};
 constexpr i64 kHours = 3600 * kSec;
 
-const nasdaq::Setup& setup(bool more) {
+const nasdaq::Setup& setup(bool more, bool over) {
   static const std::string text = "stock 1 AAPL\nstock 2 MSFT\naccount A a 1 AAAA\naccount B b 2 BBBB\naccount C c 3 CCCC\naccount D d 4 DDDD\n";
-  static const nasdaq::Setup first = nasdaq::Setup::read(text), second = nasdaq::Setup::read(text + "stock 16383 LAST\n");
-  return more ? second : first;
+  static const nasdaq::Setup first = nasdaq::Setup::read(text), second = nasdaq::Setup::read(text + "stock 16383 LAST\n"), last = nasdaq::Setup::read(text + "stock 16383 LAST\nend-of-day\n");
+  return over ? last : more ? second : first;
 }
 std::unique_ptr<soup::Messages> in_memory(const std::string& s, u16) { return std::make_unique<soup::Stream>(s); }
 
@@ -39,7 +39,7 @@ constexpr u32 kClosed = ~0u;
 std::string piece(u32 connection, u32 at, std::string_view m) { return std::string(bytes(Piece{connection, at})).append(m); }
 // Cuts what is to be sent into pieces. `sent` counts all of the connection. While it is `rough`
 // one piece in a hundred is lost, so the connection breaks there: often inside a message.
-constexpr i64 kRough = 6 * kSec;
+constexpr i64 kRough = 6 * kSec, kLinger = 500 * kMs;
 template <class F>
 void in_pieces(u64& luck, bool rough, std::string_view all, u32& sent, F f) {
   while (!all.empty()) {
@@ -56,6 +56,7 @@ struct Story {
   Sim& sim;
   std::vector<std::string> final;
   nasdaq::Edge edge;
+  i64 ends = INT64_MAX;  // When the day does, if it does.
   std::vector<std::string> sent[5];  // Of each trader, in the order it was first sent.
   size_t logged[5]{};                // How many of those are in the log.
   struct Seen {
@@ -114,17 +115,17 @@ struct Host : Node {
   u64 luck, read = 0;
   NodeId link = kGate;
   std::string to_gate, to_venue;
-  bool broken = true, more = false;  // The connection between the two. The gateway may not know it yet.
+  bool broken = true, more = false, over = false;  // The connection between the two. The gateway may not know it yet.
   i64 retry = 0, due = 0;
 
   Host(NodeId id, pair::Config c, bool syncs, Story& s, u64 l) : venue(id, c, kRoom, 3), story(s), luck(l) { out.syncs = syncs, new_gate(); }
   u64 roll(u64 n) { return (luck = mix(luck, n, 0x6A7E)) % n; }
   void new_gate() {
     nasdaq::Gate::Times t;
-    t.ping = 10 * kMs, t.give_up = 100 * kMs, t.beat = 20 * kMs;
+    t.ping = 10 * kMs, t.give_up = 100 * kMs, t.beat = 20 * kMs, t.linger = kLinger;
     t.soup = {.heartbeat = 50 * kMs, .silence = 200 * kMs, .login = 200 * kMs};
     gate = std::make_unique<nasdaq::Gate>(in_memory, kRoom, t);
-    gate->of_a_pair = true, gate->configure(setup(more));
+    gate->of_a_pair = true, gate->configure(setup(more, over));
     read = 0, broken = true, to_gate.clear(), to_venue.clear();
   }
   void start(World& w, std::string_view stored) override {
@@ -190,7 +191,8 @@ struct Host : Node {
       for (u32 i = 0; i < 4; i++) close(w, i);
       new_gate();
     }
-    if (!more && story.sim.time() > 2 * kSec) more = true, gate->configure(setup(true));
+    if (!more && story.sim.time() > 2 * kSec) more = true, gate->configure(setup(true, over));
+    if (!over && story.sim.time() > story.ends) over = true, gate->configure(setup(more, true));
     story.look<Host>();  // Now, because it can be killed right after it has told somebody.
     // The gateway reads the log, not always to its end.
     for (u64 n = roll(3) ? ~u64(0) : roll(4); n && read < venue.applied(); n--) {
@@ -241,14 +243,15 @@ struct Host : Node {
 };
 
 struct Customer : Node {
-  Customer(Story& s, u32 w, u64 l) : story(s), who(w), luck(l), soup(std::string(1, char('A' + w)), std::string(1, char('a' + w)), {.heartbeat = 50 * kMs, .silence = 200 * kMs, .login = 200 * kMs}) {}
+  Customer(Story& s, u32 w, u64 l, bool r) : story(s), who(w), luck(l), repeats(r), soup(std::string(1, char('A' + w)), std::string(1, char('a' + w)), {.heartbeat = 50 * kMs, .silence = 200 * kMs, .login = 200 * kMs}) {}
   Story& story;
   const u32 who;
   u64 luck;
+  const bool repeats;  // Now and then it sends all again that it ever sent, and not only what has no answer.
   soup::Client soup;
   u32 connection = 0, got = 0, sent = 0, ref = 0, orders = 0;
   i64 again = 0;
-  bool was_in = false, open = false;
+  bool was_in = false, open = false, ended = false;
   std::deque<std::pair<u32, std::string>> waiting;  // UserRefNum and message, of what has no answer.
   std::vector<u32> mine;                            // What was entered or replaced.
   std::set<u32> answered;
@@ -263,6 +266,7 @@ struct Customer : Node {
     soup.lost(), again = w.now() + i64(roll(30 * kMs));
   }
   void wake(World& w) override {
+    if (ended) return;
     if (!open && w.now() >= again) open = true, connection++, got = sent = 0, was_in = false, soup.connected(w.now());
     soup.tick(w.now());
     flush(w);
@@ -270,15 +274,21 @@ struct Customer : Node {
   }
   void flush(World& w) {
     if (!open) return;
-    if (soup.logged_in() && !std::exchange(was_in, true))
-      for (auto& [n, m] : waiting) soup.send(m);
+    if (soup.logged_in() && !std::exchange(was_in, true)) {
+      if (repeats && roll(4) == 0)
+        for (auto& m : story.sent[who + 1]) soup.send(m);
+      else
+        for (auto& [n, m] : waiting) soup.send(m);
+    }
     const std::string all(soup.output());
     in_pieces(luck, story.sim.time() < kRough, all, sent, [&](u32 at, std::string_view m) { w.send(machine(), piece(connection, at, m)); });
     soup.sent(w.now(), all.size());
     if (soup.why() != soup::Closed::No) {
       story.sim.check(soup.why() != soup::Closed::OtherStart, "a client came to a stream that is shorter than what it knows");
       story.sim.check(soup.why() != soup::Closed::BadPacket, "a client got bytes that make no sense");
-      story.sim.check(soup.reject() == soup::Reject::None, "a client was refused");
+      ended = soup.why() == soup::Closed::SessionOver || soup.reject() == soup::Reject::SessionNotAvailable;
+      story.sim.check(!ended || story.edge.over(), "the session ended before the day");
+      story.sim.check(ended || soup.reject() == soup::Reject::None, "a client was refused");
       leave(w);
     }
   }
@@ -326,7 +336,7 @@ struct Customer : Node {
     flush(w);
   }
   void go(World& w) {
-    if (orders >= kEach || waiting.size() > 10) return;
+    if (ended || orders >= kEach || waiting.size() > 10) return;
     // A new order has an answer in any case, and that is news about all before it. So the last one is
     // one, and one of many that wait: a cancel or replace of an order that is gone is never answered.
     const u64 what = orders + 1 == kEach || waiting.size() > 6 ? 0 : roll(10);
@@ -414,7 +424,8 @@ struct Listener : Node, mold::Receiver {
 
 struct Setting {
   int blank_in_10 = 0;
-  bool memory = false;
+  bool memory = false, repeats = false;
+  i64 ends = 0;  // The day does, at this time or up to a second later.
   std::vector<Fault> (*aim)(u64) = nullptr;
   int most = 16;
 };
@@ -423,6 +434,7 @@ Scenario scenario(std::string name, const Setting set) {
   s.plan.active = 4 * kSec, s.plan.calm = 4 * kSec, s.plan.longest = kSec, s.plan.most = set.most, s.plan.mortal = 0b111 << kExchange;
   s.body = [set, end = s.plan.active + s.plan.calm](Sim& sim) {
     Story story(sim);
+    if (set.ends) story.ends = set.ends + i64(mix(sim.seed(), 0xE2D) % kSec);
     u64 disks = 0;
     bool restarted[kNodes]{};
     sim.before_loss = [&](NodeId id) { restarted[id] = true; };
@@ -441,7 +453,7 @@ Scenario scenario(std::string name, const Setting set) {
       }, [&, i](std::string_view stored) { return mend(i, stored); });
     sim.add("witness", [] { return std::make_unique<Witness>(); }, [&](std::string_view stored) { return mend(2, stored); });
     sim.add("listener", [&] { return std::make_unique<Listener>(story); });
-    for (u32 i = 0; i < 4; i++) sim.add("client " + std::string(1, char('A' + i)), [&, i] { return std::make_unique<Customer>(story, i, mix(sim.seed(), 0xC05 + i)); });
+    for (u32 i = 0; i < 4; i++) sim.add("client " + std::string(1, char('A' + i)), [&, i] { return std::make_unique<Customer>(story, i, mix(sim.seed(), 0xC05 + i), set.repeats); });
     std::set<i64> leads;
     while (sim.step(end)) {
       story.look<Host>();
@@ -454,6 +466,12 @@ Scenario scenario(std::string name, const Setting set) {
     if (lost_one && !can_go_on(sim)) return void(dead_ends++);
     for (u32 i = 0; i < 4; i++) {
       auto* c = sim.node<Customer>(kTrade + i);
+      // At the end of the session it is too late for what was sent last. All before that has its answer.
+      if (set.ends) {
+        sim.check(c->ended && !(set.ends > 5 * kSec && !(c->orders == kEach && c->waiting.empty())), "the session does not end, or without an answer");
+        sim.check(set.ends < 5 * kSec || c->soup.next() == story.edge.find(u16(i + 1))->stream->next(), "the session ended before a client had heard everything");
+        continue;
+      }
       sim.check(c->orders == kEach && c->waiting.empty(), "it healed but a client is still waiting");
       sim.check(std::includes(c->answered.begin(), c->answered.end(), c->entered.begin(), c->entered.end()), "an order never got an answer");
       sim.check(c->soup.next() == story.edge.find(u16(i + 1))->stream->next(), "it healed but a client has not heard everything");
@@ -464,7 +482,8 @@ Scenario scenario(std::string name, const Setting set) {
     for (NodeId i : {0u, 1u})
       if (auto* h = sim.node<Host>(kExchange + i)) {
         auto same = [&](const soup::Messages& a, const soup::Messages& b) {
-          sim.check(a.next() == b.next(), "it healed but a machine lacks messages");
+          sim.check(a.over() ? a.next() <= b.next() : a.next() == b.next(), "it healed but a machine lacks messages");
+          sim.check(a.over() == bool(set.ends), "the session ends when the day does");
           for (u64 n = 1; n < std::min(a.next(), b.next()); n++) sim.check(a.at(n) == b.at(n), "the two machines have different messages");
         };
         same(h->gate->edge().prices(), story.edge.prices());
@@ -495,7 +514,8 @@ int main(int n, char** a) {
   Options o(n, a);
   int failed = 0;
   for (auto& s : {scenario("nasdaq, no more than torn connections and lost packets", {.most = 0}), scenario("nasdaq, orders are dropped and the lead comes back", {.aim = dropped_and_back}), scenario("nasdaq, an old leader goes on talking", {.aim = old_leader}),
-                  scenario("nasdaq", {}), scenario("nasdaq, any restart may bring a blank disk", {.blank_in_10 = 3}), scenario("nasdaq, stored in memory only", {.memory = true})}) {
+                  scenario("nasdaq", {}), scenario("nasdaq, any restart may bring a blank disk", {.blank_in_10 = 3}), scenario("nasdaq, stored in memory only", {.memory = true}),
+                  scenario("nasdaq, everything is sent again and again", {.repeats = true}), scenario("nasdaq, the day ends in the middle of the trouble", {.ends = 3 * kSec}), scenario("nasdaq, the day ends when it is quiet again", {.ends = 5500 * kMs})}) {
     failed += explore(s, o);
     printf("  %llu answers, %llu connections ended, %llu of them torn, %llu gateways killed alone, %llu times a machine began to lead, %llu packets asked for, %llu times stopped for good\n\n", (unsigned long long)answers.exchange(0), (unsigned long long)breaks.exchange(0), (unsigned long long)torn.exchange(0),
            (unsigned long long)gates.exchange(0), (unsigned long long)led.exchange(0), (unsigned long long)repaired.exchange(0), (unsigned long long)dead_ends.exchange(0));

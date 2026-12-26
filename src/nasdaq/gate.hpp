@@ -177,10 +177,11 @@ class Gate {
   void client_said(u32 id, i64 now, i64 wall, std::string_view bytes_in) {
     now_ = now;
     const auto i = clients_.find(id);
-    if (i == clients_.end() || !open() || ending_) return;
+    if (i == clients_.end() || !open()) return;
     soup::Server& c = *i->second;
     const bool was_in = c.logged_in();
     c.receive(now, bytes_in, [&](std::string_view m) {
+      if (ending_) return;
       const u16 trader = trader_of(c);
       Translated t;
       const std::string& firm = setup_.users.at(trader).firm;
@@ -210,7 +211,7 @@ class Gate {
     if (connected_ && now - pinged_ >= times_.ping) ping(now);
     if (ready_ && !asked_) asked_ = true, ask_for_day(wall, midnight);
     if (edge_.over() && !over_at_) over_at_ = now;
-    // First nobody is listened to, and what was on its way gets its answer. Then it ends.
+    // First no more orders are taken, and those on their way get their answers. Then it ends.
     if (over_at_ && now - *over_at_ >= times_.linger) ending_ = true;
     if (ending_ && !(connected_ && waits()) && !edge_.prices().over()) {
       edge_.prices().end();
