@@ -13,6 +13,7 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -169,11 +170,17 @@ class Rig:
             command += ["--store", self.store, *self.more]
         return [str(x) for x in [*command, *options]]
 
-    def start(self, i, *options):
+    def start(self, i, *options, room=None):
+        """With `room`, no file of it can grow past so many bytes. For the program that is a full disk."""
         self.errors[i].write(f"pair {i}: term 0 starts\n")  # What it said in its last life is over.
         self.errors[i].flush()
         # A group of its own, so that a kill takes the whole side.
-        self.up[i] = subprocess.Popen(self.command(i, *options), stderr=self.errors[i], start_new_session=True)
+        command = self.command(i, *options)
+        if room:  # Python ignores the signal that comes with it, and so does what it turns into.
+            limit = f"import os, resource as r, sys; r.setrlimit(r.RLIMIT_FSIZE, ({room}, {room}))"
+            limit += "; os.execv(sys.argv[1], sys.argv[1:])"
+            command = [sys.executable, "-c", limit, *command]
+        self.up[i] = subprocess.Popen(command, stderr=self.errors[i], start_new_session=True)
 
     def signal(self, i, number):
         assert self.up[i].poll() is None, f"machine {i} died by itself: {self.log()}"

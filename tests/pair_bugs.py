@@ -74,13 +74,14 @@ BUGS = [
     ("helps to replace a leader it can hear", RULES, "idle && may_lead(from, m.note)", "may_lead(from, m.note)"),
     ("what a silent copy confirmed before still counts", RULES, "lose_place();\n      if (either) write_note(w, me_);", "if (either) lose_place(), write_note(w, me_);"),
     ("says only me though it hears nobody", RULES, "      if (either && w.now() - heard_[kWitness] >= config_.quiet / 2) return;\n", ""),
-    ("does not listen again after a silence of both", RULES, "      if (heard_[other_] > before - half) heard_[other_] = std::max(heard_[other_], w.now() - half);\n", ""),
+    ("does not listen again after a silence of both", RULES, "      if (heard_[other_] > before - half) heard_[other_] = std::max(heard_[other_], now - half);\n", ""),
     ("excuses a dead copy after each silence of the witness", RULES, "if (heard_[other_] > before - half) heard_", "if (w.now() - before >= half) heard_"),
     ("releases alone while it hears nobody", RULES, "if (alone() && agreed_ && !nearly)", "if ((alone() && agreed_ && !nearly) || (!here(w) && w.now() - heard_[kWitness] >= config_.quiet / 2))"),
     ("takes any answer for a sign that a batch was lost", RULES, "answered_ = std::max(answered_, m.asked)", "answered_ = asked_"),
     ("never notices that a batch was lost", RULES, "sent_ > probe_ && answered_ < batch_", "sent_ > probe_"),
     ("waits for a batch from an earlier lead", RULES, "blank_ = sent_ = 0;", "blank_ = 0;"),
     ("a follower takes records too", RULES, "role_ != Leader || n != newest_from", "n != newest_from"),
+    ("logs that differ under one term are taken for the same", RULES, "if (log_.sum_at(m.seq) != m.sum) throw", "if (false) throw"),
 ]  # fmt: skip
 
 
@@ -97,7 +98,8 @@ REAL = [
     ("throws a damaged R away instead of writing it again", FILES, "log.seq() < end;", "end = 0, false;", "readers"),
     ("a message that is still arriving is no sign of life", SOCKETS, "    if (peer) peer_[l.id].heard", "    if (peer && l.in.size() < 100'000) peer_[l.id].heard", "slow_line"),
     ("does not say that a message is arriving", SOCKETS, "if (peer && !l.in.empty()) send(l.id, {});", "", "slow_line"),
-    ("uses a message with a wrong checksum", SOCKETS, "if (crc32(m.data(), m.size()) != f.crc) return", "if (false) return", "refusals"),
+    ("uses a message with a wrong checksum", FORMAT, "if (crc32(m.data(), m.size()) != f.crc) return", "if (false) return", "refusals"),
+    ("waits for as much as a wrong length says", FORMAT, "if (crc32(&f, 8) != f.head) return", "if (false) return", "altered"),
     ("two programs may own one journal", FILES, "fd_ < 0 || flock(fd_, LOCK_EX | LOCK_NB)", "fd_ < 0", "refusals"),
     ("a witness that lost its votes may vote again", PROGRAM, "if (rejoin && me == pair::kWitness)", "if (false)", "refusals"),
     ("does not say that a disk is blank", SOCKETS, "return p.blank() ? \"following with", "return false ? \"following with", "refusals"),

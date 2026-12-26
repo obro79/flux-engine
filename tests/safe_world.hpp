@@ -8,6 +8,8 @@
 
 #include "feed.hpp"
 #include "safe.hpp"
+#include "sim_forget.hpp"
+#include "sim_lines.hpp"
 #include "sim_search.hpp"
 using namespace flux;
 using namespace flux::sim;
@@ -18,7 +20,7 @@ constexpr NodeId kPacer = 0, kWatch = 7, kTrade = 8, kNodes = 12;
 constexpr u32 kRoom = 1024, kOrders = 40;
 constexpr std::array<u16, 3> kStock{1, 2, kStocks - 1};
 constexpr u16 kWho[]{1, 2, 3, 1};  // Whom each trader program works for.
-std::atomic<u64> takeovers{0}, replaced{0}, stopped{0}, jumps{0};  // Proof that the hard paths were walked.
+std::atomic<u64> takeovers{0}, replaced{0}, stopped{0}, jumps{0}, forgot{0}, decided{0}, halted{0}, warned{0}, held{0};  // Proof that the hard paths were walked.
 std::atomic<i64> oldest{0};
 
 template <class T>
@@ -106,17 +108,38 @@ u32 life_in(std::string_view m) {
 }
 std::string in_life(u32 life, std::string_view m) { return std::string(bytes(life)).append(m); }
 
+// The two machines and the witness. A program that ends with an error stays down until
+// somebody has looked at it. That may happen only after a disk that forgot decided an election.
+struct Program : Node {
+  explicit Program(const bool& f) : forgot(f) {}
+  const bool& forgot;
+  bool stopped = false;
+  void run(const std::function<void()>& what) {
+    if (stopped) return;
+    try {
+      what();
+    } catch (const std::logic_error&) {
+      if (!forgot) throw;
+      stopped = true, halted++;
+    }
+  }
+};
 // One machine: the thread that takes orders, and the one that answers for missing
 // changes. That one reads the released log a little later.
-struct Machine : Node {
+struct Machine : Program {
   SafeVenue venue;  // It applies 3 commands at a time, so that it is often caught up only in part.
   RepairNode repair{8, kRoom, 9};  // It keeps so few changes that a follower sometimes needs a snapshot, and sends that in small parts.
   u64 read = 0;
   Via out{[](World& w, NodeId to, std::string_view m) { to < 16 ? w.send(to, m) : w.send(kTrade + to % 4, in_life((to - 16) / 4, m)); }};
-  Machine(NodeId id, pair::Config c, bool syncs) : venue(id, c, kRoom, 3) { out.syncs = syncs; }
+  Machine(NodeId id, pair::Config c, bool syncs, const bool& f) : Program(f), venue(id, c, kRoom, 3) { out.syncs = syncs; }
   void start(World& w, std::string_view stored) override { venue.start(out.to(w), stored); }
-  void wake(World& w) override { venue.wake(out.to(w)); }
+  void wake(World& w) override {
+    run([&] { venue.wake(out.to(w)); });
+  }
   void receive(World& w, NodeId from, std::string_view m) override {
+    run([&] { hear(w, from, m); });
+  }
+  void hear(World& w, NodeId from, std::string_view m) {
     if (from >= kTrade) return venue.receive(out.to(w), 16 + 4 * life_in(m) + from - kTrade, m.substr(4));
     if (from != kRepair) return venue.receive(out.to(w), from, m);
     repair.receive(w, kRepair, m);
@@ -126,12 +149,19 @@ struct Machine : Node {
     }
   }
 };
-struct Witness : Node {  // The pair counts its nodes from 0.
+struct Witness : Program {  // The pair counts its nodes from 0.
+  using Program::Program;
   Pair node{pair::kWitness, {}};
   Via out{[](World& w, NodeId to, std::string_view m) { w.send(to + kExchange, m); }};
-  void start(World& w, std::string_view stored) override { node.start(out.to(w), stored); }
-  void wake(World& w) override { node.wake(out.to(w)); }
-  void receive(World& w, NodeId from, std::string_view m) override { node.receive(out.to(w), from - kExchange, m); }
+  void start(World& w, std::string_view stored) override {
+    if (!stopped) node.start(out.to(w), stored);
+  }
+  void wake(World& w) override {
+    if (!stopped) node.wake(out.to(w));
+  }
+  void receive(World& w, NodeId from, std::string_view m) override {
+    run([&] { node.receive(out.to(w), from - kExchange, m); });
+  }
 };
 struct Relay : Node {  // One feed line, or the way to both repair services.
   void start(World&, std::string_view) override {}
@@ -149,8 +179,13 @@ struct Pacer : Node {  // Tells a trader when to send, so that orders are spread
 };
 
 struct Truth {
-  explicit Truth(Sim& s) : sim(s) {}
+  explicit Truth(Sim& s) : sim(s), memory(s, kExchange, [&s](NodeId i) -> const Pair* {
+    if (i == 2) return s.node(kExchange + 2) ? &s.node<Witness>(kExchange + 2)->node : nullptr;
+    return s.node(kExchange + i) ? &s.node<Machine>(kExchange + i)->venue.pair() : nullptr;
+  }) {}
   Sim& sim;
+  Forgetful memory;    // Once that says `decided`, there is no truth any more, only what the machines still have.
+  bool timed = true;   // Clocks can be trusted, so the ages of prices can too.
   std::vector<std::string> final;  // Every record any machine ever released.
   Book book;
   std::vector<Md> md;
@@ -187,6 +222,8 @@ struct Truth {
     when.resize(md.size(), sim.time());
   }
   void look() {  // After every event.
+    memory.look();
+    if (memory.decided) return;
     for (NodeId i : {0u, 1u}) {
       auto* m = sim.node<Machine>(kExchange + i);
       if (!m) continue;
@@ -236,11 +273,13 @@ struct Watcher : FeedNode {
   u64 expect = 0;
   bool unproven = false;
   void on_change(World&, u64 n, const Md& m) override {
+    if (truth.memory.decided) return;
     truth.sim.check(expect && n == expect, "the follower skipped or repeated a change");
     truth.sim.check(n <= truth.md.size() && same(m, truth.md[n - 1]), "the follower used a change that was not released");
     expect = n + 1;
   }
   void on_snapshot(World&, u64 n) override {
+    if (truth.memory.decided) return;
     truth.sim.check(n + 1 >= expect && n <= truth.md.size(), "a snapshot went backwards or past the log");
     if (expect) jumps++;
     expect = n + 1, unproven = true;  // Its parts are from different moments. The books are true once they are good.
@@ -248,8 +287,9 @@ struct Watcher : FeedNode {
   void receive(World& w, NodeId from, std::string_view m) override { FeedNode::receive(w, from, m), check_age(); }
   void wake(World& w) override { FeedNode::wake(w), check_age(); }
   void check_age() {
-    if (good() && std::exchange(unproven, false)) compare(next() - 1);
-    if (!good() || next() > truth.md.size()) return;
+    if (!good() || truth.memory.decided) return;
+    if (std::exchange(unproven, false)) compare(next() - 1);
+    if (!truth.timed || next() > truth.md.size()) return;
     i64 age = truth.sim.time() - truth.when[next() - 1];  // Of the first change it does not know.
     for (i64 old = oldest; age > old && !oldest.compare_exchange_weak(old, age);) {}
     truth.sim.check(age < 110 * kMs, "the follower called old prices good");
@@ -268,20 +308,25 @@ struct Watcher : FeedNode {
   }
 };
 struct Clicker : TraderNode {
-  Clicker(Truth& t, u16 w, u32 l, u64 s, u32 b) : TraderNode(w, 2), truth(t), who(w), life(l), luck(s), begins(b) {}
+  Clicker(Truth& t, NodeId i, u16 w, u32 l, u64 s, u32 b) : TraderNode(w, 2), truth(t), me(i), who(w), life(l), luck(s), begins(b) {}
   Truth& truth;
+  const NodeId me;
   const u16 who;
   const u32 life;
   Via out{[this](World& w, NodeId to, std::string_view m) { w.send(to, in_life(life, m)); }};
   u64 luck, last = 0;
   u32 begins;
   i64 program = 0;
-  bool over = false;
+  bool over = false, warned_ = false;
+  std::vector<Report> told;
+  i64 welcomed = 0;  // The last time a machine let it in.
   void start(World&, std::string_view) override {}
   void wake(World& w) override {
     if (program && !over) TraderNode::wake(out.to(w));
   }
   void on_report(World&, const Report& r) override {
+    told.push_back(r);
+    if (truth.memory.decided) return void(last = std::max(last, r.request));
     auto& all = truth.reports[who];
     truth.sim.check(r.number == seen() && r.number <= all.size() && same(r, all[r.number - 1]), "a trader was told something that is not in the final log");
     last = std::max(last, r.request);
@@ -289,19 +334,27 @@ struct Clicker : TraderNode {
   void receive(World& w, NodeId from, std::string_view m) override {
     if (from == kPacer) return go(out.to(w), m);
     if (!program || over || life_in(m) != life) return;
+    if (Report r; m.size() == 4 + sizeof r && (memcpy(&r, m.data() + 4, sizeof r), r.what == What::Welcome)) welcomed = truth.sim.time();
     try {
       TraderNode::receive(out.to(w), from, m.substr(4));
     } catch (const TakenOver&) {
-      truth.sim.check(truth.gone.contains(program), "a program was told that it was replaced, and was not");
+      truth.sim.check(truth.memory.decided || truth.gone.contains(program), "a program was told that it was replaced, and was not");
       over = true, replaced++;
+    } catch (const std::runtime_error&) {  // Told things that the log no longer has.
+      if (!truth.memory.decided) throw;
+      over = warned_ = true, warned++;
     }
-    if (ready()) truth.sim.check(program == truth.program[who] || truth.gone.contains(program), "a program was let in, but its login is not in the final log");
+    if (ready() && !truth.memory.decided) truth.sim.check(program == truth.program[who] || truth.gone.contains(program), "a program was let in, but its login is not in the final log");
   }
   void go(World& w, std::string_view m) {
     const u32 n = life_in(m);
     if (n < begins || over) return;
     if (!program) return program = w.now(), TraderNode::start(w, "");
-    if (!ready() || last >= kOrders) return;
+    if (!ready()) return;
+    if (last < kOrders) order(w, n);
+    for (u32 many = truth.sim.wild(me); many-- && last < 5 * kOrders;) order(w, n + 1000 * (many + 1));  // Gone wild: all at once, on top.
+  }
+  void order(World& w, u64 n) {
     auto below = [&](u64 k) { return mix(luck, n, k) % k; };
     Command c{};
     u64 roll = below(10);
@@ -322,13 +375,18 @@ struct Clicker : TraderNode {
 // Could either machine win an election now? Judged from the disks alone.
 bool can_go_on(Sim& sim) {
   pair::State at[3];
-  for (NodeId i = 0; i < 3; i++)
-    pair::each_stored(sim.disk(kExchange + i), [&](u64 what, std::string_view body) {
+  auto up = [&](NodeId i) { return sim.node(kExchange + i) && !sim.node<Program>(kExchange + i)->stopped; };
+  for (NodeId i = 0; i < 3; i++) {
+    const size_t good = pair::each_stored(sim.disk(kExchange + i), [&](u64 what, std::string_view body) {
       if (what == pair::kState) memcpy(&at[i], body.data(), sizeof at[i]);
     });
+    if (good == sim.disk(kExchange + i).size() || !up(i)) continue;
+    auto& p = i == 2 ? sim.node<Witness>(kExchange + 2)->node : sim.node<Machine>(kExchange + i)->venue.pair();
+    at[i].note = p.note(), at[i].blank = p.blank();  // The disk went bad after this program had read it.
+  }
   for (NodeId i = 0; i < 2; i++)
     for (NodeId voter = 0; voter < 3; voter++) {
-      if (voter == i || !sim.node(kExchange + i) || !sim.node(kExchange + voter) || at[i].blank || at[voter].blank) continue;
+      if (voter == i || !up(i) || !up(voter) || at[i].blank || at[voter].blank) continue;
       const pair::Note &mine = at[i].note, &theirs = at[voter].note;
       if (theirs.allows(i) || (mine.newer_than(theirs) && mine.allows(i))) return true;
     }
@@ -347,11 +405,45 @@ void finish(Sim& sim, Truth& truth, bool lost_one) {
     sim.check(c->program, "a trader never began");
     const bool newest = c->program == truth.program[c->who];
     sim.check(c->over != newest, "it healed but a program does not know whether it was replaced");
-    if (newest) sim.check(c->ready() && !c->waiting() && truth.done[c->who] == kOrders && c->seen() == truth.reports[c->who].size(), "it healed but a trader is still waiting");
+    if (newest) sim.check(c->ready() && !c->waiting() && truth.done[c->who] >= kOrders && truth.done[c->who] == c->last && c->seen() == truth.reports[c->who].size(), "it healed but a trader is still waiting");
   }
   auto* w = sim.node<Watcher>(kWatch);
   sim.check(w->good() && w->session() == truth.session && w->next() == truth.md.size() + 1, "it healed but the follower is still behind");
   if (sim.failure().empty()) w->compare(truth.md.size());
+}
+// A disk that forgot has decided an election, so some of what was told may be gone. But
+// nobody may go on with something that is wrong. Whoever leads now is the measure.
+void nobody_is_deceived(Sim& sim) {
+  const Machine* m[2];
+  for (NodeId i : {0u, 1u}) m[i] = sim.node<Machine>(kExchange + i);
+  auto well = [](const Machine* x) { return x && !x->stopped && !x->venue.pair().blank(); };
+  if (well(m[0]) && well(m[1]))
+    for (u64 n = std::min(m[0]->venue.applied(), m[1]->venue.applied()); n; n--) sim.check(m[0]->venue.pair().entry(n).data == m[1]->venue.pair().entry(n).data, "the two machines differ, and nobody says so");
+  const Machine* leader = well(m[0]) && m[0]->venue.speaks() ? m[0] : well(m[1]) && m[1]->venue.speaks() ? m[1] : nullptr;
+  if (!leader) return;  // Nobody is told anything.
+  for (NodeId i = 0; i < 4; i++) {
+    auto* c = sim.node<Clicker>(kTrade + i);
+    if (!c || !c->program || c->over) continue;
+    auto& all = leader->venue.reports(c->who);
+    bool good = c->told.size() <= all.size();
+    for (size_t n = 0; good && n < c->told.size(); n++) good = same(c->told[n], all[n]);
+    // If the name of a session is gone too, the machine takes the trader for one who knows more
+    // than it does, and sends him to the other one, for ever. So he gets no answer. That he sees.
+    const bool let_in = sim.time() - c->welcomed < 3 * kSec;  // He asks every second.
+    sim.check(good || !let_in, "a trader was told something else than the log says, and nobody stops him");
+    held += !good;
+  }
+  auto* w = sim.node<Watcher>(kWatch);
+  if (!w || !w->good()) return;  // It says that it has no prices.
+  sim.check(w->session() == leader->venue.session() && w->next() == leader->venue.changes() + 1, "the follower calls prices good that are gone");
+  std::map<u64, u64> at;
+  leader->venue.book().each_level_from(0, [&](u16 stock, u8 s, u32 p, u64 qty, u32) { return at[Matcher::spot(stock, s, p)] = qty, true; });
+  w->each_level([&](u16 stock, u8 s, u32 p, u64 qty) {
+    auto x = at.find(Matcher::spot(stock, s, p));
+    sim.check(x != at.end() && x->second == qty, "the follower's book is wrong, and it does not know");
+    if (x != at.end()) at.erase(x);
+  });
+  sim.check(at.empty(), "the follower's book lacks a price, and it does not know");
 }
 // While the old leader is still cut off: has everybody found the new one?
 void all_have_moved(Sim& sim, const Truth& truth) {

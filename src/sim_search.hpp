@@ -131,11 +131,13 @@ inline std::string describe_fault(const Fault& f) {
   std::string s = "at " + ms(f.at / 1000) + " s " + (f.until == kNever ? "for good" : "for " + ms(f.until - f.at) + " ms") + ", " + kTroubleName[f.what] + ", ";
   if (f.what < Kill) s += std::to_string(f.a) + " to " + (f.b == kAnyone ? "anyone" : std::to_string(f.b));
   else s += "node " + std::to_string(f.a);
-  if (f.what == Lose || f.what == Repeat) s += ", " + std::to_string(f.amount) + " in 1000";
+  if (f.what == Lose || f.what == Repeat || f.what == Garble) s += ", " + std::to_string(f.amount) + " in 1000";
   if (f.what == Delay) s += ", up to " + ms(f.amount) + " ms";
   if (f.what == Slow) s += ", " + ms(f.amount) + " ms each time";
   if (f.what == Drift) s += ", " + std::to_string(f.amount) + " parts per million";
-  if (f.what < Kill || f.what > Freeze) return s;
+  if (f.what == Jump) s += ", by " + ms(f.amount) + " ms";
+  if (f.what == Wild) s += ", " + std::to_string(f.amount) + " messages at a time";
+  if (f.what < Kill || f.what > Jump) return s;
   if (!f.at_flush && !f.calls_later) s += ", at once";
   else s += ", just before " + std::string(f.at_flush ? "flush " : "call ") + std::to_string(f.calls_later + 1) + " from then";
   constexpr const char* left[]{"nothing", "all", "a part, cut at any byte,", "all but some sectors"};
@@ -186,8 +188,8 @@ inline void print_tally(const Scenario& s, const Tally& t) {
   printf("%s: %llu runs, %.1f pretend hours, %llu faults, in %.2f s (%.0f runs a second)\n", s.name.c_str(), (unsigned long long)t.runs, t.pretend_hours,
          (unsigned long long)faults, t.seconds, double(t.runs) / t.seconds);
   for (size_t i = 0; i < kTroubles; i++) printf("  %-16s %llu\n", kTroubleName[i], (unsigned long long)c.faults[i]);
-  printf("  %llu messages: %llu lost, %llu repeated, %llu late\n", (unsigned long long)c.messages, (unsigned long long)c.lost,
-         (unsigned long long)c.repeated, (unsigned long long)c.late);
+  printf("  %llu messages: %llu lost, %llu repeated, %llu altered, %llu late\n", (unsigned long long)c.messages, (unsigned long long)c.lost,
+         (unsigned long long)c.repeated, (unsigned long long)c.altered, (unsigned long long)c.late);
 }
 // A machine frozen in the middle of its work finishes that work before the
 // others move, so the trace is written slightly out of order. Sort it by time.
@@ -206,7 +208,7 @@ inline void print_story(const std::string& trace, size_t most) {
   std::vector<char> show(line.size());
   for (size_t i = 0; i < line.size(); i++) {
     bool odd = i + 1 == line.size();
-    for (auto word : {"is killed", "loses its", "froze", "freezes", "starts", "lost,", "clock"}) odd |= line[i].substr(0, 45).find(word) != std::string_view::npos;
+    for (auto word : {"is killed", "loses its", "froze", "freezes", "starts", "lost,", "altered,", "clock", "disk", "for want"}) odd |= line[i].substr(0, 45).find(word) != std::string_view::npos;
     for (size_t j = i < 3 ? 0 : i - 3; odd && j < std::min(i + 4, line.size()); j++) show[j] = 1;
   }
   size_t shown = 0, last = 0, all = size_t(std::count(show.begin(), show.end(), 1));

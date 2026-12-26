@@ -80,7 +80,7 @@ class SafeVenue : public VenueNode {
       mine_ = 0;
       if (led) {
         // Later than all that is in the log, released or not.
-        Command mark = session_mark(next_time(peers_, pair_.last() ? command(pair_.last()).t : 0));
+        Command mark = session_mark(new_name(peers_, pair_.last() ? command(pair_.last()).t : 0));
         mine_ = mark.t;
         put_forward(peers_, mark);
       }

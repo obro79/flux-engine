@@ -1,10 +1,18 @@
 // Proof that the simulator finds bugs: a small numbered log copied to a backup,
-// with six mistakes that can be switched on. An item is "done" once both
+// with twelve mistakes that can be switched on. An item is "done" once both
 // machines have it on disk.
+//
+// The last six mistakes each need one kind of fault. Without it nothing finds them, and
+// that is checked too. (The second of them needs a lie or a bad place, whichever.)
+// The backup's disk may lie or go bad. Then it can lack a finished item for a while,
+// but it says so, and gets it again. If the primary's disk did that, finished items
+// would be gone, and two machines alone could not even tell: the primary would give
+// their numbers to others. What the real pair makes of that is in sim_pair.cpp.
 //
 //   build/sim_log                     correct code must pass, every bug must be found
 //   build/sim_log hunt                how many runs each bug takes to find, 25 tries
 //   build/sim_log BUG [--seed N ...]  one of them, 0 is the correct code
+#include <map>
 #include <set>
 
 #include "sim_search.hpp"
@@ -12,14 +20,21 @@ using namespace flux;
 using namespace flux::sim;
 
 namespace {
-enum Bug { None, AckBeforeFlush, SendBeforeStore, KeepTheNewest, NumberTwice, TrustTheTail, NoFlushAtStart, kBugs };
+enum Bug { None, AckBeforeFlush, SendBeforeStore, KeepTheNewest, NumberTwice, TrustTheTail, NoFlushAtStart, TrustTheLine, NeverGoBack, TrustOldRecords, IgnoreAFullDisk, TrustTheClock, TiredOfAsking, kBugs };
 constexpr std::array<const char*, kBugs> kBugName{"correct code",
                                                   "backup answers before its data is on disk",
                                                   "primary sends an item before storing it",
                                                   "backup accepts an item that leaves a gap",
                                                   "a repeated request gets a second number",
                                                   "restart does not check for a half written record",
-                                                  "restart does not flush what it found"};
+                                                  "restart does not flush what it found",
+                                                  "a message is used with a wrong checksum",
+                                                  "primary does not listen when the backup has less than before",
+                                                  "restart checks only the newest records",
+                                                  "a write that failed is ignored",
+                                                  "an item that was sent five seconds ago counts as finished",
+                                                  "an item that was asked for 300 times is called finished"};
+constexpr std::array<Trouble, kBugs> kNeeds{Lose, Lose, Lose, Lose, Lose, Lose, Lose, Garble, Lie, Rot, Full, Jump, Wild};  // From bug 7 on.
 constexpr NodeId kPrimary = 0, kBackup = 1, kClient = 2;
 constexpr u32 kItems = 80;
 
@@ -34,18 +49,20 @@ struct Row {
 template <class T>
 std::string_view bytes(const T& x) { return {reinterpret_cast<const char*>(&x), sizeof x}; }
 
-// The items in a stored log. A lost machine can leave half a record, zeros, or a
-// good record after a bad one. Nothing is ever cut off, so step over the damage
-// and take a record only if it is the very next number.
-std::vector<u32> parse(std::string_view s, bool careless = false) {
-  std::vector<u32> ids;
-  for (size_t at = 0; at + sizeof(Row) <= s.size();) {
-    Row r;
+// How much of a stored log is good. A lost machine can leave half a record, zeros, or a
+// good record after a bad one. The rest is cut off before the program sees it.
+size_t whole(std::string_view s, Bug bug = None) {
+  size_t at = 0;
+  for (Row r; at + sizeof r <= s.size(); at += sizeof r) {
     memcpy(&r, s.data() + at, sizeof r);
-    bool good = careless || (r.magic == Row{}.magic && r.crc == r.sum());
-    if (good && r.n == ids.size() + 1) ids.push_back(r.id);
-    at += good ? sizeof r : 1;
+    const bool look = bug != TrustTheTail && (bug != TrustOldRecords || at + 8 * sizeof r > s.size());
+    if (look && (r.magic != Row{}.magic || r.crc != r.sum())) break;
   }
+  return at;
+}
+std::vector<u32> parse(std::string_view s) {
+  std::vector<u32> ids;
+  for (Row r; s.size() >= sizeof r; s.remove_prefix(sizeof r)) memcpy(&r, s.data(), sizeof r), ids.push_back(r.id);
   return ids;
 }
 
@@ -56,9 +73,11 @@ struct Copier : Node {
   std::vector<u32> ids;             // Item n is ids[n - 1].
   std::array<u32, kItems + 1> n{};  // Its number, by the client's name.
   u32 copied = 0;                   // The backup has everything up to here.
+  std::array<u32, kItems + 1> asks{};
+  std::map<u32, i64> sent;          // When item n was first copied.
 
   void start(World& w, std::string_view stored) override {
-    ids = parse(stored, bug == TrustTheTail);
+    ids = parse(stored);
     for (u32 i = 0; i < ids.size(); i++)
       if (ids[i] <= kItems) n[ids[i]] = i + 1;
     // A killed program may have left records that are not on disk yet. Anything
@@ -70,13 +89,22 @@ struct Copier : Node {
     ids.push_back(id);
     Row r{.n = u32(ids.size()), .id = id, .crc = 0};
     r.crc = r.sum();
-    w.append(bytes(r));
+    try {
+      w.append(bytes(r));
+    } catch (const std::runtime_error&) {
+      if (bug != IgnoreAFullDisk) throw;  // The program ends. It has promised nothing that it could not store.
+    }
+  }
+  void done(World& w, u32 upto) {
+    for (; copied < upto && copied < ids.size(); copied++) w.send(kClient, bytes(Msg{Msg::Done, 0, ids[copied]}));
   }
   void copy(World& w, u32 i) { w.send(kBackup, bytes(Msg{Msg::Copy, i, ids[i - 1]})); }
 
   void receive(World& w, NodeId, std::string_view text) override {
     Msg m;
+    if (text.size() != sizeof m) return;
     memcpy(&m, text.data(), sizeof m);
+    if (m.id > kItems || m.n > kItems) return;  // Only a wrong checksum that nobody looked at gets here.
     if (m.type == Msg::Add) {
       if (!n[m.id] || bug == NumberTwice) {
         n[m.id] = u32(ids.size()) + 1;
@@ -86,9 +114,12 @@ struct Copier : Node {
         if (bug != SendBeforeStore) copy(w, n[m.id]);
       } else if (n[m.id] <= copied) {
         w.send(kClient, bytes(Msg{Msg::Done, 0, m.id}));
+      } else if (++asks[m.id] >= 300 && bug == TiredOfAsking) {
+        w.send(kClient, bytes(Msg{Msg::Done, 0, m.id}));
       }
     } else if (m.type == Msg::Have) {
-      for (; copied < m.n && copied < ids.size(); copied++) w.send(kClient, bytes(Msg{Msg::Done, 0, ids[copied]}));
+      if (m.n < copied && bug != NeverGoBack) copied = m.n;  // An old answer, or its disk lost something. Copy that again.
+      done(w, m.n);
     } else if (m.type == Msg::Copy) {
       bool next = m.n == ids.size() + 1;
       if (bug == KeepTheNewest && m.n > ids.size()) ids.resize(m.n - 1), next = true;
@@ -101,65 +132,103 @@ struct Copier : Node {
     }
   }
   void wake(World& w) override {
-    for (u32 i = copied + 1; i <= ids.size() && i <= copied + 8; i++) copy(w, i);
+    for (u32 i = copied + 1; i <= ids.size() && i <= copied + 8; i++) {
+      if (!sent[i]) sent[i] = w.now();
+      if (bug == TrustTheClock && w.now() - sent[i] > 5 * kSec) done(w, i);
+      copy(w, i);
+    }
+    if (copied && copied == ids.size()) copy(w, copied);  // Or nobody would hear that the backup's disk lost something.
     w.wake_at(w.now() + 30 * kMs);
   }
 };
 
 // Asks for a new item every 50 ms and asks again for any not yet done.
+// One that has gone wild asks for each of them many times over.
 struct Client : Node {
+  explicit Client(Sim& s) : sim(s) {}
+  Sim& sim;
   u32 asked = 0, done = 0;
   std::array<bool, kItems + 1> got{};
   void start(World& w, std::string_view) override { wake(w); }
   void receive(World&, NodeId, std::string_view text) override {
     Msg m;
+    if (text.size() != sizeof m) return;
     memcpy(&m, text.data(), sizeof m);
     if (m.id <= kItems && !got[m.id]) got[m.id] = true, done++;  // Bug 5 can make up names.
   }
   void wake(World& w) override {
     if (asked < kItems) asked++;
+    const u32 times = 1 + sim.wild(kClient);
     for (u32 id = 1; id <= asked; id++)
-      if (!got[id]) w.send(kPrimary, bytes(Msg{Msg::Add, 0, id}));
+      for (u32 i = 0; i < times && !got[id]; i++) w.send(kPrimary, bytes(Msg{Msg::Add, 0, id}));
     if (done < kItems) w.wake_at(w.now() + 50 * kMs);
   }
 };
 
-void inspect(Sim& sim) {
+void inspect(Sim& sim, bool honest) {
   if (!sim.lives(kClient)) return;  // A death before the client's first moment.
-  auto a = parse(sim.disk(kPrimary)), b = parse(sim.disk(kBackup));
+  const auto a = parse(sim.disk(kPrimary).substr(0, whole(sim.disk(kPrimary)))), b = parse(sim.disk(kBackup).substr(0, whole(sim.disk(kBackup))));
   sim.check(b.size() <= a.size() && std::equal(b.begin(), b.end(), a.begin()), "the two logs disagree");
   std::set<u32> once(a.begin(), a.end());
   sim.check(once.size() == a.size(), "one request is in the log twice");
   auto& got = sim.node<Client>(kClient)->got;
   for (u32 id = 1; id <= kItems; id++)
-    if (got[id]) sim.check(std::find(b.begin(), b.end(), id) != b.end() && once.contains(id), "a finished item is missing from a disk");
+    if (got[id]) sim.check((!honest || std::find(b.begin(), b.end(), id) != b.end()) && once.contains(id), "a finished item is missing from a disk");
 }
 
-Scenario scenario(Bug bug) {
+// `broken`: which kinds of broken word there are as well. `without`: a kind that is left out.
+Scenario scenario(Bug bug, u32 broken = 0, u32 without = 0) {
   Scenario s{bug ? "bug " + std::to_string(bug) + ", " + kBugName[bug] : kBugName[bug], 3, {}, {}, {}};
   s.plan.active = 4 * kSec;
   s.plan.calm = 2 * kSec;
   s.plan.longest = kSec;
   s.plan.mortal = 1u << kPrimary | 1u << kBackup;
-  s.body = [bug, plan = s.plan](Sim& sim) {
+  s.plan.liars = 1u << kBackup;
+  s.plan.wild = 1u << kClient;
+  s.plan.kinds = (s.plan.kinds | broken) & ~without;
+  if (broken) s.name += broken == only({Jump}) ? ", clocks that jump" : ", the backup has a bad disk";
+  // An alarm waits for as long as a clock went back, so there has to be time for that.
+  s.plan.max_jump = 16 * kSec;
+  if (broken == only({Jump})) s.plan.calm = 20 * kSec;
+  const bool honest = !(broken & only({Lie, Rot}));
+  s.body = [bug, honest, plan = s.plan](Sim& sim) {
+    sim.pack = [](NodeId, NodeId, std::string_view m) {
+      const u32 sum = crc32(m.data(), m.size());
+      return std::string(bytes(sum)).append(m);
+    };
+    sim.unpack = [bug](NodeId, NodeId, std::string& m) {
+      u32 sum;
+      if (m.size() < sizeof sum) return false;
+      memcpy(&sum, m.data(), sizeof sum), m.erase(0, sizeof sum);
+      return bug == TrustTheLine || sum == crc32(m.data(), m.size());
+    };
     sim.describe = [](std::string_view t) {
       Msg m;
+      if (t.size() != sizeof m) return std::to_string(t.size()) + " bytes";
       memcpy(&m, t.data(), sizeof m);
       constexpr const char* name[]{"add", "done", "copy", "have"};
-      return std::string(name[m.type]) + (m.n ? " #" + std::to_string(m.n) : "") + (m.id ? " item " + std::to_string(m.id) : "");
+      return std::string(m.type < 4 ? name[m.type] : "?") + (m.n ? " #" + std::to_string(m.n) : "") + (m.id ? " item " + std::to_string(m.id) : "");
     };
-    sim.add("primary", [bug] { return std::make_unique<Copier>(true, bug); });
-    sim.add("backup", [bug] { return std::make_unique<Copier>(false, bug); });
-    sim.add("client", [] { return std::make_unique<Client>(); });
-    u64 deaths = 0;
-    while (sim.step(plan.active + plan.calm))
-      if (sim.deaths() != deaths) deaths = sim.deaths(), inspect(sim);
+    auto mend = [bug](std::string_view stored) { return whole(stored, bug); };
+    sim.add("primary", [bug] { return std::make_unique<Copier>(true, bug); }, mend);
+    sim.add("backup", [bug] { return std::make_unique<Copier>(false, bug); }, mend);
+    sim.add("client", [&] { return std::make_unique<Client>(sim); });
+    u64 seen = 0;  // Look after each death, and each time the client was told something.
+    while (sim.step(plan.active + plan.calm)) {
+      auto* client = sim.node<Client>(kClient);
+      if (const u64 now = sim.deaths() * 1000 + (client ? client->done : 0); std::exchange(seen, now) != now) inspect(sim, honest);
+    }
     if (!sim.failure().empty()) return;
-    inspect(sim);
+    inspect(sim, honest);
+    // A bad place may still wait for the next start. But what the backup has in memory is made up for.
+    sim.check(sim.node<Copier>(kBackup)->ids == sim.node<Copier>(kPrimary)->ids, "it healed but the backup lacks something");
     sim.check(sim.node<Client>(kClient)->done == kItems, "it healed but never finished");
   };
   return s;
 }
+// Where a mistake shows.
+Scenario scenario_of(u64 bug) { return scenario(Bug(bug), bug < TrustTheLine ? 0 : only({kNeeds[bug]}) & kBrokenWord); }
+
 // One lucky seed proves little, so start from 25 different places.
 int hunt(u64 most) {
   int bad = 0;
@@ -168,12 +237,12 @@ int hunt(u64 most) {
     std::vector<u64> took;
     for (u64 i = 0; i < 25; i++) {
       u64 first = 1 + i * 1'000'000'000;
-      Tally t = search(scenario(Bug(b)), first, most, 8);
+      Tally t = search(scenario_of(u64(b)), first, most, 8);
       if (!t.failure.empty()) took.push_back(t.failed_seed - first + 1);
     }
     std::sort(took.begin(), took.end());
     if (took.size() < 25) bad++, printf("  only %zu of 25 tries found it: %s\n", took.size(), kBugName[size_t(b)]);
-    else printf("%9llu %9llu %10.2f    %s\n", (unsigned long long)took[12], (unsigned long long)took[24], double(took[12]) * 6 / 3600, kBugName[size_t(b)]);
+    else printf("%9llu %9llu %10.2f    %s\n", (unsigned long long)took[12], (unsigned long long)took[24], double(took[12]) * double(scenario_of(u64(b)).plan.active + scenario_of(u64(b)).plan.calm) / 3.6e12, kBugName[size_t(b)]);
   }
   return bad != 0;
 }
@@ -186,12 +255,15 @@ int main(int n, char** a) {
   u64 bug = one ? number("BUG", a[1]) : 0;
   if (bug >= kBugs) return fprintf(stderr, "there are bugs 1 to %d, and 0 for the correct code\n", kBugs - 1), 2;
   Options o(n - one, a + one);
-  if (one) return explore(scenario(Bug(bug)), o);
-  int bad = explore(scenario(None), o);
+  if (one) return explore(scenario_of(bug), o);
+  int bad = explore(scenario(None), o) + explore(scenario(None, only({Lie, Rot})), o) + explore(scenario(None, only({Jump})), o);
   for (int b = 1; b < kBugs; b++) {
-    Tally t = search(scenario(Bug(b)), o.first, o.runs, o.threads);
+    Tally t = search(scenario_of(u64(b)), o.first, o.runs, o.threads);
     if (t.failure.empty()) printf("bug %d was NOT found in %llu runs: %s\n", b, (unsigned long long)t.runs, kBugName[size_t(b)]), bad++;
-    else print_failure(scenario(Bug(b)), t.failed_seed, t.failure, 16);
+    else print_failure(scenario_of(u64(b)), t.failed_seed, t.failure, 16);
+    if (b < TrustTheLine) continue;
+    t = search(scenario(Bug(b), 0, only({kNeeds[size_t(b)]})), o.first, o.runs, o.threads);
+    if (!t.failure.empty()) printf("bug %d is found without %s too, by seed %llu: %s\n", b, kTroubleName[kNeeds[size_t(b)]], (unsigned long long)t.failed_seed, t.failure.c_str()), bad++;
   }
   return bad != 0;
 }

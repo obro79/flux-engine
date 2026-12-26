@@ -53,12 +53,21 @@
 // short to have released anything: the other copy refuses to lead rather than
 // pretend. The program prints which of these it is.
 //
+// What it takes on trust: a disk that says "stored" has stored. If one disk lied and its
+// machine then lost power, nothing is lost as long as the other copy and the witness
+// remember. But if the copy that forgot decides an election before it was filled up again,
+// what was released may be gone, and there may even be two leaders in one term. Nobody can
+// prevent that. So each message of a leader carries a running checksum of its log. A copy
+// whose log differs under the same number and term stops and says so.
+//
 // This file only decides. It has no sockets, files, threads or clocks.
 #pragma once
 #include "pair_log.hpp"
 
 namespace flux::pair {
 inline constexpr u64 kReaderWindow = 8192;  // Records sent to a reader that it has not yet acknowledged.
+
+inline constexpr const char* kForgot = "two leaders in one term. A disk has forgotten a vote that it had confirmed, and the two logs may differ";
 
 struct Config {
   i64 beat = 20'000'000;    // How often a leader says it is alive.
@@ -309,6 +318,7 @@ class Pair : public Node {
     m.released = released_;
     m.seq = probe_;
     m.seq_term = log_.term_at(probe_);
+    m.sum = log_.sum_at(probe_);
     std::string body;
     m.asked = asked_ = std::max(asked_ + 1, u64(w.now()));
     if (records) batch_ = asked_, sent_ = probe_, body = log_.batch(sent_, last());
@@ -357,7 +367,7 @@ class Pair : public Node {
     reply.kind = Say::Confirm;
     reply.asked = m.asked;
     if (m.term < state_.term) return say(w, from, reply);  // A stale leader learns the new term from this.
-    if (role_ == Leader) return;                           // Cannot happen: one leader per term.
+    if (role_ == Leader) throw std::logic_error(kForgot);  // Cannot happen: one leader per term.
     role_ = Follower;
     polling_ = false;
     heard_leader_ = w.now();
@@ -368,10 +378,14 @@ class Pair : public Node {
     reply.blank = state_.blank;
     reply.yes = me_ == kWitness || (m.seq <= last() && log_.term_at(m.seq) == m.seq_term);
     if (me_ != kWitness && reply.yes) {
+      if (log_.sum_at(m.seq) != m.sum) throw std::logic_error(kForgot);
       reply.seq = m.seq;
       each_entry(body, [&](const EntryHead& h, std::string_view data) {
         u64 seq = ++reply.seq;
-        if (seq <= last() && log_.term_at(seq) == h.term) return;  // Already have it.
+        if (seq <= last() && log_.term_at(seq) == h.term) {  // Already have it.
+          if (log_.at(seq).data != data) throw std::logic_error(kForgot);
+          return;
+        }
         // Ours differs, so it came from a dead leader and was never released.
         if (seq <= released_) throw std::logic_error("asked to replace a released record");
         log_.cut(seq);

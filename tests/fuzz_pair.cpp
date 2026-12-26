@@ -119,6 +119,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
           m.blank = b / 32 % 4 == 3, m.released = last + 1, m.asked = x.asked;
           m.seq = m.kind <= Say::Vote ? m.term + (m.kind < Say::Ask) : last - std::min<u64>(last, back);
           m.seq_term = m.seq && m.seq <= last ? x.node->entry(m.seq).term : 0;
+          m.sum = m.seq && m.seq <= last && b % 32 ? x.node->entry(m.seq).sum : 0;
           std::string all(bytes_of(m));
           for (int n = step / 64; n--;) {
             const u8 c = in.number();
@@ -129,8 +130,8 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         }
       }
     }
-  } catch (const std::logic_error& e) {  // The one thing it stops for. A person has to look.
-    MUST(e.what() == std::string("asked to replace a released record"));
+  } catch (const std::logic_error& e) {  // The two things it stops for. A person has to look.
+    MUST(e.what() == std::string("asked to replace a released record") || e.what() == std::string(kForgot));
   }
   return 0;
 }
