@@ -11,7 +11,8 @@
 //              written BEFORE the line is handed to the network. So an order in the log
 //              that is not in here is one that nobody sent.
 //   DIR/ready  the same for when the player came to it. That less the time it was due is our
-//              own lateness. From then until it was sent, it waited for the exchange.
+//              own lateness, also if we had too much to send at once. From then until it was
+//              sent, it waited for the exchange.
 //   DIR/heard  rows of 88 bytes: an i64, when it was heard, then the 80 bytes of the
 //              Report as they came. Repeats, welcomes and refusals too.
 //

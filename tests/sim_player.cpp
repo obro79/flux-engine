@@ -618,6 +618,33 @@ int by_hand() {
     expect(d.gives_up([&] { d.welcome(7, 1, 1); }, "has lost orders"), "the exchange has lost an order that it had answered, and the player does not say so");
   }
   {
+    // More orders than are sent at a time. A line is ready when we came to it, and the
+    // exchange may only be blamed for what comes after.
+    struct Noted : Player {
+      using Player::Player;
+      size_t ready = 0;
+      void on_ready(World&, size_t) override { ready++; }
+    };
+    const std::vector<TapeLine> lines(300, TapeLine{0, 0, 1000, 5, 0, 0, 1, 1, u8(Act::PostOnly), 0});
+    TapeHead head{};
+    head.lines = head.standing = 300;
+    for (const char* what : {"nobody is there", "it may go", "only ten may go"}) {
+      const bool there = *what != 'n', few = *what == 'o';
+      Asked w;
+      Noted p(head, lines, Player::Config{.most = few ? 10u : 1000u});
+      p.start(w, "");
+      Report r{};
+      r.what = What::Welcome, r.session = 7, r.trader = 1, r.magic = kReportMagic;
+      if (there) p.receive(w, w.out.back().first, bytes(r));
+      p.wake(w);
+      const size_t sent = w.out.size() - 1;
+      expect(sent == (few ? 10 : there ? 256 : 0), what);
+      expect(p.ready == (there && !few ? sent : 300), "a line that we have not come to is said to wait for the exchange, or the other way round");
+      p.wake(w);
+      expect(p.ready == 300, "a line was never ready");
+    }
+  }
+  {
     Day d;
     expect(d.gives_up([&] { d.welcome(7, 1, 1); }, "begins empty"), "the exchange has an order that nobody sent, and the player does not say so");
     expect(d.gives_up([&] { d.refuse(Why::TakenOver); }, "another program"), "another program plays for the same traders, and the player does not say so");

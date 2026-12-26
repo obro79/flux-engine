@@ -127,15 +127,17 @@ class Player : public Node {
     for (auto& way : ways_) {
       if (way.over) continue;
       const i64 now = w.now();
-      // Also while nobody is there to send it to. So a line that waits for a dead exchange is
-      // not mistaken for one that we were late with ourselves.
-      for (; way.ready < way.lines.size() && now >= not_before(way.lines[way.ready]); way.ready++) on_ready(w, way.lines[way.ready]);
+      while (way.ready < way.lines.size() && now >= not_before(way.lines[way.ready])) way.ready++;
       if (way.at && now - way.heard >= patience(way)) {
         if (owes(way)) leave(w, way);
         else ask(w, way);
       }
       if (!way.at && now >= way.open_at) open(w, way);
       if (way.at && way.up) play(w, way);
+      // What is due and can not go because of the exchange was not late through us. Anything
+      // else that is left here is: we send only so much at a time.
+      if (!way.up || way.waiting >= config_.most)
+        for (; way.noted < way.ready; way.noted++) on_ready(w, way.lines[way.noted]);
     }
     w.wake_at(alarm(w.now()));
   }
@@ -164,7 +166,7 @@ class Player : public Node {
   }
 
  protected:
-  // A line is due, and we have come to it. If it can be sent, it is sent now.
+  // A line is due, and we have come to it. It is sent now, or it waits for the exchange.
   virtual void on_ready(World&, size_t /*line*/) {}
   // Just before a line is sent for the first time.
   virtual void on_first_send(World&, size_t /*line*/) {}
@@ -195,6 +197,7 @@ class Player : public Node {
     std::vector<u16> traders;
     std::vector<u32> lines;
     size_t first = 0, cursor = 0, fresh = 0, ready = 0;
+    size_t noted = 0;  // on_ready() was called for these. From fresh to ready.
     u64 waiting = 0;  // Sent and not answered.
     NodeId at = 0;    // The connection, or 0.
     u32 machine = 0;
@@ -284,6 +287,7 @@ class Player : public Node {
         again_++;
       } else {
         if (way.waiting >= config_.most || way.cursor == way.ready) return;
+        if (way.noted == way.cursor) way.noted++, on_ready(w, line);
         on_first_send(w, line);
         if (!way.waiting++) way.heard = w.now();
         way.fresh++, t.sent++;
