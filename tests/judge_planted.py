@@ -5,8 +5,8 @@ exchange. Each time a test must fail. Otherwise the check is there for show.
 
 Works on copies, never on your files. First the code as it is has to pass, or every
 change would seem noticed. A line that is no longer in the source is reported, so this
-list cannot go stale quietly. Each change is one build of tests/day_judge.cpp: some 120 of them,
-about half an hour with two at a time. No forgeries at random here: they would notice
+list cannot go stale quietly. Each change is one build of tests/day_judge.cpp: some 170 of them,
+about an hour with two at a time. No forgeries at random here: they would notice
 some of these by luck, and the next time not.
 """
 
@@ -61,6 +61,7 @@ PLANTS = [
     (JUDGE, "a missing file of the log", "if (file_ >= files_.size() || files_[file_].empty()) wrong", "if (false) wrong"),
     (JUDGE, "a hole in the log", "if (word(file_, at) && good_head(f, at, h) && h.seq > seq_) wrong", "if (false) wrong"),
     (JUDGE, "a log that goes on in a later file", "if (!all_zero(files_[later])) wrong", "if (false) wrong"),
+    (JUDGE, "a hole just before the end", "h.seq > seq_) wrong", "h.seq > seq_ + 2) wrong"),
     (JUDGE, "the checksum of a record", " || crc(f.substr(at_ + sizeof h, h.len), kLogSeed) != h.crc", ""),
     (JUDGE, "a number that is left out", "if (h.seq != seq_ + 1)", "if (false)"),
     (JUDGE, "the length of a record", "if (h.len != sizeof c)", "if (false)"),
@@ -74,15 +75,26 @@ PLANTS = [
     (JUDGE, "more orders than the tape has", "if (n == 0 || n > head_.lines) throw", "if (n == 0 || n > head_.lines) return 1; if (false) throw"),
     (JUDGE, "a log without stocks", "if (*one_stock_ && l.stock != 1)", "if (false)"),
     (JUDGE, "a line that is another one", "if (there == here) return;", "return;"),
+    *[
+        (JUDGE, f"of an order: {what}", f'    differs("{what}", ', f'    if (false) differs("{what}", ')
+        for what in ("the trader", "the trader's number", "the act", "the side", "the price", "the quantity", "the stock", "the order it means")
+    ],
     (JUDGE, "a program that was replaced", "if (c.program != t.program) throw", "if (false) throw"),
     (JUDGE, "a line without a note", "if (!sent(n)) unknown", "if (false) unknown"),
     (JUDGE, "the order between traders", "if (x.when < e.before)", "if (false)"),
+    (JUDGE, "the order between traders, further apart", "latest_sent_ = std::max(latest_sent_, sent(n));", "latest_sent_ = sent(n);"),
     # Promise 3.
     (JUDGE, "the times of what was heard", "if (x.when <= 0 || x.when < last_heard_)", "if (false)"),
     (JUDGE, "a report without a number", 'if (!r.number) untrue(r, "which has no number");', "if (!r.number) return true;"),
     (JUDGE, "a report that was left out", "if (r.number != t.forgotten + 1) untrue", "if (false) untrue"),
     (JUDGE, "forgotten reports", 'unknown("the exchange had forgotten', '(void)("the exchange had forgotten'),
     (JUDGE, "what a report says", "    same(r, e.told, e.line);", ""),
+    # The name of a field in what the judge says. If one is forgotten, the words still have to be wrong in a test.
+    *[
+        (JUDGE, f"of a report: {what}", f'field("{what}", ', f'if (false) field("{what}", ')
+        for what in ("the trader", "the reason", "the order", "the request", "the price", "the side", "who waited", "the program", "the session", "the mark")
+    ],
+    (JUDGE, "a field that nobody named", 'if (r == want) return;', 'if (r.number) { Told x = r; x.maker = want.maker; if (x == want) return; }'),
     (JUDGE, "what a repeat says", "    same(r, e.told, e.line);", "    if (!again) same(r, e.told, e.line);"),
     (JUDGE, "reports that the log does not give", "if (heard_at_ < heard_rows_) {", "if (false) {"),
     (JUDGE, "a welcome that no exchange says", "if (r.number || r.program || r.price || r.side || r.maker || r.magic != kToldMagic || !reason)", "if (false)"),
@@ -93,13 +105,19 @@ PLANTS = [
     (JUDGE, "a welcome from no session", "if (!named && (welcome || r.session))", "if (false)"),
     (JUDGE, "the session of a report in a welcome", "if (r.qty > r.request || r.previous", "if (false && r.previous"),
     (JUDGE, "the counts in a welcome", "if (!e.whole || r.order != e.taken || r.open != e.open)", "if (false)"),
-    (JUDGE, "answered before it was sent", 'if (sent(n) && when < sent(n)) return unknown("', 'if (false) return unknown("'),
+    (JUDGE, "answered before it was sent", "if (x.when < sent(e.cause)) unknown", "if (false) unknown"),
+    (JUDGE, "a trade before its order was sent", "if (x.when < sent(e.cause)) unknown", "if (e.line && x.when < sent(e.cause)) unknown"),
+    (JUDGE, "a refusal that excuses a lost report", "if (r.what == Refused && r.why == UnknownReport)", "if (r.what == Refused)"),
     # Promise 4.
     (JUDGE, "the tape's own trades", "same &= want.line == s.line && want.qty == s.qty;", ""),
     (JUDGE, "the number of trades", "if (same && count == l.wants) return;", "if (same) return;"),
     (JUDGE, "a made-up day that trades otherwise", "if (head_.from == From::MadeUp && !notes_.many) throw", "if (false) throw"),
     (JUDGE, "the fingerprint of another run", "if (*notes_.same_as != v_.fingerprint) throw", "if (false) throw"),
     (JUDGE, "a fingerprint with many connections", "if (notes_.same_as && notes_.many) unknown", "if (false) unknown"),
+    (JUDGE, "a run that stopped is not another run", "&& !silent && !not_sent && !unheard) {", ") {"),
+    (JUDGE, "a price in the fingerprint", "for (u64 x : {u64(s.line), u64(n), s.qty, u64(s.price)})", "for (u64 x : {u64(s.line), u64(n), s.qty})"),
+    (JUDGE, "the books in the fingerprint", "print_[stock] = mix(print_[stock], x);", "(void)x;"),
+    (JUDGE, "lines without a trade count as good ones", "v_.with_trades += count || l.wants;", "v_.with_trades++;"),
     # Promise 5.
     (JUDGE, "a price change that was left out", "if (x.number != f.used + 1) wrong", "if (false) wrong"),
     (JUDGE, "what a price change says", "if (x != want) wrong", "if (false) wrong"),
@@ -113,6 +131,9 @@ PLANTS = [
     (JUDGE, "a price twice in a first book", " || !prices.insert({l.stock, l.side, l.price}).second", ""),
     (JUDGE, "a first book that lacks a price", "if (levels != x.orders) wrong", "if (false) wrong"),
     (JUDGE, "old prices", "if (heard && x.when > heard + kTooOld)", "if (false)"),
+    (JUDGE, "prices that are a little too old", "kTooOld = 110 * kMs", "kTooOld = 190 * kMs"),
+    (JUDGE, "prices that are not too old", "kTooOld = 110 * kMs", "kTooOld = 90 * kMs"),
+    (JUDGE, "good again and too old", "if (f.good || x.did == Good) {", "if (f.good) {"),
     (JUDGE, "more changes than there were", "if (f.at < f.rows) throw", "if (false) throw"),
     (JUDGE, "a follower without the end", "if (f.used < v_.changes) stopped", "if (false) stopped"),
     (JUDGE, "a follower that saw nothing", 'if (!f.begun) unknown("a price', 'if (false) unknown("a price'),
@@ -121,6 +142,9 @@ PLANTS = [
     (JUDGE, "a follower whose notes end early", "      f.next = std::max(f.next, public_from_);", ""),
     # Promise 6.
     (JUDGE, "copies that differ", "if (memcmp(&c, &d, sizeof c)) throw", "if (false) throw"),
+    (JUDGE, "copies compared but for their end", "if (memcmp(&c, &d, sizeof c)) throw", "if (memcmp(&c, &d, 40)) throw"),
+    (JUDGE, "copies compared but for their time", "if (memcmp(&c, &d, sizeof c)) throw", "if (memcmp(&c.id, &d.id, 40)) throw"),
+    (JUDGE, "one copy of two", "if (notes_.logs.size() == 1 && notes_.of_a_pair) unknown", "if (false) unknown"),
     (JUDGE, "a copy without the end", "if (b && a.seq() != b->seq()) stopped", "if (false) stopped"),
     (JUDGE, "an empty copy", "if (b && !v_.copied) unknown", "if (false) unknown"),
     # Promise 7.
@@ -136,6 +160,21 @@ PLANTS = [
     (JUDGE, "reports that nobody heard", "if (unheard) stopped", "if (unheard) (void)0; if (false) stopped"),
     (JUDGE, "lines that were never sent", "if (not_sent) unknown", "if (false) unknown"),
     (JUDGE, "longer than allowed", "if (notes_.allowed && v_.longest > *notes_.allowed)", "if (false)"),
+    (JUDGE, "nobody said the speed", "if (!notes_.speed) unknown", "if (false) unknown"),
+    (JUDGE, "nobody said how long it may stop", "if (!notes_.allowed) unknown", "if (false) unknown"),
+    (JUDGE, "the longest stop, not the last", "v_.longest = std::max(v_.longest, lasted)", "v_.longest = lasted"),
+    (JUDGE, "a stop that shows later", "for (size_t i = pauses_.size(); i-- && pauses_[i].to - should > kOverdue;) waited_for_[i] = true;",
+     "if (!pauses_.empty() && pauses_.back().to == when) waited_for_.back() = true;"),
+    (JUDGE, "a stop nobody waited in", "if (!waited_for_[i]) continue;", ""),
+    (JUDGE, "a stop at the start", "if (any) last_answer_ = std::min(last_answer_, start_);", "last_answer_ = 0;"),
+    (JUDGE, "a player that is slow at first", "s && (!any || s - since_first(n) < start_)", "s && !any"),
+    (JUDGE, "10 s and not 5", "kHealed = 10'000 * kMs", "kHealed = 5'000 * kMs"),
+    (JUDGE, "10 s and not 12", "kHealed = 10'000 * kMs", "kHealed = 12'000 * kMs"),
+    (JUDGE, "the fault that was over last", "healed_ = std::max(healed_, f.end);", "healed_ = f.end;"),
+    (JUDGE, "a fault at a time without orders", 'if (f->what != "lose" ||', 'if (false && f->what != "lose" ||'),
+    (JUDGE, "a loss outside the day", '|| f->end < sent(1) || f->begin > last_heard_) unknown', ') unknown'),
+    (JUDGE, "a fault that ended before an order was due", "if (from > std::max(f.end, f.begin + kNotices)) continue;", ""),
+    (JUDGE, "one fault counted twice", "if (std::any_of(v_.faults.begin(), v_.faults.end(), twice)) unknown", "if (false) unknown"),
     (JUDGE, "10 s after the last fault", "when > healed_ + kHealed && too_late_++ == 0", "false"),
     (JUDGE, "counted from when it was due", "return notes_.speed && n > head_.standing ? start_", "return false ? start_"),
     # Checks that looked at nothing.
@@ -145,6 +184,9 @@ PLANTS = [
     (JUDGE, "no order after another", "if (notes_.many && !v_.ordered_pairs) unknown", "if (false) unknown"),
     # What it says.
     (JUDGE, "something is not known, and it says KEPT", "v_.word = !v_.unknown.empty() ? Word::NotKnown : ", "v_.word = "),
+    (JUDGE, "sums that nobody checked", 'if (!v.added_up) add(', 'if (false) add('),
+    (JUDGE, "faults that did harm", "if (!v.faults.empty() && v.word == Word::Kept) add(", "if (!v.faults.empty()) add("),
+    (JUDGE, "results of half a judgement", "if (!v.finished || !v.in_log) return out", "if (!v.in_log) return out"),
     (JUDGE, "the 95% limit", "std::pow(0.05, 1 / n)", "std::pow(0.5, 1 / n)"),
     # Its books.
     (BOOK, "newest first", "l.orders.push_back(o);\n    l.qty += o.open;\n    find_[name(o.trader, o.id)] = std::prev(l.orders.end());", "l.orders.push_front(o);\n    l.qty += o.open;\n    find_[name(o.trader, o.id)] = l.orders.begin();"),
@@ -153,6 +195,7 @@ PLANTS = [
     (BOOK, "a replace always loses its place", "const bool stays = a.price == old.price && left <= old.open;", "const bool stays = false;"),
     (BOOK, "own orders trade", "if (first.trader == in.trader) stop = OwnOrder;\n        else if", "if"),
     (BOOK, "trades without end", "else if (trades == kMostTrades) stop = TooManyTrades;", ""),
+    (BOOK, "one trade too few", "kMostTrades = 1000", "kMostTrades = 999"),
     (BOOK, "one stock is all stocks", "|| at->second->stock != a.stock", ""),
     (BOOK, "no room is enough room", "if (waits && find_.size() >= limits_.orders)", "if (false)"),
     # The exchange. The judge does not change, and has to say BROKEN about runs that were good.

@@ -124,7 +124,7 @@ def both_logs_whole(rig):
 def judge(rig, *options, **changed):
     """Runs the judge. `changed` says which notes to take from another file."""
     files = {"tape": "tape", "sent": "notes/sent", "heard": "notes/heard", "seen": "seen", "faults": "faults", **changed}
-    command = [BUILD / "judge", "--json", rig.dir / "verdict.json", "--speed", rig.speed]
+    command = [BUILD / "judge", "--json", rig.dir / "verdict.json", "--speed", rig.speed, "--allow-ms", 10_000]
     for name, file in files.items():
         command += [f"--{name}", file if file == "none" else rig.dir / file]
     for log in rig.logs:
@@ -158,6 +158,18 @@ def judged(rig, run, result, faults, one):
     else:
         assert judge(rig)["word"] in ("BROKEN", "NOT KNOWN"), "with many connections the log can not be the tape"
     must(judge(rig, *how, "--allow-ms", 1), "STOPPED", 8)
+    if len(rig.logs) == 2:
+        one_log, twice = types.SimpleNamespace(**vars(rig)), types.SimpleNamespace(**vars(rig))
+        one_log.logs, twice.logs = rig.logs[1:], [rig.logs[0], rig.logs[0] / "../0"]
+        must(judge(one_log, *how), "NOT KNOWN", 0, "the other one is missing")
+        try:
+            judge(twice, *how)
+        except AssertionError as e:
+            assert "the same log twice" in str(e), e
+        else:
+            raise AssertionError("one log passed for two that agree")
+    (rig.dir / "bad").write_text("5 6 kill nobody signal=9\n")
+    must(judge(rig, *how, faults="bad"), "NOT KNOWN", 0, "no order was due")
     heard, seen = (rig.dir / "notes/heard").read_bytes(), (rig.dir / "seen").read_bytes()
     middle = len(heard) // 176 * 88
     while not struct.unpack_from("<Q", heard, middle + 8)[0]:

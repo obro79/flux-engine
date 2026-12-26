@@ -18,12 +18,15 @@
 //   3  What a trader was told is what the log gives: every field, no number left out.
 //   4  The trades are the ones the tape expects, and with --same-as the fingerprint is that of another run.
 //      It follows from 1, because matching looks at no clock. So it is printed one line below it.
+//      For a recorded day, and with many connections, trades that differ from the tape are only counted.
 //   5  Prices that a follower got are the book's, and none was called good for over 110 ms after
 //      somebody had heard of a newer one.
 //   6  Both copies hold the same log.
 //   7  Bought = sold, for the same money, and for each order: ordered = traded + canceled + waiting. Added up
 //      from what the traders heard, without any matching rule. So this also checks the judge's own books.
 //   8  Everything sent is answered. What was sent before the last fault was over, at most 10 s after that.
+//      And trading never stopped for longer than --allow-ms. That is from one answer to the next, if an order
+//      was due for over 50 ms meanwhile. When it was due follows from --speed, so both have to be given.
 //
 // The notes, all little-endian, times in nanoseconds of the player's monotonic clock:
 //   --sent   for each line of the tape an i64: when it was first sent, noted before sending. 0 is never.
@@ -33,11 +36,13 @@
 //              BEGIN END kill|freeze|cut|lose WHOM PROOF
 //            The proof comes from outside the program that was hit: signal=9 for a kill, state=T for a
 //            freeze, and for a cut or a loss how much was held back: bytes=N or packets=N.
+//            A fault only counts if an order was due or on its way while it lasted. Each counts once.
 // A notes file may end in rows of zeros, because it can be a mapped file that was made too large.
 //
 // It does not know: whether the player itself stood still (that looks like a stop of the
 // exchange), whether a rule is wrong in both programs (only the tape's own trades can tell),
-// and whether a follower was given a wrong time.
+// and whether a follower was given a wrong time. In the head of a log record it looks at the length, the
+// number and the checksums, and not at the rest, because the exchange does not use that either.
 //
 // What it needs. It reads each file once from front to back, and the system can drop what was
 // read. For itself it keeps 4 bytes for each line of the tape (8 with many connections), some 400
@@ -137,6 +142,7 @@ inline constexpr i64 kMs = 1'000'000;
 inline constexpr i64 kOverdue = 50 * kMs;    // An order is late if its answer comes later than this.
 inline constexpr i64 kTooOld = 110 * kMs;    // Followers give up after 100.
 inline constexpr i64 kHealed = 10'000 * kMs;
+inline constexpr i64 kNotices = 250 * kMs;   // So long the other copy may wait before it takes over. A fault lasts at least this long.
 inline constexpr size_t kRepeats = 4096;     // Of each trader's reports, how many are kept after they were heard.
 
 // The usual CRC-32, eight bytes at a time: table k is for a byte with k more behind it.
@@ -177,6 +183,7 @@ inline double limit95(double n) { return n > 0 ? 1 - std::pow(0.05, 1 / n) : 1; 
 struct Fault {
   i64 begin, end;
   std::string what, whom, proof;
+  bool met = false;  // Was an order due or on its way meanwhile?
   // Did somebody else see that it happened? A cut that let everything through did not.
   bool proven() const {
     const auto is = proof.find('=');
@@ -192,6 +199,7 @@ struct Fault {
 struct Notes {
   std::optional<View> tape, sent, heard, faults;  // `faults`: the text, or "none".
   std::vector<std::vector<View>> logs;            // The files of each copy, from the first.
+  bool of_a_pair = false;                         // The log says that there was a second copy.
   std::optional<std::vector<View>> seen;          // Nobody followed prices: an empty list.
   bool many = false;                              // The player had many connections.
   std::optional<double> speed;                    // To know when each line was due.
@@ -213,10 +221,12 @@ struct Verdict {
   u64 fingerprint = 0;
   std::vector<std::pair<u16, u64>> stocks;  // The same for each stock.
   bool from_nasdaq = false, compared_fingerprint = false;
+  bool finished = false, added_up = false;  // Read to the end, and promise 7 was checked there.
   u64 lines = 0, in_log = 0, sessions = 0, logins = 0;
   u64 reports = 0, repeats = 0, not_compared = 0, notices = 0, old_notices = 0, skipped = 0;
   u64 trades = 0, expected = 0, different = 0, first_different = 0;
-  u64 changes = 0, seen = 0, pictures = 0, good_checked = 0, copied = 0, ordered_pairs = 0;
+  u64 with_trades = 0;  // Lines that traded, or should have. The others say little.
+  u64 changes = 0, seen = 0, followers = 0, pictures = 0, good_checked = 0, copied = 0, ordered_pairs = 0;
   u64 waiting = 0, most_waiting = 0;
   u64 bought = 0;
   std::vector<Stop> stops;
@@ -299,6 +309,7 @@ class Judge {
   struct Expected {  // A report that the log gives.
     Told told;
     u32 line;        // The line it answers, or 0.
+    u32 cause;       // The line that made it happen. It may be another trader's.
     u32 taken, open;  // The trader's last command, and orders waiting, after it.
     bool whole;      // The last one that this command gave this trader. Only then do those two count.
     i64 before;      // The latest moment at which anything before it in the log was sent.
@@ -357,6 +368,9 @@ class Judge {
   u64 sold_ = 0;
   unsigned __int128 paid_ = 0, got_ = 0;
   u64 heard_rows_ = 0, heard_at_ = 0;
+  std::vector<Stop> pauses_;     // Over 50 ms without an answer. A stop only if somebody waited for one,
+  std::vector<bool> waited_for_;  // which may turn out much later.
+  std::vector<Fault*> not_met_;   // The one that began last is first.
   i64 last_heard_ = 0, last_answer_ = 0, last_time_ = 0, latest_sent_ = 0, start_ = 0, healed_ = 0;
   u32 line_ = 0;  // The line of the last order in the log. One connection: all up to here are in it.
 
@@ -423,10 +437,22 @@ class Judge {
       }
       words >> f.proof;
       if (!f.proven() || words >> more) unknown("nobody outside saw that this happened: " + l);
+      const auto twice = [&](const Fault& x) { return x.begin == f.begin && x.what == f.what && x.whom == f.whom; };
+      if (std::any_of(v_.faults.begin(), v_.faults.end(), twice)) unknown("this fault is in the list twice: " + l);
       healed_ = std::max(healed_, f.end);
       v_.faults.push_back(f);
     }
+    for (Fault& f : v_.faults) not_met_.push_back(&f);
+    std::stable_sort(not_met_.begin(), not_met_.end(), [](auto* a, auto* b) { return a->begin > b->begin; });
     if (v_.faults.empty() && notes_.faults->find("none") == View::npos) unknown("the list of faults is empty. Say none if there were none");
+  }
+  // An order was due at `from`, and nobody had an answer before `to`.
+  void meet(i64 from, i64 to) {
+    for (size_t i = not_met_.size(); i-- && not_met_[i]->begin <= to;) {
+      Fault& f = *not_met_[i];
+      if (from > std::max(f.end, f.begin + kNotices)) continue;
+      f.met = true, not_met_.erase(not_met_.begin() + i64(i));
+    }
   }
   void read_notes() {
     if (!notes_.sent || !notes_.heard) throw CannotJudge{"the player's notes are missing"};
@@ -436,6 +462,7 @@ class Judge {
       if (sent(n) < 0) throw CannotJudge{"line " + text(n) + " was sent before time began"};
       if (!notes_.many && before && sent(n) < sent(before)) throw CannotJudge{"the notes say that line " + text(n) + " was sent before line " + text(before)};
       before = n;
+      if (!last_answer_ || sent(n) < last_answer_) last_answer_ = sent(n);  // A stop can begin with the day.
     }
     const View h = *notes_.heard;
     heard_rows_ = h.size() / sizeof(Heard);
@@ -446,6 +473,10 @@ class Judge {
     bool any = false;
     for (u32 n = u32(head_.standing) + 1; notes_.speed && n <= head_.lines; n++)
       if (const i64 s = sent(n); s && (!any || s - since_first(n) < start_)) start_ = s - since_first(n), any = true;
+    if (any) last_answer_ = std::min(last_answer_, start_);
+    if (!notes_.speed) unknown("nobody said the speed. So a stop in which the player could not send either would not be seen");
+    if (!notes_.allowed) unknown("nobody said for how long trading may stop");
+    if (notes_.logs.size() == 1 && notes_.of_a_pair) unknown("this is the log of one of two copies, and the other one is missing");
     if (!notes_.seen) return unknown("the notes of the price followers are missing. Say none if there were none");
     for (View f : *notes_.seen) {
       followers_.push_back({f, f.size() / sizeof(Seen)});
@@ -547,7 +578,7 @@ class Judge {
       const Told r{to.made + 1, c.t, s.order, s.request, s.request ? c.program : 0, s.qty, sessions_.empty() ? 0 : sessions_.back().name, session_of(s.trader, to.made),
                    s.price, s.open, s.trader, s.what, s.why, s.side, s.maker, kToldMagic};
       to.made++;
-      to.kept.push_back({r, s.request ? n : 0, traders_[s.trader].orders, books_->waiting(s.trader), true, latest_sent_, entry});
+      to.kept.push_back({r, s.request ? n : 0, n, traders_[s.trader].orders, books_->waiting(s.trader), true, latest_sent_, entry});
       if (to.kept.size() > 1 && to.kept[to.kept.size() - 2].told.t == c.t) to.kept[to.kept.size() - 2].whole = false;
     }
     for (Seen& x : changes_) x.number = ++v_.changes;
@@ -575,7 +606,7 @@ class Judge {
       count++;
     }
     if (!head_.trades) return;
-    v_.expected++;
+    v_.expected++, v_.with_trades += count || l.wants;
     if (same && count == l.wants) return;
     if (!v_.different++) v_.first_different = n;
     // Somebody who made up a day knows its trades. With recorded ones a difference can have a reason
@@ -625,7 +656,8 @@ class Judge {
       if (x.when < e.before) throw Broken{2, e.line, "an order was answered before another one was sent, and stands behind it in the log: trader " + text(r.trader) + ", their number " + text(r.request ? r.request : r.order)};
     }
     if (e.shown >= public_from_ && !public_[e.shown - public_from_].heard) public_[e.shown - public_from_].heard = x.when;  // Those before are heard and gone.
-    if (e.line) answered(e.line, x.when);
+    if (x.when < sent(e.cause)) unknown("the notes say that line " + text(e.cause) + " was answered before it was sent");
+    else if (e.line) answered(e.line, x.when);
     if (!v_.skipped) add_up(r);
     while (t.kept.size() > kRepeats && t.kept.front().told.number < t.heard) t.kept.pop_front();
     return true;
@@ -640,6 +672,7 @@ class Judge {
     field("the price", r.price, want.price), field("what is left", r.open, want.open), field("the side", r.side, want.side);
     field("who waited", r.maker, want.maker), field("the time", r.t, want.t), field("the program", r.program, want.program);
     field("the session", r.session, want.session), field("the session before", r.previous, want.previous), field("the mark", r.magic, want.magic);
+    untrue(r, "something in it is wrong", n);  // No field may be forgotten above.
   }
   // A welcome or a refusal. It says how far the exchange, or a copy that is behind, had come.
   bool notice(const Heard& x) {
@@ -658,29 +691,35 @@ class Judge {
     v_.notices++;
     if (r.what == Refused && r.why == UnknownReport) t.forgotten = r.qty;
     if (r.request && (t.kept.empty() || r.request < t.kept.front().told.number)) return v_.old_notices++, true;
-    const Expected none{{}, 0, 0, 0, true, 0, 0};
+    const Expected none{{}, 0, 0, 0, 0, true, 0, 0};
     const Expected& e = r.request ? t.kept[r.request - t.kept.front().told.number] : none;
     if (!e.whole || r.order != e.taken || r.open != e.open)
       untrue(r, "a wrong count: " + text(r.order) + " commands and " + text(r.open) + " orders waiting, with " + text(r.request) + " reports");
     return true;
   }
   void answered(u32 n, i64 when) {
-    if (sent(n) && when < sent(n)) return unknown("the notes say that line " + text(n) + " was answered before it was sent");
     const i64 should = due(n) ? due(n) : when, wait = when - should;
     v_.latest = std::max(v_.latest, wait);
-    if (!last_answer_) last_answer_ = should;
+    meet(should, when);
+    if (when - last_answer_ > kOverdue) pauses_.push_back({last_answer_, when}), waited_for_.push_back(false);
+    // With many connections the first answer after a stop may be to an order that is new. Then
+    // it takes an older one, answered later, to show that somebody had waited.
     if (wait > kOverdue) {
       v_.late++;
-      if (when - last_answer_ > kOverdue) {
-        v_.stops.push_back({last_answer_, when});
-        v_.longest = std::max(v_.longest, when - last_answer_), v_.stopped_for += when - last_answer_;
-      }
+      for (size_t i = pauses_.size(); i-- && pauses_[i].to - should > kOverdue;) waited_for_[i] = true;
     }
     last_answer_ = when;
     if (healed_ && sent(n) <= healed_ && when > healed_ + kHealed && too_late_++ == 0)
       stopped(8, "line " + text(n) + " was answered " + text((when - healed_) / kMs) + " ms after the last fault was over");
   }
   u64 too_late_ = 0;
+  void count_stops() {
+    for (size_t i = 0; i < pauses_.size(); i++) {
+      if (!waited_for_[i]) continue;
+      const i64 lasted = pauses_[i].to - pauses_[i].from;
+      v_.stops.push_back(pauses_[i]), v_.longest = std::max(v_.longest, lasted), v_.stopped_for += lasted;
+    }
+  }
 
   // ---- The sums, from what was heard and nothing else.
   [[noreturn]] void wrong_sum(const Told& r, const std::string& what) const {
@@ -718,6 +757,7 @@ class Judge {
     for (auto& [name, a] : accounts_)
       if (books_->open(u16(name >> 48), name << 16 >> 16) != a.open) throw Broken{7, 0, "trader " + text(name >> 48) + ", order " + text(name << 16 >> 16) + ": the reports leave it open with " + text(a.open) + ", the book does not"};
     if (accounts_.size() != books_->waiting()) throw Broken{7, 0, "the book has " + text(books_->waiting()) + " orders waiting, and the reports leave " + text(accounts_.size())};
+    v_.added_up = true;
   }
 
   // ---- What the price followers saw.
@@ -770,14 +810,14 @@ class Judge {
   void age(Follower& f, bool over) {
     for (; f.age_at < f.at; f.age_at++) {
       const Seen x = row<Seen>(f.file, f.age_at);
-      if (f.good) {
+      if (f.good || x.did == Good) {  // Also in the moment when it says so again.
         while (f.next < public_from_ + public_.size() && public_[f.next - public_from_].last <= f.age_used) f.next++;
         const bool there = f.next < public_from_ + public_.size();
         const i64 heard = there ? public_[f.next - public_from_].heard : 0;
         if (!heard && !over) return;  // Wait until somebody has heard of it.
         if (heard && x.when > heard + kTooOld)
           throw Broken{5, 0, "a price follower called old prices good: change " + text(f.age_used + 1) + " had been known for " + text((x.when - heard) / kMs) + " ms. Row " + text(f.age_at + 1)};
-        v_.good_checked += heard != 0;
+        v_.good_checked += f.good && heard;
       }
       if (x.did == Change || x.did == Picture) f.age_used = x.number;
       if (x.did == Good || x.did == NotGood) f.good = x.did == Good;
@@ -802,6 +842,7 @@ class Judge {
       untrue(r, r.what >= Welcome ? "a welcome or a refusal from a time that is not in the log" : "and the log gives this trader only " + text(trader(r.trader).made));
     }
     follow(true);
+    v_.followers = followers_.size();
     for (auto& f : followers_) {
       if (f.at < f.rows) throw Broken{5, 0, "a price follower: change " + text(row<Seen>(f.file, f.at).number) + ", and the log gives only " + text(v_.changes)};
       if (f.used < v_.changes) stopped(5, "a price follower never got the last " + text(v_.changes - f.used) + " changes");
@@ -829,11 +870,13 @@ class Judge {
     });
     for (u32 s = 0; s < print_.size(); s++)
       if (print_[s]) v_.stocks.push_back({u16(s), print_[s]}), v_.fingerprint += mix(print_[s], s);
-    if (notes_.same_as && !notes_.many) {
+    // Half a run has other books than a whole one. That is no broken promise, and it is said above.
+    if (notes_.same_as && !notes_.many && !silent && !not_sent && !unheard) {
       v_.compared_fingerprint = true;
       if (*notes_.same_as != v_.fingerprint) throw Broken{4, 0, "the trades and books are not those of the other run"};
     }
     if (notes_.same_as && notes_.many) unknown("with many connections the order differs from run to run, so two fingerprints can not be compared");
+    count_stops();
     if (notes_.allowed && v_.longest > *notes_.allowed)
       stopped(8, "trading stopped for " + text(v_.longest / kMs) + " ms, and " + text(*notes_.allowed / kMs) + " are allowed");
 
@@ -842,6 +885,11 @@ class Judge {
     if (!v_.reports) unknown("no trader heard anything");
     if (!v_.trades) unknown("nothing was traded");
     if (notes_.many && !v_.ordered_pairs) unknown("no order was sent after another, so their order was not checked");
+    // Packets are also lost while nobody trades. Then it is enough that the day had begun, and was not over.
+    if (v_.stopped.empty())
+      for (const Fault* f : not_met_)
+        if (f->what != "lose" || f->end < sent(1) || f->begin > last_heard_) unknown("no order was due or on its way during this fault: " + text(f->begin) + " " + text(f->end) + " " + f->what + " " + f->whom);
+    v_.finished = true;
   }
 
  public:
@@ -911,17 +959,19 @@ inline std::string in_words(const Verdict& v, const Notes& notes) {
   }
   for (auto& s : v.unknown) add("  not known: " + s);
   for (auto& s : v.stopped) add("  stopped: " + s);
-  if (v.word == Word::Broken || !v.in_log) return out + "\n";
+  if (!v.finished || !v.in_log) return out + "\n";
   add(std::string(notes.many ? "  2  each trader's orders once, in their order" : "  1  log = tape, each line once, in order") + ": " + text(v.in_log) + " of " + text(v.lines) + " lines, in " + text(v.sessions) + " sessions");
-  add("  4  fingerprint " + hex(v.fingerprint) + (v.compared_fingerprint ? ", the same as in the other run" : ", compared with nothing") + ". " + text(v.trades) + " trades");
-  add(v.expected ? "     lines that traded as the tape expects: " + text(v.expected - v.different) + " of " + text(v.expected) + (v.different ? ". The first that did not is line " + text(v.first_different) : "")
+  add("  4  fingerprint " + hex(v.fingerprint) + (v.compared_fingerprint ? ", the same as in the other run" : notes.same_as ? ", not compared with the other run, because this one is not whole" : ", compared with nothing") + ". " + text(v.trades) + " trades");
+  add(v.expected ? "     lines with trades, and they are as the tape expects: " + text(v.with_trades - v.different) + " of " + text(v.with_trades) + (v.different ? ". The first that did not is line " + text(v.first_different) : "")
                  : std::string("     the tape has no expected trades, so nobody outside says that the rules are right"));
   add("  3  reports heard and right: " + text(v.reports) + ", repeats " + text(v.repeats) + ", welcomes and refusals " + text(v.notices) + (v.old_notices ? ", " + text(v.old_notices) + " of them too old to count again" : ""));
-  add(notes.seen && !notes.seen->empty() ? "  5  price changes seen and right: " + text(v.seen) + " of " + text(v.changes) + ", whole books " + text(v.pictures) + ", moments called good " + text(v.good_checked) : std::string("  5  prices: not judged, nobody followed them"));
-  add(notes.logs.size() > 1 ? "  6  records the same in both copies: " + text(v.copied) : std::string("  6  there is one copy only"));
-  if (v.reports && !v.skipped) add("  7  bought = sold = " + text(v.bought) + ", and nothing appeared or vanished. Waiting at the end: " + text(v.waiting));
+  add(notes.seen && !notes.seen->empty() ? "  5  price changes in the log: " + text(v.changes) + ". Seen and right: " + text(v.seen) + ", by " + text(v.followers) + (v.followers > 1 ? " followers together" : " follower") + ", whole books " + text(v.pictures) + ", moments called good " + text(v.good_checked) : std::string("  5  prices: not judged, nobody followed them"));
+  add(notes.logs.size() > 1 ? "  6  records the same in both copies: " + text(v.copied) : std::string("  6  one log was given, so there was nothing to compare it with"));
+  if (!v.added_up) add("  7  not added up, because not every report was heard");
+  else add("  7  bought = sold = " + text(v.bought) + ", and nothing appeared or vanished. Waiting at the end: " + text(v.waiting));
   add("  8  longest stop " + ms(v.longest) + ", " + text(v.stops.size()) + " stops, " + ms(v.stopped_for) + " in all. Longest wait for one answer " + ms(v.latest) + ", " + text(v.late) + " lines over 50 ms, counted from when they were " + (notes.speed ? "due" : "sent"));
-  if (!v.faults.empty() && v.word != Word::NotKnown) add("     " + text(v.faults.size()) + " faults, 0 broke a promise. That still allows " + percent(limit95(double(v.faults.size()))) + " for each fault (95% limit)");
+  if (!v.faults.empty() && v.word != Word::Kept) add("     " + text(v.faults.size()) + " faults");
+  if (!v.faults.empty() && v.word == Word::Kept) add("     " + text(v.faults.size()) + " faults, 0 broke a promise. That still allows " + percent(limit95(double(v.faults.size()))) + " for each fault (95% limit)");
   if (v.faults.empty()) add("     no fault was planned, so this says nothing about faults");
   if (v.from_nasdaq) add("  Recorded from Nasdaq: do not publish this, or pictures of it.");
   return out + "\n";
@@ -945,7 +995,7 @@ inline std::string as_json(const Verdict& v) {
   out += ",\"fingerprint\":" + quoted(hex(v.fingerprint));
   const auto put = [&](const char* what, auto x) { out += std::string(",\"") + what + "\":" + text(x); };
   put("lines", v.lines), put("in_log", v.in_log), put("sessions", v.sessions), put("reports", v.reports), put("repeats", v.repeats), put("trades", v.trades);
-  put("expected", v.expected), put("different", v.different), put("changes", v.changes), put("seen", v.seen), put("copied", v.copied), put("waiting", v.waiting), put("most_waiting", v.most_waiting);
+  put("expected", v.expected), put("with_trades", v.with_trades), put("different", v.different), put("changes", v.changes), put("seen", v.seen), put("copied", v.copied), put("waiting", v.waiting), put("most_waiting", v.most_waiting);
   put("longest_stop_ns", v.longest), put("stopped_ns", v.stopped_for), put("longest_wait_ns", v.latest), put("late", v.late), put("faults", v.faults.size());
   list("stops", v.stops, [](const Stop& s) { return "[" + text(s.from) + "," + text(s.to) + "]"; });
   list("stocks", v.stocks, [](const std::pair<u16, u64>& s) { return "[" + text(s.first) + "," + quoted(hex(s.second)) + "]"; });
@@ -963,7 +1013,7 @@ inline std::optional<View> open_file(const std::string& path) {
   return View(static_cast<const char*>(p), size_t(s.st_size));
 }
 // The files of one copy: R of a pair, or V of one exchange. A missing one is an empty view.
-inline std::vector<View> open_log(const std::string& dir) {
+inline std::vector<View> open_log(const std::string& dir, bool& of_a_pair) {
   std::vector<View> files;
   for (const char* letter : {"R", "V"}) {
     if (!files.empty()) break;
@@ -974,6 +1024,7 @@ inline std::vector<View> open_log(const std::string& dir) {
       if (file[0] != letter[0] || sscanf(file.c_str() + 1, "-%8u.log", &n) != 1 || n == 0) continue;
       snprintf(want, sizeof want, "%s-%08u.log", letter, n);
       if (file != want) continue;
+      of_a_pair |= letter[0] == 'R';
       if (files.size() < n) files.resize(n);
       files[n - 1] = open_file(e.path().string()).value_or(View{});
     }
@@ -989,6 +1040,7 @@ int main(int argc, char** argv) try {
   std::string json;
   std::vector<View> seen;
   bool no_seen = false;
+  std::vector<std::string> dirs;
   const std::vector<std::string> args(argv + 1, argv + argc);
   for (size_t i = 0; i < args.size(); i += 2) {
     const std::string& what = args[i];
@@ -997,7 +1049,11 @@ int main(int argc, char** argv) try {
     if (what == "--tape") notes.tape = open_file(x);
     else if (what == "--sent") notes.sent = open_file(x);
     else if (what == "--heard") notes.heard = open_file(x);
-    else if (what == "--log") notes.logs.push_back(open_log(x));
+    else if (what == "--log") {
+      for (auto& d : dirs)
+        if (std::filesystem::equivalent(d, x)) throw std::runtime_error("the same log twice: " + x);  // They would always agree.
+      dirs.push_back(x), notes.logs.push_back(open_log(x, notes.of_a_pair));
+    }
     else if (what == "--faults") notes.faults = x == "none" ? View("none") : open_file(x);
     else if (what == "--seen" && x == "none") no_seen = true;
     else if (what == "--seen") {
