@@ -781,6 +781,7 @@ class Judge {
     for (auto& f : followers_) look(f), age(f, over);
     u64 needed = public_from_ + public_.size();
     for (auto& f : followers_) {
+      f.next = std::max(f.next, public_from_);  // Nothing waits for one whose notes are at their end.
       while (f.next < public_from_ + public_.size() && public_[f.next - public_from_].last <= f.age_used) f.next++;
       if (f.age_at < f.rows) needed = std::min(needed, f.next);
     }

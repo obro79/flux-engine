@@ -5,7 +5,8 @@ exchange. Each time a test must fail. Otherwise the check is there for show.
 
 Works on copies, never on your files. First the code as it is has to pass, or every
 change would seem noticed. A line that is no longer in the source is reported, so this
-list cannot go stale quietly. Each change is one build of tests/day_judge.cpp.
+list cannot go stale quietly. Each change is one build of tests/day_judge.cpp: some 110 of them,
+about 20 minutes with two at a time.
 """
 
 import argparse
@@ -19,6 +20,11 @@ from pathlib import Path
 
 TOP = Path(__file__).parent.parent
 JUDGE, BOOK, CORE, VENUE = "src/day/judge.cpp", "src/day/plain_book.hpp", "src/match.hpp", "src/venue.hpp"
+
+# How the exchange knows an order that it has had. The planted one takes the last order a second time.
+AGAIN = """    if (c.id <= t.taken) return tell(w, from, c.trader, What::Refused, Why::AlreadyDone);
+    if (t.asks || c.id <= newest(c.trader)) return;  // A new program is coming in, or this one is on its way. Its report will tell.
+    if (c.id != newest(c.trader) + 1) return"""
 
 # The file, what no longer works, the text that is taken out and what is put in its place.
 PLANTS = [
@@ -53,7 +59,8 @@ PLANTS = [
     (JUDGE, "times in the log", "if (c.t <= last_time_)", "if (false)"),
     (JUDGE, "two formats", "if (one != *one_stock_)", "if (false)"),
     (JUDGE, "a log that is no log", "if (!one && c.tail >> 16 != kManyStocks)", "if (false)"),
-    (JUDGE, "an order from nobody", "if (c.act != Begin || c.id", "if (false && c.id"),
+    (JUDGE, "an order from nobody", "if (c.act != Begin || c.id || c.target || c.program || c.price || c.qty || c.side)", "if (false)"),
+    (JUDGE, "a mark that says something", "if (c.act != Begin || c.id || c.target || c.program || c.price || c.qty || c.side)", "if (c.act != Begin)"),
     (JUDGE, "a login with a wrong report", "if (c.id > t.made || i64(c.target)", "if (false && i64(c.target)"),
     (JUDGE, "more orders than the tape has", "if (n == 0 || n > head_.lines) throw", "if (n == 0 || n > head_.lines) return 1; if (false) throw"),
     (JUDGE, "a log without stocks", "if (*one_stock_ && l.stock != 1)", "if (false)"),
@@ -97,6 +104,7 @@ PLANTS = [
     (JUDGE, "a follower that saw nothing", 'if (!f.begun) unknown("a price', 'if (false) unknown("a price'),
     (JUDGE, "prices that were never good", "if (!followers_.empty() && !v_.good_checked) unknown", "if (false) unknown"),
     (JUDGE, "the times of a follower", "if (x.when <= 0 || (f.at && x.when <", "if (false && (f.at && x.when <"),
+    (JUDGE, "a follower whose notes end early", "      f.next = std::max(f.next, public_from_);", ""),
     # Promise 6.
     (JUDGE, "copies that differ", "if (memcmp(&c, &d, sizeof c)) throw", "if (false) throw"),
     (JUDGE, "a copy without the end", "if (b && a.seq() != b->seq()) stopped", "if (false) stopped"),
@@ -138,7 +146,7 @@ PLANTS = [
     (CORE, "the exchange lets own orders trade", "if (maker.trader == in.trader) stop = Why::OwnOrder;", "if (false) stop = Why::OwnOrder;"),
     (CORE, "the exchange always keeps the place", "&& open <= o.open;", ";"),
     (CORE, "the exchange does not say that a level changed", "if (changed) say_level", "if (false) say_level"),
-    (VENUE, "the exchange does an order again", "if (c.id <= t.taken) return", "if (false) return"),
+    (VENUE, "the exchange does an order again", AGAIN, AGAIN.replace("c.id <= ", "c.id + 1 <= ").replace("!= newest(c.trader) + 1", "> newest(c.trader) + 1")),
     (VENUE, "the exchange counts reports from zero", "to.reports.add({said + 1,", "to.reports.add({said,"),
 ]
 
@@ -156,13 +164,13 @@ def attempt(plant):
             if text.count(old) != 1:
                 return f"this text is there {text.count(old)} times: {old}"
             (here / file).write_text(text.replace(old, new))
-        flags = "-std=c++20 -pthread -O1 -w -Isrc".split()
+        flags = "-std=c++20 -pthread -O0 -w -Isrc".split()
         build = [os.environ.get("CXX", "c++"), *flags, "tests/day_judge.cpp", "-o", "day_judge"]
         made = subprocess.run(build, cwd=here, capture_output=True, text=True)
         if made.returncode:
             return "does not compile: " + made.stderr[:800]
         try:
-            ran = subprocess.run(["./day_judge", "3000"], cwd=here, capture_output=True, text=True, timeout=600)
+            ran = subprocess.run(["./day_judge", "1000"], cwd=here, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired:
             return None if plant else "takes too long"
         if not plant:

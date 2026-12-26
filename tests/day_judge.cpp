@@ -92,7 +92,7 @@ Day make_day(u32 lines, u32 stocks, u32 traders, u64 seed, F&& trades_of) {
       l.target = may_live[at];
       const TapeLine& t = d.lines[l.target - 1];
       l.trader = t.trader, l.stock = t.stock, l.side = t.side;
-      if (l.act == Replace) l.qty = std::max<u32>(1, t.qty - std::min(t.qty, u32(r.below(5)))), l.price = r.one_in(2) ? t.price : u32(1000 + r.below(20));
+      if (l.act == Replace) l.qty = std::max<u32>(1, t.qty + 2 - std::min(t.qty + 2, u32(r.below(7)))), l.price = r.one_in(2) ? t.price : u32(1000 + r.below(20));
       else l.price = l.qty = 0;
       if (!r.one_in(10)) may_live.erase(may_live.begin() + i64(at));  // Otherwise it is meant again later, when it is gone.
     }
@@ -516,6 +516,7 @@ int by_name(const Run& good) {
       {"an order from another program", in_log([](Logged& c) { c.program++; }), Word::Broken, 1, "not the newest"},
       {"an order that nobody sent", [&](Run& r) { both(r, [&](auto& log) { Logged c = log.back(); c.t++, c.id++, log.push_back(c); }); }, Word::Broken, 1, "not on the tape"},
       {"an order from nobody", in_log([](Logged& c) { c.trader = 0; }), Word::Broken, 1, "from nobody"},
+      {"a mark that says something", [&](Run& r) { both(r, [](auto& log) { log[0].qty = 1; }); }, Word::Broken, 1, "from nobody"},
       {"two times in the log are the same", [&](Run& r) { both(r, [&](auto& log) { log[mid].t = log[mid - 1].t; }); }, Word::Broken, 1, "do not go up"},
       {"what the exchange answered is not in its log", [&](Run& r) { both(r, [&](auto& log) { log.resize(mid); }); }, Word::Broken, 3, ""},
       {"a login is gone", [&](Run& r) { both(r, [](auto& log) { log.erase(std::find_if(log.begin(), log.end(), [](auto& c) { return c.act == Login; })); }); }, Word::Broken, 1, "not the newest"},
@@ -529,6 +530,7 @@ int by_name(const Run& good) {
       {"the first copy lacks its end", [](Run& r) { r.log.resize(r.log.size() - 3); }, Word::Stopped, 6, "copy 1 did not get the last 3"},
       {"the second copy is empty", [](Run& r) { r.copy.clear(); }, Word::NotKnown, 0, "no record of the two copies"},
       {"a damaged record", [](Run& r) { r.raw = files_of(r.log), r.raw[1][500] ^= 4; }, Word::Broken, 1, "is damaged"},
+      {"a damaged command", [](Run& r) { r.raw = files_of(r.log), r.raw[1][5 * 96 + 48 + 36] ^= 4; }, Word::Broken, 1, "is damaged"},
       {"a damaged record in the second copy", [](Run& r) { r.raw_copy = files_of(r.copy), r.raw_copy[1][500] ^= 4; }, Word::Broken, 6, "is damaged"},
       {"a file of the log is gone", [](Run& r) { r.raw = files_of(r.log), r.raw[1].clear(); }, Word::Broken, 1, "missing"},
       {"the first file is gone", [](Run& r) { r.raw = files_of(r.log), r.raw[0].clear(); }, Word::NotKnown, 0, "how it began"},
@@ -966,6 +968,18 @@ int good_runs(u64 seed, Run& kept) {
   return 0;
 }
 
+// The notes of one follower end near the start, and the other goes on for a long day. The
+// judge forgets old changes on the way, and once looked for the first follower's among them.
+int ends_early(u64 seed) {
+  if constexpr (many_stocks()) return 0;
+  const Day d = make_day(3000, 1, 5, seed, Core{flux::Matcher(1000), {}, {}});
+  Run r = Player(d, false, seed).play(0);
+  r.speed = 1, r.seen[1] = r.seen[0], r.seen[0].resize(8 * sizeof(Seen));
+  if (!is("a follower stops early, and the other goes on", judge(r), Word::Stopped, 5, "never got the last")) return 1;
+  printf("ok   a follower whose notes end early in a long day\n");
+  return 0;
+}
+
 // Each command and what the judge's books say to it, in the layout that tests/reference_match.py reads.
 void trace(u64 commands, u64 seed) {
   Random r(seed);
@@ -1086,7 +1100,7 @@ int main(int argc, char** argv) try {
   if (args.size() == 3 && args[0] == "big") return big(args[1], u32(std::stoul(args[2]))), 0;
   const u64 times = args.empty() ? 10'000 : std::stoull(args[0]), seed = args.size() < 2 ? 1 : std::stoull(args[1]);
   Run good;
-  if (by_hand() || good_runs(seed, good) || other_runs(seed) || stops() || by_name(good) || at_random(good, times, seed)) return 1;
+  if (by_hand() || good_runs(seed, good) || other_runs(seed) || stops() || ends_early(seed) || by_name(good) || at_random(good, times, seed)) return 1;
   return 0;
 } catch (const std::exception& e) {
   fprintf(stderr, "day_judge: %s\n", e.what());
