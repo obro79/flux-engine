@@ -41,6 +41,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "tests")]
+import meter  # noqa: E402
 import notes  # noqa: E402
 import safe_rig  # noqa: E402
 import scenario  # noqa: E402
@@ -53,7 +54,7 @@ KEPT, STOPPED, BROKEN, NOT_KNOWN = "KEPT", "STOPPED", "BROKEN", "NOT KNOWN"
 CODES = {KEPT: 0, STOPPED: 2, BROKEN: 1, NOT_KNOWN: 3}
 KEEP_FREE = 2 << 30  # Bytes that stay free on this disk, whatever happens.
 PATIENCE = 20 * SECOND  # So long a fault waits for both copies to hold the same log.
-HEALED = 10  # Seconds after the last fault in which everything has to be answered.
+HEALED = 10  # So many seconds without any answer, after the last fault, and the day is over.
 LATE, LATE_PART = 5 * MS, 0.01  # The player's own lateness that spoils a run: more than this, in more than this part.
 PROGRAMS = ("safe", "pair", "player", "judge")
 NAMES = ("copy 0", "copy 1", "the witness")
@@ -383,6 +384,8 @@ class Run:
         self.machines = self.breaker = self.player = self.tape = None
         self.followers, self.start_, self.trouble = [], None, []
         self.player_said = {}  # What it printed at its end.
+        self.meter = None
+        self.heard_rows, self.newest, self.moved = 0, {}, 0  # What was heard so far, and when an answer last came.
         self.stopping = threading.Event()  # Set it from anywhere, and all ends early.
         self.asking = threading.Lock()  # The judge is asked by one at a time, and by nobody once the folder goes.
         self.phase = "starting"
@@ -433,6 +436,7 @@ class Run:
             for follower in self.followers:
                 if not follower.lose("AB", 0):
                     raise Cannot(f"a price follower did not start: {self.last_words(3)}")
+            self.meter = meter.Meter(self.programs, self.dir, now_ns)
             self.begin_player()
             self.breaker = Breaker(self, scenario.groups(self.plan.faults))
             self.phase = "playing"
@@ -445,7 +449,15 @@ class Run:
             self.changed()
             if self.breaker:
                 self.breaker.stop()
+            if self.meter:
+                self.meter.stop()
         self.finish()
+
+    def programs(self):
+        """What the meter looks at. The witness and this program itself do next to nothing."""
+        alive = {name: self.machines.up.get(i) for i, name in enumerate(NAMES)}
+        alive |= {f"follower {i}": f.p for i, f in enumerate(self.followers)} | {"the player": self.player}
+        return {name: p.pid for name, p in alive.items() if p and p.returncode is None}
 
     def begin_player(self):
         command = [self.build / "player", "--tape", self.tape.path, "--notes", self.dir, "--speed", self.plan.speed]
@@ -473,6 +485,19 @@ class Run:
         (self.dir / "scenario.txt").write_text(self.plan.text())
         self.breaker.add(group, now)
 
+    def look_for_answers(self):
+        """The player notes what it hears row by row, in a file with room at its end. So the last row can be searched,
+        and from there back the last answer. Refusals do not count: a player that is let in nowhere gets them all the time."""
+        with open(self.dir / "heard", "rb") as f:
+            row = lambda n, size: os.pread(f.fileno(), size, n * notes.HEARD.size)  # noqa: E731
+            rows, known = os.fstat(f.fileno()).st_size // notes.HEARD.size, self.heard_rows
+            self.heard_rows = known + bisect.bisect_left(range(known, rows), True, key=lambda n: not any(row(n, 8)))
+            for n in reversed(range(known, self.heard_rows)):
+                _, number, request, _, trader = notes.HEARD.unpack(row(n, notes.HEARD.size))
+                if number and request and number > self.newest.get(trader, 0):
+                    self.newest[trader], self.moved = number, now_ns()
+                    return
+
     def watch(self):
         """Until every order is answered. Sees to it that nothing goes wrong unseen."""
         last_due = self.due(self.tape.last)
@@ -491,9 +516,10 @@ class Run:
             for follower in self.followers:
                 if follower.p.poll() is not None:
                     raise Cannot(f"a price follower ended by itself: {self.last_words(3)}")
-            whole_at = max([last_due, *(n["begin"] if n["for_good"] else n["end"] or now_ns() for n in list(self.breaker.done))])
+            self.look_for_answers()  # One that is only slow may take as long as it needs. How slow is said at the end.
+            whole_at = max([last_due, self.moved, *(n["begin"] if n["for_good"] else n["end"] or now_ns() for n in list(self.breaker.done))])
             if self.player.poll() is None and now_ns() > whole_at + (HEALED + 1) * SECOND:
-                self.trouble.append(f"the player still waits for answers {HEALED} s after the last fault")
+                self.trouble.append(f"the player still waits, and nobody was answered for {HEALED} s after the last fault")
                 return self.player.kill()
 
     def finish(self):
@@ -510,13 +536,24 @@ class Run:
         time.sleep(0.3)  # For the last of the prices.
         for follower in self.followers:
             follower.p.send_signal(TERM)
-            if follower.p.wait(20):
+            if self.ended(follower.p, "a price follower"):
                 self.trouble.append(f"a price follower failed: {self.last_words(3)}")
         for i in range(3):  # All at one moment, or the last one would take over and write that down.
             self.machines.up[i].send_signal(TERM)
         for i in range(3):
-            if self.machines.up[i].wait(20):
+            if self.ended(self.machines.up[i], NAMES[i]):
                 self.trouble.append(f"{NAMES[i]} failed at the end: {self.last_words(i)}")
+
+    def ended(self, p, name, seconds=30):
+        """Its exit code. What it still has to say is read and not used: a price follower ends with its whole book, and
+        if nobody took that it would wait for ever."""
+        try:
+            p.communicate(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            self.trouble.append(f"{name} did not end within {seconds} s")
+            p.kill()
+            return 0  # Said already.
+        return p.returncode
 
     # What the judge gets, and what it said.
 
@@ -606,9 +643,19 @@ class Run:
             "words": words,
             "faults": self.breaker.done,
             "late": late,
+            "speed": self.speed(heard, answered),
+            "used": self.meter.result(self.start_, heard.when[-1] if heard.when else self.start_),
             "answered": len(heard.when),
             "lost": notes.lost(heard.told, self.taken()),
         }
+
+    def speed(self, heard, answered):
+        """How fast the day really went: until the last answer, and not until the last order was due. And how long
+        the answers took, counted from when each order was due. So whatever waited in a queue is in it."""
+        planned = (self.tape.last - self.tape.first) / self.plan.speed
+        took = (heard.when[-1] if heard.when else 0) - self.start_
+        said = {"asked": self.plan.speed, "reached": round(self.plan.speed * planned / took, 3) if took > 0 else 0}
+        return said | {"seconds": round(took / SECOND, 1), "answer": self.player_said.get("answer")}
 
     def taken(self):
         """What the log of the copy that led last has of each trader."""
@@ -657,9 +704,22 @@ def tell(result, say):
         say(f"  {n['line']}\n      {n['to']}: {n['proof'] or 'NO PROOF'}, {', '.join(extra)}")
     late = result["late"]
     say(f"  the player: {late['late']} of {late['orders']} orders over {LATE // MS} ms late by its own fault, and it stood still for {late['stood_still_ms']:.0f} ms at most")
+    say_numbers(result, say)
     say(f"  confirmed orders lost: {result['lost']} of {result['answered']}")
     for why in result["why"]:
         say(f"  {why}")
+
+
+def say_numbers(result, say):
+    speed, used = result["speed"], result["used"]
+    say(f"  speed asked {speed['asked']:g}, reached {speed['reached']:g}, in {speed['seconds']} s")
+    if speed["answer"]:
+        in_ms = {k: f"{v / MS:.3g} ms" for k, v in speed["answer"].items() if k != "count"}
+        say(f"  from due to answered: half in {in_ms['p50']}, 99% in {in_ms['p99']}, 99.9% in {in_ms['p999']}, all in {in_ms['max']}")
+    for name, p in used["programs"].items():
+        if p["cores"] is not None:
+            say(f"  {name}: {p['memory_mb']} MB of its own, its busiest thread {p['busy_half']:.0%} of a core in half of the seconds, over 90% in {p['full_seconds']} of {used['seconds']}, all threads {p['cores']:.0%}, wrote {p['written_mb']} MB")
+    say(f"  the run took {used['disk_mb']} MB of disk at most, the load of this computer was {used['load']}")
 
 
 def once(plan, build, keep=None, say=print, same_as=None):

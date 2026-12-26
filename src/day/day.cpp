@@ -2,6 +2,7 @@
 //
 //     gzip -dc FILE.gz | build/day check
 //     gzip -dc FILE.gz | build/day cut --from 09:30 --minutes 5 --out DAY.tape
+//     gzip -dc FILE.gz | build/day cut --from 09:29:50 --to 09:35 --out DAY.tape
 //
 // "check" sends the whole day straight through our matching core, without a network
 // or a log, and says how many executions came out as at Nasdaq, how many did not and
@@ -159,8 +160,9 @@ int run_check(const Args& args) {
 }
 
 int run_cut(const Args& args) {
-  const i64 from = clock_time(args.str("from")), to = from + args.num("minutes") * kMinute;
-  if (to <= from) throw std::runtime_error("--minutes is at least 1");
+  const std::string& until = args.str("to");
+  const i64 from = clock_time(args.str("from")), to = until.empty() ? from + args.num("minutes") * kMinute : clock_time(until);
+  if (to <= from) throw std::runtime_error("--minutes is at least 1, and --to is later than --from");
   u32 part = 0, parts = 0;
   int n = 0;
   if (const std::string& s = args.str("part"); sscanf(s.c_str(), "%u/%u%n", &part, &parts, &n) != 2 || size_t(n) != s.size() || !part || part > parts)
@@ -218,7 +220,7 @@ int main(int argc, char** argv) try {
   const std::string what = argc > 1 ? argv[1] : "";
   if (what == "check") return run_check(Args(argc - 1, argv + 1, {{"file", "-"}, {"show", "20"}, {"differences", ""}, {"stocks", ""}, {"compare-every", "30"}}));
   if (what == "cut")
-    return run_cut(Args(argc - 1, argv + 1, {{"file", "-"}, {"out", ""}, {"from", "09:30"}, {"minutes", "5"}, {"stocks", "all"}, {"part", "1/1"}, {"traders", "2"}, {"show", "20"}, {"made-up", "no"}}));
+    return run_cut(Args(argc - 1, argv + 1, {{"file", "-"}, {"out", ""}, {"from", "09:30"}, {"minutes", "5"}, {"to", ""}, {"stocks", "all"}, {"part", "1/1"}, {"traders", "2"}, {"show", "20"}, {"made-up", "no"}}));
   fprintf(stderr, "day: check or cut. The top of src/day/day.cpp says more\n");
   return 2;
 } catch (const std::exception& e) {
