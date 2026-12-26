@@ -291,8 +291,12 @@ Scenario scenario(std::string name, u32 kinds, bool power) {
       auto prices = [](NodeId id) { return id == 1 || id == 2 || (id >= kWatch && id < kTrade); };
       return prices(from) || prices(to);
     };
-    sim.pack = [=](NodeId from, NodeId to, std::string_view m) { return checked_inside(from, to) ? std::string(m) : guarded(m); };
-    sim.unpack = [=](NodeId from, NodeId to, std::string& m) { return checked_inside(from, to) || unguarded(m); };
+    size_t sent = 0;
+    sim.pack = [&, checked_inside](NodeId from, NodeId to, std::string_view m) {
+      auto out = checked_inside(from, to) ? std::string(m) : guarded(m);
+      return sent = out.size(), out;
+    };
+    sim.unpack = [&, checked_inside](NodeId from, NodeId to, std::string& m) { return from == kRepair && to >= kWatch ? answered(sim, m, sent) : checked_inside(from, to) || unguarded(m); };
     Truth truth{sim};
     truth.timed = !(plan.kinds & only({Jump}));
     sim.before_loss = [&](NodeId id) { if (id == kExchange) truth.catch_up(), truth.lost = true; };

@@ -11,19 +11,17 @@ import os
 import shutil
 import signal
 import socket
-import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import types
-import zlib
 from pathlib import Path
 
 import pair
 import venue
-from venue import CHANGE, NOT_LOGGED_IN, PACKET, PACKET_MAGIC, REFUSED
+from venue import CHANGE, NOT_LOGGED_IN, REFUSED
 
 KILL, STOP, CONT = signal.SIGKILL, signal.SIGSTOP, signal.SIGCONT
 DATA, HEARTBEAT, _, ASK_RANGE, _ = range(5)
@@ -98,8 +96,8 @@ class Follower(threading.Thread):
     def take(self, m, live):
         if not m:
             return  # macOS hands out an empty packet now and then when a sender was killed.
-        magic, count, first, session, _, _, sent, _, _, kind, _, crc = PACKET.unpack_from(m)
-        assert magic == PACKET_MAGIC and zlib.crc32(m[: PACKET.size - 4] + bytes(4) + m[PACKET.size :]) == crc, "a damaged packet"
+        h, body = venue.packet(m)
+        kind, count, first, session, sent = h.kind, h.count, h.first, h.session, h.sent
         self.session = max(self.session, session)
         if live:
             self.last_sent[session] = max(self.last_sent.get(session, 0), sent)
@@ -107,7 +105,7 @@ class Follower(threading.Thread):
             self.newest = max(self.newest, first - 1)
         if kind == DATA:
             for i in range(count):
-                change = m[PACKET.size + i * 32 : PACKET.size + 32 + i * 32]
+                change = body[i * CHANGE.size : (i + 1) * CHANGE.size]
                 assert self.changes.setdefault(first + i, change) == change, f"change {first + i} came in two versions"
             self.newest = max(self.newest, first + count - 1)
             while self.next in self.changes:
@@ -125,14 +123,10 @@ class Follower(threading.Thread):
 
     def asked_of(self, port, first=1, count=1):
         """What one machine answers when asked for some changes, or None."""
-        q = PACKET.pack(PACKET_MAGIC, count, first, self.session, 0, 0, 0, 0, 0, ASK_RANGE, b"", 0)
-        q = q[: PACKET.size - 4] + struct.pack("<I", zlib.crc32(q))
         try:
             with socket.create_connection(("127.0.0.1", port), 0.05) as s:
                 s.settimeout(0.1)
-                s.sendall(q)
-                head = venue.read(s, PACKET.size)
-                return head + venue.read(s, PACKET.unpack(head)[1] * 32)
+                return venue.ask(s, venue.question(ASK_RANGE, first, count, self.session))
         except (OSError, AssertionError):
             return None
 

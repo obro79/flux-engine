@@ -84,7 +84,7 @@ Scenario scenario(std::string name, const Setting set) {
       auto out = among_us(from, to) ? framed(m) : prices(from, to) ? std::string(m) : guarded(m);
       return sent = out.size(), out;
     };
-    sim.unpack = [&](NodeId from, NodeId to, std::string& m) { return among_us(from, to) ? unframed(sim, m, sent) : prices(from, to) || unguarded(m); };
+    sim.unpack = [&](NodeId from, NodeId to, std::string& m) { return among_us(from, to) ? unframed(sim, m, sent) : from == kRepair ? answered(sim, m, sent) : prices(from, to) || unguarded(m); };
     // With `memory` a machine never syncs. A killed program finds all it wrote. After
     // the loss of the machine nobody can tell what is missing, so nothing is used.
     bool restarted[kNodes]{};

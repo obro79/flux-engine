@@ -36,11 +36,12 @@ BUILD = Path(__file__).parent.parent / "build"
 COMMAND = struct.Struct("<qQQqIIHBBHH")  # t id target program price qty trader act side stock magic
 REPORT = struct.Struct("<QqQQqQqqIIHHBBBBH6x")
 CHANGE = struct.Struct("<BBBBIQIHHq")  # kind side last zero price qty orders stock zero t
-PACKET = struct.Struct("<IIQqqQqqQB3sI")  # magic count first session previous since sent asked spot kind zero crc
+PACKET = struct.Struct("<IHBxQqqQqqQII")
 Report = collections.namedtuple(
     "Report",
     "number t order request program qty session previous price open trader stock what why side maker magic",
 )
+Packet = collections.namedtuple("Packet", "magic count kind first session previous since sent asked spot crc head")
 assert (COMMAND.size, REPORT.size, CHANGE.size, PACKET.size) == (48, 88, 32, 72)
 MAGIC, PACKET_MAGIC = 0x3243, 0x32544B50
 LAST_STOCK, MOST_ORDERS = 2**14 - 1, 2**22
@@ -56,6 +57,11 @@ def command(act, number, who, price=5000, qty=1, side=0, target=0, program=0, st
     return COMMAND.pack(0, number, target, program, price, qty, who, act, side, stock, MAGIC)
 
 
+def now_ns():
+    """The clock of the exchange, which is this computer's too. See common.hpp."""
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW if sys.platform == "darwin" else time.CLOCK_BOOTTIME)
+
+
 def call(port, who=0, buffer=None):
     """A plain connection, logged in if `who` is given. Has to be used at least every five seconds.
     Every program here that gives no name is called 0, so they all count as one program."""
@@ -67,7 +73,9 @@ def call(port, who=0, buffer=None):
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     if who:
         s.sendall(command(LOGIN, 0, who))
-        assert hear(s).what == WELCOME
+        hello = hear(s)
+        assert hello.what == WELCOME
+        assert hello.session <= hello.t <= now_ns(), "the exchange says that it is later than it is"
     return s
 
 
@@ -807,19 +815,31 @@ def crowd(rig, rnd):
 
 
 def question(kind, first=0, count=0, session=0, spot=0):
-    h = [PACKET_MAGIC, count, first, session, 0, 0, 1, 0, spot, kind, b"\0\0\0", 0]
-    h[-1] = zlib.crc32(PACKET.pack(*h))
-    return PACKET.pack(*h)
+    h = PACKET.pack(PACKET_MAGIC, count, kind, first, session, 0, 0, 1, 0, spot, 0, 0)[:-4]
+    return h + struct.pack("<I", zlib.crc32(h))
+
+
+def packet(m):
+    """The head of a packet and what follows it, both checked."""
+    h, body = Packet._make(PACKET.unpack_from(m)), m[PACKET.size :]
+    assert h.magic == PACKET_MAGIC and zlib.crc32(m[: PACKET.size - 4]) == h.head and zlib.crc32(body) == h.crc, "a damaged packet"
+    return h, body
+
+
+def ask(s, q):
+    """Asks a repair service, and gives its answer as bytes."""
+    s.sendall(q)
+    head = read(s, PACKET.size)
+    return head + read(s, Packet._make(PACKET.unpack(head)).count * CHANGE.size)
 
 
 def ask_snapshot(s):
     """All books, asked for in as many parts as it takes. As [stock, side, price, quantity]. And the number of parts."""
     book, spot, session, parts = [], 0, 0, 0
     while True:
-        s.sendall(question(ASK_SNAPSHOT, session=session, spot=spot))
-        _, count, _, session, _, _, _, _, begins, kind, _, _ = PACKET.unpack(read(s, PACKET.size))
-        assert kind == SNAPSHOT and begins == spot, "the answer is for another question"
-        part = [CHANGE.unpack(x) for x in batched(read(s, count * CHANGE.size), CHANGE.size)]
+        h, body = packet(ask(s, question(ASK_SNAPSHOT, session=session, spot=spot)))
+        assert h.kind == SNAPSHOT and h.spot == spot, "the answer is for another question"
+        session, part = h.session, [CHANGE.unpack(x) for x in batched(body, CHANGE.size)]
         book += [[c[7], c[1], c[4], c[5]] for c in part]
         parts += 1
         if not part or part[-1][2]:

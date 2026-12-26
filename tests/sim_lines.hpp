@@ -7,6 +7,7 @@
 #pragma once
 #include "pair_msg.hpp"
 #include "sim.hpp"
+#include "venue_proto.hpp"
 
 namespace flux::sim {
 inline std::string framed(std::string_view m) {
@@ -22,6 +23,17 @@ inline bool unframed(Sim& sim, std::string& bytes, size_t sent) {
   sim.check(whole || !wrong.empty() || bytes.size() < sent, "a wrong length is believed, and its rest is waited for");
   if (whole) bytes = std::string(m);
   return whole;
+}
+// An answer about prices comes over TCP too. It arrives altered, but the program has to see
+// where it ends (see packet_size), and hangs up if it can not.
+inline bool answered(Sim& sim, const std::string& bytes, size_t sent) {
+  try {
+    const size_t size = packet_size(bytes.data(), bytes.size());
+    sim.check(size == bytes.size() || bytes.size() < sent, "a wrong count is believed, and its rest is waited for");
+    return size == bytes.size();
+  } catch (const std::invalid_argument&) {
+    return false;
+  }
 }
 inline std::string guarded(std::string_view m) {
   const u32 sum = crc32(m.data(), m.size());

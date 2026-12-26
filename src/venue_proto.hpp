@@ -71,7 +71,9 @@ static_assert(sizeof(Report) == 88);
 enum class Pack : u8 { Data, Heartbeat, Snapshot, AskRange, AskSnapshot };
 struct Packet {
   u32 magic;
-  u32 count;    // How many Md follow. AskRange: how many are wanted, or 0 to ask only for a Heartbeat.
+  u16 count;    // How many Md follow. AskRange: how many are wanted, or 0 to ask only for a Heartbeat.
+  Pack kind;
+  u8 zero;
   u64 first;    // Number of the first one. Heartbeat: the next number to come. Snapshot: the last number this part includes.
   i64 session;  // Set at each start of the exchange. A later one is higher.
   i64 previous; // The session before it in the log, or 0.
@@ -79,9 +81,9 @@ struct Packet {
   i64 sent;     // The sender's clock when this was sent. On lines A and B with a pair: when it last surely led.
   i64 asked;    // An answer repeats the `sent` of its question.
   u64 spot;     // Snapshot and AskSnapshot: where this part begins (Matcher::spot). 0 is the first.
-  Pack kind;
-  u8 zero[3];
-  u32 crc;  // Of the header (with this field zero) and everything after it.
+  u32 crc;      // Of the Md after this header.
+  u32 head;     // CRC of the header before this field. An answer comes over TCP, so a wrong count
+                // has to be caught before its bytes are waited for: they would never come.
 };
 static_assert(sizeof(Packet) == 72);
 
@@ -115,9 +117,9 @@ template <class T>
 std::string_view bytes(const T& x) {
   return {reinterpret_cast<const char*>(&x), sizeof x};
 }
-inline u32 packet_crc(Packet h, std::string_view body) {
-  h.crc = 0;
-  return crc32(body.data(), body.size(), crc32(&h, sizeof h));
+inline void seal(Packet& h, std::string_view body) {
+  h.crc = crc32(body.data(), body.size());
+  h.head = crc32(&h, offsetof(Packet, head));
 }
 struct Session {
   i64 name = 0, previous = 0;
@@ -126,18 +128,28 @@ struct Session {
 };
 inline void write_packet(std::string& out, Pack kind, const Session& s, i64 now, u64 first, const Md* md, u32 count, i64 asked = 0, u64 spot = 0) {
   std::string_view body{reinterpret_cast<const char*>(md), md ? count * sizeof(Md) : 0};
-  Packet h{kPacketMagic, count, first, s.name, s.previous, s.since, now, asked, spot, kind, {}, 0};
-  h.crc = packet_crc(h, body);
+  Packet h{kPacketMagic, u16(count), kind, 0, first, s.name, s.previous, s.since, now, asked, spot, 0, 0};
+  seal(h, body);
   out.assign(bytes(h));
   out.append(body);
 }
+inline bool good_head(const Packet& h) { return h.magic == kPacketMagic && h.kind <= Pack::AskSnapshot && crc32(&h, offsetof(Packet, head)) == h.head; }
+// Of a packet whose head is good.
+inline size_t whole_size(const Packet& h) { return sizeof h + (h.kind == Pack::AskRange || h.kind == Pack::AskSnapshot ? 0 : h.count * sizeof(Md)); }
 // False for anything that is not a whole, undamaged packet.
 inline bool read_packet(std::string_view m, Packet& h, std::string_view& body) {
   if (m.size() < sizeof h) return false;
   memcpy(&h, m.data(), sizeof h);
   body = m.substr(sizeof h);
-  bool asks = h.kind == Pack::AskRange || h.kind == Pack::AskSnapshot;
-  return h.magic == kPacketMagic && h.kind <= Pack::AskSnapshot && body.size() == (asks ? 0 : size_t(h.count) * sizeof(Md)) && packet_crc(h, body) == h.crc;
+  return good_head(h) && m.size() == whole_size(h) && crc32(body.data(), body.size()) == h.crc;
+}
+// Where the answer at the front of a stream ends, or 0 if that is not known yet.
+inline size_t packet_size(const char* p, size_t have) {
+  Packet h;
+  if (have < sizeof h) return 0;
+  memcpy(&h, p, sizeof h);
+  if (!good_head(h) || h.count > kMaxAsk) throw std::invalid_argument("not a packet");
+  return whole_size(h);
 }
 // Whoever wrote these was built before there were stocks.
 inline bool from_version_1(const Command& c) { return c.magic == 0x3144 && c.stock == 0x4d43; }

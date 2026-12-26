@@ -26,13 +26,6 @@ size_t report_size(const char* p, size_t have) {
   if (r.magic != kReportMagic) throw std::invalid_argument("not a report");
   return sizeof r;
 }
-size_t packet_size(const char* p, size_t have) {
-  Packet h;
-  if (have < sizeof h) return 0;
-  memcpy(&h, p, sizeof h);
-  if (h.magic != kPacketMagic || h.count > kMaxAsk) throw std::invalid_argument("not a packet");
-  return sizeof h + h.count * sizeof(Md);
-}
 struct Random {
   u64 s;
   u64 next() {

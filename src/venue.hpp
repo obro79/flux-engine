@@ -194,8 +194,8 @@ class VenueNode : public Node {
   // one, and after a power cut the clock may stand anywhere. Then one more than the log says is
   // the name that was used before, and a follower would take the two sessions for one.
   i64 new_name(World& w, i64 after = 0) {
-    const i64 t = next_time(w, after);
-    return newest_t_ = t == w.now() ? t : t + w.now() % 1'000'000'000;
+    const i64 now = w.now(), t = std::max({now, newest_t_ + 1, after + 1});  // One look: the next one would say more.
+    return newest_t_ = t == now ? t : t + now % 1'000'000'000;
   }
   void tell(World& w, NodeId to, u16 who, What what, Why why) {
     const Trader& t = trader_[who];
@@ -372,7 +372,7 @@ class RepairNode : public Node {
       write_packet(packet_, Pack::Heartbeat, session_, w.now(), last_ + 1, nullptr, 0, ask.sent);
       return w.send(from, packet_);
     }
-    u32 n = u32(std::min<u64>(std::min(ask.count, kMaxAsk), last_ - ask.first + 1));
+    u32 n = u32(std::min<u64>(std::min<u32>(ask.count, kMaxAsk), last_ - ask.first + 1));
     answer_.clear();
     for (u32 i = 0; i < n; i++) answer_.push_back(kept_[(ask.first + i) & (kept_.size() - 1)]);
     write_packet(packet_, Pack::Data, session_, w.now(), ask.first, answer_.data(), n, ask.sent);

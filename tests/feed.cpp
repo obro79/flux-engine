@@ -5,6 +5,7 @@
 //   build/feed [WORLDS] [FIRST SEED]
 #include <map>
 #include <queue>
+#include <set>
 
 #include "feed.hpp"
 #include "venue.hpp"
@@ -210,7 +211,7 @@ struct Pretend {
       if (rnd.below(1000) < chance) return;
       for (int copies = rnd.below(1000) < repeat ? 2 : 1; copies; copies--) {
         i64 at = clock + (dst == 21 && clock > slow_from && clock < slow_from + 100'000'000 ? 300'000'000 : 20'000) + i64(rnd.below(rnd.below(1000) < late ? 3'000'000 : 5000));
-        if (i64& before_it = newest_at[{src, dst}]; in_line && src != kLineA && src != kLineB) at = before_it = std::max(at, before_it);
+        if (i64& before_it = newest_at[{src, dst}]; in_line && src != kLineA && src != kLineB) at = before_it = std::max(at, before_it + 1);  // At one moment two programs could start, and a name is a moment.
         mail.push({at, ++order, dst, src, std::string(m)});
       }
     };
@@ -416,7 +417,7 @@ void world(bool print) {
     printf("ok   seed %llu: %llu commands, %llu changes used, %llu kills, %llu jumps by snapshot\n", (unsigned long long)seed, (unsigned long long)commands,
            (unsigned long long)used, (unsigned long long)p.crashes, (unsigned long long)jumps);
 }
-// Change any one bit of a packet and it is thrown away.
+// Change any one bit of a packet and it is thrown away. And nobody waits for more of it than there is.
 void every_bit() {
   Md md[2]{{MdKind::Level, 1, 0, 0, 77, 5, 1, 3, 0, 9}, {MdKind::Trade, 0, 1, 0, 78, 6, 0, 3, 0, 9}};
   std::string text;
@@ -424,9 +425,15 @@ void every_bit() {
   Packet h;
   std::string_view body;
   CHECK(read_packet(text, h, body));
+  CHECK(packet_size(text.data(), text.size()) == text.size());
   for (size_t bit = 0; bit < text.size() * 8; bit++) {
     text[bit / 8] ^= char(1 << bit % 8);
     CHECK(!read_packet(text, h, body));
+    try {  // In a stream, a wrong bit in the head is refused at once. Behind it, the length is still right.
+      CHECK(packet_size(text.data(), text.size()) == text.size() && bit >= 8 * sizeof h);
+    } catch (const std::invalid_argument&) {
+      CHECK(bit < 8 * sizeof h);
+    }
     text[bit / 8] ^= char(1 << bit % 8);
   }
   for (size_t size = 0; size < text.size(); size++) CHECK(!read_packet({text.data(), size}, h, body));
@@ -794,6 +801,29 @@ void version_1() {
   w.log.clear(), venue.receive(w, 16, bytes(old));
   CHECK(w.log.empty() && venue.reports(1).size() == 0);
 }
+// A clock moves on between two looks at it. A session is still named by the time it began, and
+// not by one that is yet to come. Only a clock that went back is a reason for that.
+void a_name_is_a_time() {
+  struct Moving : Hands {
+    using Hands::Hands;
+    i64 now() override { return clock += 1000; }
+  } w(5'000'000'000);
+  for (i64 before = 0; w.clock < 5'000'100'000;) {
+    const i64 from = w.clock;
+    VenueNode venue(kRoom);
+    venue.start(w, std::string(w.log));
+    CHECK(venue.session() > from && venue.session() > before && venue.session() <= w.clock);
+    before = venue.session();
+  }
+  w.clock = 1'000'000'000;  // Then it is later than all that is in the log, and most likely a name never used.
+  const std::string log = w.log;
+  std::set<i64> names;
+  for (int i = 0; i < 100; i++) {
+    VenueNode venue(kRoom);
+    venue.start(w, log);
+    CHECK(venue.session() > 5'000'000'000 && names.insert(venue.session()).second);
+  }
+}
 // A trader with a long history logs in. It gets a slice at a time, so that an
 // answer to somebody else does not have to wait behind all of it.
 void far_behind() {
@@ -1149,7 +1179,7 @@ int main(int argc, char** argv) {
   in_parts(false), in_parts(true), odd_parts();
   lost_in_parts(false), lost_in_parts(true);
   ahead_of_the_parts(5, true), ahead_of_the_parts(10, false);
-  version_1();
+  version_1(), a_name_is_a_time();
   far_behind();
   too_old(), too_slow();
   for (size_t heard = 0; heard < 5; heard++) forgotten(heard);
