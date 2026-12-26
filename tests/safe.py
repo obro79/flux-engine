@@ -148,6 +148,65 @@ def full(rig, rnd):
     return {"takeovers_when_full": 2}
 
 
+def disk_full(rig, rnd):
+    """The disk of the leading machine is full while everybody trades. It stops and says so, the other
+    one goes on, and once there is room it comes back."""
+    rig.trade(rnd)
+    rig.rest(0.5)
+    small = 1 - rig.led_agreed()
+    rig.signal(small, KILL)
+    rig.start(small, room=max(20 << 20, (rig.dir / str(small) / "journal").stat().st_size + (12 << 20)))
+    rig.whole()
+    rig.signal(1 - small, KILL)
+    rig.wait("the small one to lead", lambda: rig.leader() == small)
+    rig.start(1 - small)
+    rig.whole()
+    rig.wait("the disk to be full", lambda: rig.up[small].poll() is not None, 60)
+    before = now()
+    said = (rig.dir / f"stderr{small}").read_text().splitlines()[-1]
+    assert rig.up[small].returncode == 1 and "write journal" in said, f"it does not say why it stopped: {said}"
+    ms = first_answer(rig, before)
+    rig.rest(0.5)
+    rig.start(small)
+    rig.whole()
+    return {"it_said": said, "back_after_ms": round(ms), **rig.finish()}
+
+
+def wild(rig, rnd):
+    """One trader's program has gone wild. It sends orders and cancels as fast as it can, 50,000 at a time.
+    The others go on trading, also when the leader dies in the middle of that."""
+    rig.trade(rnd)
+    rig.rest(0.5)
+    command = [rig.build / "venue_client", "--role", "load", "--trader", 19, "--seed", 9, "--window", 50_000]
+    command += ["--count", 10**9, "--most", 200_000, *rig.client_ports()]
+    rig.loads.append(subprocess.Popen([str(x) for x in command], stderr=rig.errors[3]))
+
+    def longest_wait(seconds):
+        """Of the three traders, the longest time without an answer."""
+        end, had = time.monotonic() + seconds, [t.answered for t in rig.crowd]
+        since, worst = [time.monotonic()] * 3, 0
+        while time.monotonic() < end:
+            rig.rest(0.005)
+            for i, t in enumerate(rig.crowd):
+                worst = max(worst, time.monotonic() - since[i])
+                if t.answered != had[i]:
+                    had[i], since[i] = t.answered, time.monotonic()
+        return round(worst * 1000)
+
+    waited = longest_wait(2)
+    old, before = rig.led_agreed(), now()
+    rig.signal(old, KILL)
+    ms = first_answer(rig, before)
+    rig.start(old)
+    after = longest_wait(1)
+    assert max(waited, after) < 1000, f"one wild trader stops all the others: they waited {waited} and {after} ms"
+    facts = rig.finish()
+    log = venue.COMMAND.iter_unpack((rig.dir / "truth0/truth.commands").read_bytes())
+    facts["of_the_wild_one"] = sum(c[6] == 19 for c in log)
+    assert facts["of_the_wild_one"] > facts["commands"] / 4, f"that was not wild: {facts}"
+    return {"others_waited_ms": waited, "back_after_ms": round(ms), "then_waited_ms": after, **facts}
+
+
 def synced(rig, rnd):
     """What was synced is never thrown away as if it had not been. The pair used --store memory before, and
     then somebody starts a second program with that by mistake. After that both computers restart."""
@@ -332,6 +391,7 @@ def chaos(rig, rnd, seconds=30):
 
 
 ALL = (kill, crowd, freeze, cut, witness, together, chaos, power, no_power, synced, full, swapped)
+ALL += (disk_full, wild)
 TESTS = {test.__name__: test for test in ALL}
 # The others are run either way. A kill of all three at once is the harder test without syncs.
 STORE = dict(power="disk", swapped="disk", together="memory", no_power="memory", synced="memory", full="memory")
