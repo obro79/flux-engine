@@ -4,7 +4,7 @@
     python3 tests/nasdaq_bugs.py lead line  only bugs whose name has one of these words
 
 Each bug replaces one piece of text in a copy of src/. Then outside must fail, or the same rules
-in Python (reference_outside.py), or sim_nasdaq within 2,000 runs of one of its parts.
+in Python (reference_outside.py), or sim_nasdaq within the 1,000 runs that `make sim` does.
 """
 
 # ruff: noqa: E501  A table of source lines reads best with one line for each.
@@ -20,7 +20,7 @@ GATE, EDGE, MATCH, VENUE, SAFE, SOUP = "nasdaq/gate.hpp", "nasdaq/edge.hpp", "ma
 BUGS = [
     ("lets clients in before the log was read to its end", GATE, "return ready_ && edge_.opened();", "return welcome_ && edge_.opened();"),
     ("does not wait for the mark of the session", GATE, "if (welcome_ && edge_.exchange() == exchange_) ready_", "if (welcome_) ready_"),
-    ("clients stay when the lead is lost", GATE, "  void exchange_lost() {\n    cut_all();", "  void exchange_lost() {"),
+    ("clients stay when the lead is lost", GATE, "for (auto& [id, c] : clients_) c->lost();", ""),
     ("a leader that is behind lets in a client who knows more", GATE, "a->stream.get(), of_a_pair}", "a->stream.get(), false}"),
     ("the old connection of an account goes on", GATE, "x->who() == c.who()) x->lost();", "x->who() == c.who()) continue;"),
     ("a new leader does not send the last prices again", GATE, "sent_ = p.next() > kAgain ? p.next() - kAgain : 1;", "sent_ = p.next();"),
@@ -60,7 +60,7 @@ def found(box):
         if ran.returncode:
             return f"{name}: {(ran.stdout + ran.stderr).strip().splitlines()[-1][:120]}"
     with subprocess.Popen(
-        [box / "build/sim_nasdaq", "--runs", "2000", "--threads", "2"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        [box / "build/sim_nasdaq", "--runs", "1000", "--threads", "2"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     ) as p:
         for line in p.stdout:
             if hit := re.search(r"^(.*?)(?:: seed (\d+))? FAILS: (.*)", line):

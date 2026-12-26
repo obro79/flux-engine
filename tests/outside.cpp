@@ -138,7 +138,8 @@ void doors() {
       if (to == 20) back += m;
     w.out.clear(), g.exchange_said(1, back);
   };
-  auto tick = [&](nasdaq::Gate& g) { g.tick(1, 1, [](i64) { return i64(0); }, [](std::string_view) {}); };
+  std::vector<std::string> sent;
+  auto tick = [&](nasdaq::Gate& g) { g.tick(1, 1, [](i64) { return i64(0); }, [&](std::string_view m) { sent.emplace_back(m); }); };
   const auto setup = nasdaq::Setup::read("stock 1 AAPL\naccount A a 1 FIRM\n");
 
   auto v = std::make_unique<VenueNode>(100);
@@ -165,8 +166,21 @@ void doors() {
   CHECK(!g.open());  // The mark, but perhaps not the end.
   g.at_end(1);
   CHECK(g.open());
+  // Whoever led before may have died before it sent the last prices. So they come once more.
+  sent.clear(), tick(g);
+  mold::Header h;
+  CHECK(!sent.empty() && mold::read_header(sent[0], h) && h.first == 1 && h.count == g.edge().prices().next() - 1);
+  // An account has one connection, the newest. What comes on the old one does not count any more.
+  auto login = [&](u32 id) {
+    soup::Client c("A", "a");
+    c.connected(1), g.client_opened(id, 1), g.client_said(id, 1, 1, c.output());
+  };
+  login(1);
+  CHECK(g.client(1)->logged_in());
+  login(2);
+  CHECK(!g.client(1)->logged_in() && g.client(1)->should_close() && g.client(2)->logged_in());
   g.exchange_lost();
-  CHECK(!g.open());
+  CHECK(!g.open() && g.client(2)->should_close());
   printf("ok   nobody is let in before the log was read to its end\n");
 }
 void limits() {
@@ -342,7 +356,24 @@ void one_gate() {
   w.out.clear();
   v.receive(w, 30, bytes(login));
   CHECK(said(30) == What::Refused);
-  printf("ok   one gateway at a time, and an account has one door\n");
+  // One command that the log does not take: nothing behind it may be taken either.
+  struct Full : VenueNode {
+    using VenueNode::VenueNode;
+    bool full = false;
+    bool put_forward(World& to, const Command& c, std::string_view all) override { return !full && VenueNode::put_forward(to, c, all); }
+  } f(100);
+  Outside x;
+  f.start(x, ""), f.receive(x, 20, bytes(hello(5)));
+  x.out.clear(), f.full = true, f.receive(x, 20, whole);
+  Report r{};
+  CHECK(x.out.size() == 1 && x.out[0].second.size() == sizeof r);
+  memcpy(&r, x.out[0].second.data(), sizeof r);
+  const size_t full = x.log.size();
+  f.full = false, f.receive(x, 20, whole);
+  CHECK(r.what == What::Refused && x.log.size() == full);
+  f.receive(x, 20, bytes(hello(6))), f.receive(x, 20, whole);  // A new connection begins again.
+  CHECK(x.log.size() == full + whole.size());
+  printf("ok   one gateway at a time, an account has one door, and nothing is taken after a loss\n");
 }
 }  // namespace
 
