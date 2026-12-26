@@ -15,6 +15,12 @@
 // A connection carries bytes in order and in pieces of any size. If one piece is lost or late,
 // the connection breaks there. A gateway is also killed alone, and the bytes between it and its
 // exchange take their time and are lost when the lead is.
+//
+// The log forgets, as fast as each run wants. A gateway saves its state on a pretend disk
+// (gate_disk.hpp), is killed at any step of that, loses power or the disk or finds bad bytes
+// on it, and gets from the gateway of the other machine what it lacks. The truth keeps the
+// whole log. If both gateways are further behind than the log goes back, nobody can go on with the
+// day. That is allowed, and counted, but only if it is so.
 #include "gate_disk.hpp"
 #include "nasdaq/gate.hpp"
 #include "safe_world.hpp"
