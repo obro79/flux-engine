@@ -55,7 +55,11 @@ class Edge {
 
   // The next record of the log. `tails` is what follows the command in it.
   void follow(const Command& c, std::string_view tails = {}) {
-    if (is_session_mark(c)) return void(exchange_ = c.t);
+    if (is_session_mark(c)) {
+      // From here on the times can be from another machine, whose clock may be days ahead. So the
+      // day goes on from the last thing that happened, until a gateway says what time it is.
+      return void((exchange_ = wall_at_ = c.t, wall_ = midnight_ + i64(time_)));
+    }
     if (c.act == Act::Login) return;
     // The exchange does what the command says, whatever is in the text. So this can not refuse
     // one either, and a text that makes no sense only leaves an answer out.
@@ -217,7 +221,8 @@ class Edge {
   void answer(Account& a, const M& m) {
     out_.clear();
     ouch::write(out_, m);
-    a.stream->add(out_);
+    // The log can go on after we ended the session: the other machine ends it at another moment.
+    if (!a.stream->over()) a.stream->add(out_);
   }
   // With the channel of the order, if it has one.
   template <class M>

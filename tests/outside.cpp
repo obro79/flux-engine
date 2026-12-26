@@ -183,6 +183,109 @@ void doors() {
   CHECK(!g.open() && g.client(2)->should_close());
   printf("ok   nobody is let in before the log was read to its end\n");
 }
+// One exchange with its log, one gateway, and all the time in the world.
+struct Room {
+  Outside w;
+  VenueNode venue{1000};
+  std::unique_ptr<nasdaq::Gate> gate;
+  size_t at = 0;
+  Room(const char* setup, nasdaq::Gate::Times t) : gate(std::make_unique<nasdaq::Gate>(in_memory(), 1000, t)) {
+    venue.start(w, ""), gate->configure(nasdaq::Setup::read(setup)), gate->exchange_opened(w.clock, 1);
+    for (int i = 0; i < 6; i++) read(), turn();
+    CHECK(gate->open());
+  }
+  void read() {
+    for (Command c; at < w.log.size(); at += whole_size(c)) memcpy(&c, w.log.data() + at, sizeof c), gate->follow(c, std::string_view(w.log).substr(at + sizeof c, whole_size(c) - sizeof c));
+    gate->at_end(w.clock);
+  }
+  void turn(i64 pass = 1'000'000) {
+    w.clock += pass;
+    gate->tick(w.clock, w.clock, [](i64) { return i64(0); }, [](std::string_view) {});
+    std::string& all = gate->to_exchange();
+    for (Command c; !all.empty(); all.erase(0, whole_size(c))) memcpy(&c, all.data(), sizeof c), venue.receive(w, 20, all.substr(0, whole_size(c)));
+    std::string back;
+    for (auto& [to, m] : w.out)
+      if (to == 20) back += m;
+    w.out.clear(), gate->exchange_said(w.clock, back);
+  }
+  void login(u32 id) {
+    soup::Client c("A", "a");
+    c.connected(w.clock), gate->client_opened(id, w.clock), say(id, c.output());
+    CHECK(gate->client(id)->logged_in());
+  }
+  void say(u32 id, std::string_view m) { gate->client_said(id, w.clock, w.clock, m); }
+};
+// The two machines end the session at different moments, and what somebody sends in the last one is
+// still written down. So the log goes on after the end, and whoever follows it has to live with that.
+void after_the_end() {
+  nasdaq::Gate::Times t;
+  t.linger = 100'000'000;
+  Room r("stock 1 AAPL\naccount A a 1 FIRM\n", t);
+  std::string text, packet;
+  ouch::write(text, ouch::EnterOrder{1, ouch::Side::Buy, 5, "AAPL", 1000, ouch::TimeInForce::Day, ouch::Display::Visible, ouch::Capacity::Principal, ouch::YesNo::No, ouch::CrossType::Continuous, "", {}});
+  soup::put_packet(packet, soup::Type::UnsequencedData, text);
+  r.login(1), r.gate->configure(nasdaq::Setup::read("stock 1 AAPL\naccount A a 1 FIRM\nend-of-day\n"));
+  while (!r.gate->edge().over()) r.turn(), r.read();
+  for (int i = 0; i < 90; i++) r.turn(), r.read();
+  // In the last moment. Its answer is still a part of the session.
+  auto& mine = *r.gate->edge().find(1)->stream;
+  const u64 before = mine.next();
+  r.say(1, packet), r.turn(20'000'000);
+  CHECK(!mine.over());
+  r.say(1, packet);  // Too late.
+  CHECK(r.gate->to_exchange().empty());
+  r.read(), r.turn(), r.read();
+  CHECK(mine.over() && mine.next() == before + 1 && r.gate->client(1)->why() == soup::Closed::SessionOver);
+  // One from the other machine, whose session goes on a little longer.
+  Command c{};
+  c.act = Act::Query, c.trader = 1, c.magic = kOutsideMagic, c.t = r.w.clock;
+  r.gate->follow(c, {}), r.turn();
+  CHECK(mine.next() == before + 1);
+  printf("ok   what comes at the end of the session has its answer, and what comes after it does no harm\n");
+}
+// Somebody who sends nonsense and reads nothing costs us no more memory than anybody who reads slowly.
+void never_reads() {
+  Room r("stock 1 AAPL\naccount A a 1 FIRM\n", {});
+  r.login(1);
+  std::string nonsense;
+  while (nonsense.size() < 60'000) soup::put_packet(nonsense, soup::Type::UnsequencedData, "");
+  for (int i = 0; i < 20; i++) r.say(1, nonsense), r.turn(), r.read();
+  CHECK(r.gate->ignored == 20 * nonsense.size() / 3 && r.gate->client(1)->output().size() < 70'000);
+  printf("ok   who sends nonsense and never reads does not fill our memory\n");
+}
+// The other machine takes over, and it was started ten days before this one. Until its gateway has said what
+// time it is, all that is known is how long after the takeover something happened.
+void other_clock() {
+  constexpr i64 kHour = 3600'000'000'000;
+  nasdaq::Edge edge(in_memory(), 100);
+  auto put = [&](Act act, i64 t, i64 wall, std::string_view text) {
+    Command c{};
+    c.act = act, c.stock = act == Act::List, c.magic = kOutsideMagic, c.t = t;
+    const std::string whole = with_text(c, nasdaq::stamped({wall, 1, 1}, text));
+    memcpy(&c, whole.data(), sizeof c), edge.follow(c, std::string_view(whole).substr(sizeof c));
+  };
+  auto order = [&](i64 t, u64 id) {  // In our own format, so it says nothing of the time of day.
+    Command c{};
+    c.t = t, c.trader = 9, c.id = id, c.act = Act::Limit, c.price = c.qty = c.stock = 1, c.magic = kCommandMagic;
+    edge.follow(c);
+    itch::AddOrder m;
+    memcpy(&m, edge.prices().at(edge.prices().next() - 1).data(), sizeof m);
+    return i64(u64(m.head.time));
+  };
+  put(Act::Day, 5 * kHour, 10 * kHour, bytes(nasdaq::DayText{0, {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'}, {}}));
+  put(Act::List, 5 * kHour, 10 * kHour, "AAPL"), put(Act::OpenDay, 5 * kHour, 10 * kHour, "");
+  CHECK(order(6 * kHour, 1) == 11 * kHour);
+  edge.follow(session_mark(250 * kHour));
+  CHECK(order(250 * kHour + 7, 2) == 11 * kHour + 7);
+  put(Act::Day, 251 * kHour, 12 * kHour, "");  // That is what a gateway says first.
+  CHECK(order(252 * kHour, 3) == 13 * kHour && edge.session() == "ABCDEFGHIJ");
+  Room r("stock 1 AAPL\naccount A a 1 FIRM\n", {});
+  const i64 was = r.gate->edge().newest().wall;
+  r.w.clock += kHour, r.gate->exchange_opened(r.w.clock, 2);
+  for (int i = 0; i < 3; i++) r.turn(), r.read();
+  CHECK(r.gate->open() && r.gate->edge().newest().wall > was + kHour);
+  printf("ok   a machine with another clock takes over, and the time of day goes on\n");
+}
 void limits() {
   std::vector<Event> e;
   nasdaq::Edge edge(in_memory(), 3000);
@@ -227,6 +330,69 @@ void limits() {
   for (std::string_view bad : {"", "x", "Oxxxxxxx", "Q"}) put(Act::Enter, 1, 5, bad), put(Act::Day, 0, 0, bad), put(Act::List, 0, 7, "TOOLONGNAME"), put(Act::Account, 3, 0, bad);
   CHECK(edge.find(1)->stream->next() == before && edge.stock("TOOLONGNAME") == 0 && !edge.find(3) && edge.session() == "ABCDEFGHIJ");
   printf("ok   a full book, an order that meets a thousand others, and texts without sense\n");
+}
+
+// Everybody who reads ITCH knows whose turn it is at each price. Traders of both formats, all in the
+// same books, any kind of command. Again and again the lines are those of the core, in the same order.
+void turns() {
+  for (seed = 1; seed <= 25; seed++) {
+    Flow flow{{seed * 2654435769 + 1}, 12'000};
+    nasdaq::Edge edge(in_memory(), 5000);
+    struct Shown {
+      std::string stock;
+      char side;
+      u32 price, open;
+    };
+    std::map<u64, Shown> orders;  // By number.
+    std::map<std::tuple<std::string, char, u32>, std::vector<u64>> lines;
+    auto add = [&](u64 ref, const Shown& s) { CHECK(orders.try_emplace(ref, s).second); lines[{s.stock, s.side, s.price}].push_back(ref); };
+    auto less = [&](u64 ref, u32 n, bool first) {
+      Shown& s = orders.at(ref);
+      auto& line = lines[{s.stock, s.side, s.price}];
+      CHECK(n && n <= s.open && (!first || line[0] == ref));  // Who trades is the first in line.
+      if (s.open -= n) return;
+      std::erase(line, ref), orders.erase(ref);
+    };
+    u64 read = 1;
+    auto all = [&](auto& x) { memcpy(&x, edge.prices().at(read).data(), sizeof x); };
+    for (u64 i = 0; i < flow.most; i++) {
+      const Command c = flow.next();
+      const std::string day = nasdaq::stamped({1, 1, i}, bytes(nasdaq::DayText{0, {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'}, {}}));
+      edge.follow(c, c.act == Act::Day ? with_text(c, day).substr(sizeof c) : "");
+      if (i == 50) {
+        Command open{};
+        open.act = Act::OpenDay, open.magic = kOutsideMagic, edge.follow(open);
+      }
+      for (; edge.begun() && read < edge.prices().next(); read++) switch (edge.prices().at(read)[0]) {
+          case 'A':
+          case 'F': { itch::AddOrder x; all(x), add(x.order, {std::string(x.stock.text()), x.side, u32(x.price), u32(x.shares)}); break; }
+          case 'E': { itch::Executed x; all(x), less(x.order, u32(x.shares), true); break; }
+          case 'X': { itch::Cancelled x; all(x), less(x.order, u32(x.shares), false); break; }
+          case 'D': { itch::Deleted x; all(x), less(x.order, orders.at(x.order).open, false); break; }
+          case 'U': {
+            itch::Replaced x;
+            all(x);
+            Shown s = orders.at(x.order);
+            less(x.order, s.open, false), s.open = u32(x.shares), s.price = u32(x.price), add(x.new_order, s);
+            break;
+          }
+          default: break;
+        }
+      if (!edge.opened() || edge.over() || i % 16) continue;
+      decltype(lines) there;
+      for (u16 stock = 1; stock <= 3; stock++)
+        edge.book().each_order(stock, [&](u8 side, u32 price, u16, u64, u32 open, u32) { there[{edge.name_of(stock), "BS"[side], price}].push_back(open); });
+      for (auto& [where, line] : lines) {
+        std::vector<u64> shares;
+        for (u64 ref : line) shares.push_back(orders.at(ref).open);
+        if (!line.empty()) CHECK(there[where] == shares);
+        there.erase(where);
+      }
+      CHECK(there.empty());
+    }
+    CHECK(edge.over() && read > 2000);
+  }
+  printf("ok   whose turn it is, as ITCH tells it, is what the core does\n");
 }
 
 void text() {
@@ -395,6 +561,6 @@ void one_gate() {
 
 int main(int argc, char** argv) {
   if (argc > 3 && std::string(argv[1]) == "trace") return trace(strtoull(argv[2], nullptr, 10), strtoull(argv[3], nullptr, 10)), 0;
-  text(), files(), setup(), one_gate(), doors(), snapshots(), limits();
+  text(), files(), setup(), one_gate(), doors(), snapshots(), limits(), turns(), after_the_end(), never_reads(), other_clock();
   return 0;
 }

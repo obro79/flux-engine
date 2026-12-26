@@ -177,7 +177,7 @@ class Gate {
   void client_said(u32 id, i64 now, i64 wall, std::string_view bytes_in) {
     now_ = now;
     const auto i = clients_.find(id);
-    if (i == clients_.end() || !open()) return;
+    if (i == clients_.end() || !open() || ending_) return;
     soup::Server& c = *i->second;
     const bool was_in = c.logged_in();
     c.receive(now, bytes_in, [&](std::string_view m) {
@@ -210,7 +210,9 @@ class Gate {
     if (connected_ && now - pinged_ >= times_.ping) ping(now);
     if (ready_ && !asked_) asked_ = true, ask_for_day(wall, midnight);
     if (edge_.over() && !over_at_) over_at_ = now;
-    if (over_at_ && now - *over_at_ >= times_.linger && !edge_.prices().over()) {
+    // First nobody is listened to, and what was on its way gets its answer. Then it ends.
+    if (over_at_ && now - *over_at_ >= times_.linger) ending_ = true;
+    if (ending_ && !(connected_ && waits()) && !edge_.prices().over()) {
       edge_.prices().end();
       for (auto& [trader, a] : edge_.accounts()) a.stream->end();
     }
@@ -245,6 +247,7 @@ class Gate {
   u64 sent_ = 0;  // The next message for the lines. 0: not known yet.
   i64 beat_ = 0;
   std::optional<i64> over_at_;
+  bool ending_ = false;
 
   void ping(i64 now) {
     Command c{};
@@ -282,6 +285,8 @@ class Gate {
       u64 n = u64(wall / 1000);
       for (size_t i = sizeof d.session; i-- > 0; n /= 36) d.session[i] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"[n % 36];
       put(Act::Day, bytes(d));
+    } else {
+      put(Act::Day, "");  // It has begun. This only says what time it is, by the clock of this machine.
     }
     for (auto& [stock, name] : setup_.stocks) {
       const std::string has = edge_.name_of(stock);
