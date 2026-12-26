@@ -3,16 +3,16 @@ MARCH ?= -march=native
 CXXFLAGS ?= -O2 -g
 FLAGS := -std=c++20 -pthread -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror $(MARCH) $(CXXFLAGS)
 OUT ?= build
-PROGRAMS := recorder engine tool exchange venue venue_client pair safe
+PROGRAMS := recorder engine tool exchange venue venue_client pair safe itch_tool
 
 all: $(PROGRAMS:%=$(OUT)/%)
-$(OUT)/%: src/%.cpp $(wildcard src/*.hpp)
+$(OUT)/%: src/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $< -o $@
 # Fuzzing: any bytes at all, wherever bytes from outside come in. Linux has a tool
 # for it, libFuzzer. Apple's compiler does not, so there tests/fuzz_main.cpp does the
 # same in a simpler way. This rule has to come before the next one.
-FUZZERS := parse log checkpoint orders feed pair
+FUZZERS := parse log checkpoint orders feed pair nasdaq_orders itch mold
 FUZZ_SECONDS ?= 20
 FUZZ_FLAGS := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 ifeq ($(shell uname),Darwin)
@@ -20,7 +20,7 @@ FUZZ_FLAGS += -fsanitize-coverage=inline-8bit-counters tests/fuzz_main.cpp
 else
 FUZZ_FLAGS += -fsanitize=fuzzer
 endif
-$(OUT)/fuzz_%: tests/fuzz_%.cpp $(wildcard src/*.hpp tests/fuzz_*) tests/match.cpp
+$(OUT)/fuzz_%: tests/fuzz_%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp tests/fuzz_*) tests/match.cpp
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $(FUZZ_FLAGS) -Isrc $< -o $@
 # libFuzzer keeps what it finds in the first folder, so that is not the one with our seeds.
@@ -29,17 +29,19 @@ run_fuzz_%: $(OUT)/fuzz_%
 	$< -max_total_time=$(FUZZ_SECONDS) -timeout=60 -artifact_prefix=$(OUT)/$*. $(OUT)/found/$* tests/fuzz_seeds/$*
 fuzz: $(FUZZERS:%=run_fuzz_%)
 .PRECIOUS: $(OUT)/fuzz_%
-$(OUT)/%: tests/%.cpp $(wildcard src/*.hpp tests/*.hpp)
+$(OUT)/%: tests/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp tests/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-$(OUT)/%: live/%.cpp $(wildcard src/*.hpp)
+$(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node
-HELPERS := pair_load pair_reader look
+TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node nasdaq_orders nasdaq_prices
+HELPERS := pair_load pair_reader look nasdaq_mirror
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
-	bad=0; for t in $(TESTS); do echo "== $$t"; $(OUT)/$$t || bad=1; done; $(MAKE) reference-match || bad=1; exit $$bad
+	bad=0; for t in check-cpp reference-match nasdaq; do $(MAKE) $$t || bad=1; done; exit $$bad
+check-cpp: all tests
+	bad=0; for t in $(TESTS); do echo "== $$t"; $(OUT)/$$t || bad=1; done; exit $$bad
 # What programs share, shared by threads, under ThreadSanitizer. Needs clang: gcc refuses the fences in shared.hpp there.
 tsan:
 	$(MAKE) build-tsan/threads OUT=build-tsan CXXFLAGS="-O1 -g -fsanitize=thread -include tests/one_map.h"
@@ -53,6 +55,10 @@ every-order: $(OUT)/every_order
 # Breaks the simulator one line at a time. Its own test has to notice each time.
 sim-planted:
 	python3 tests/sim_planted.py
+# Nasdaq's formats, read from the documents a second time, a client written from nothing else, and
+# the two readings against each other: 100,000 messages. About a minute.
+nasdaq: $(OUT)/nasdaq_mirror
+	bad=0; for t in reference.py client.py "mirror.py $(OUT)/nasdaq_mirror"; do echo "== nasdaq_$$t"; python3 tests/nasdaq_$$t || bad=1; done; exit $$bad
 demo: all
 	python3 demo/server.py
 # The engine and the exchange at work, on a page. RECORDING=DIR plays a recorder's log A instead of made up prices.
@@ -63,4 +69,4 @@ clean:
 # The matching core against the same rules in Python, which shares no code with it.
 reference-match: $(OUT)/match
 	python3 tests/reference_match.py 300000 1 $(OUT)/match
-.PHONY: all tests check reference-match tsan clean sim every-order sim-planted demo live fuzz
+.PHONY: all tests check check-cpp reference-match tsan clean sim every-order sim-planted nasdaq demo live fuzz

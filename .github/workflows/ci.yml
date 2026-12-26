@@ -28,11 +28,11 @@ jobs:
       # A step runs even if one before it failed: one run should tell everything.
       - name: Unit tests
         if: (success() || failure()) && matrix.part == 'checks'
-        run: make check CXX=clang++
+        run: make check-cpp reference-match CXX=clang++
       - name: Unit tests with memory and undefined-behaviour checks
         if: (success() || failure()) && matrix.part == 'checks'
         run: >-
-          make -j4 check CXX=clang++ OUT=build-asan
+          make -j4 check-cpp CXX=clang++ OUT=build-asan
           CXXFLAGS="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
       - name: Failure simulator
         if: (success() || failure()) && matrix.part == 'checks'
@@ -49,6 +49,12 @@ jobs:
       - name: The same for the pair
         if: (success() || failure()) && matrix.part == 'pair'
         run: python3 tests/pair.py
+      # The rest of make check. It is here because "checks" already has the most to do.
+      - name: Nasdaq's formats, read twice from the documents, and compared with memory checks
+        if: (success() || failure()) && matrix.part == 'pair'
+        run: >-
+          make nasdaq CXX=clang++ OUT=build-asan
+          CXXFLAGS="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
       - name: The same for the exchange on two machines
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/safe.py --kills 20
