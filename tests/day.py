@@ -466,7 +466,11 @@ def small_cuts(program, folder):
     need(cut("--from", "10:00")[0] == 0, "a small cut")
     head, lines, _ = read_tape(out)
     need([l[0] for l in lines] == [0, made.clock(10), made.clock(10, 1) - 1] and head[3] == 1, f"the cut has {lines}")
+    whole = out.read_bytes()
+    need(cut("--from", "10:00", "--to", "10:01")[0] == 0 and out.read_bytes() == whole, "a cut that names its end")
     out.unlink()
+    code, _, err = cut("--from", "10:00", "--to", "10:00")
+    need(code == 1 and "later than" in err and not list(folder.glob("small.tape*")), f"it ends before it begins: {err}")
     for words in (["--from", "09:10"], ["--from", "10:00", "--part", "1/2"]):
         code, _, err = cut(*words)
         need(code == 1 and "no orders" in err and not list(folder.glob("small.tape*")), f"an empty tape: {words} {err}")
