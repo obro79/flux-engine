@@ -56,7 +56,7 @@ The price: one instrument for each program, prices from 1 to 262,143 ticks, and 
 
 `venue.hpp`. The exchange can die between matching an order and answering it. It logs, matches, and then answers. Each trader numbers their commands 1, 2, 3, and only the next number is taken. After a break the trader logs in, says which report they have last, and sends the command again under the same number. So it is done once, whether or not it was done before the crash.
 
-The danger: after a power cut the log may lack its end. The exchange would then give the same change numbers to other changes, and price followers would keep wrong prices and call them good. A list of old sessions to ignore would not do, because a late packet could put the live one on it. So each start writes a mark with a name that is always higher than the last, and the exchange waits for the disk before it speaks. (If that save fails, it only prints a warning and goes on. The log of the two copies ends the program instead, which is safer.)
+The danger: after a power cut the log may lack its end. The exchange would then give the same change numbers to other changes, and price followers would keep wrong prices and call them good. A list of old sessions to ignore would not do, because a late packet could put the live one on it. So each start writes a mark with a name that is higher than any in the log, and the exchange waits for the disk before it speaks. If a disk lied and lost that mark, the next name may be lower than the lost one, but it is not the same one: it leaps ahead by a piece of the clock (`57f6a68`). A follower that heard the lost name then calls no price good until it is started again. (If that save fails, it only prints a warning and goes on. The log of the two copies ends the program instead, which is safer.)
 
 The price: one wait for the disk at each start. And the exchange on one machine admits a loss, it does not prevent it.
 
@@ -94,6 +94,10 @@ What broke the promise was mostly about disks.
 
 *A late word from a disk that is gone.* A confirmation sent before the disk was replaced could arrive after the leader had learned that the new disk is empty. Then the leader took the old disk for back, and an order that was final could be replaced by another. Hundreds of thousands of random runs had not found it. `make every-order` runs the real code through every order of events within small limits, and found it in 7 seconds (`b0faabb`, fixed in `1711783`).
 
+*A disk that lied.* If a disk says that a vote is saved and a power cut takes it, a copy can win a term that already has a leader. Then one number and one term can belong to two different orders. Each copy took its own for the one of the other, for ever, and said nothing. The loss cannot be prevented, because no program can know that its disk forgot. The silence could be: each message of a leader now carries a running checksum of its log, and a copy whose log differs stops (`d8dce3e`).
+
+*A length that nobody checked.* A message between the machines had a checksum, but one wrong bit in its length made the other end wait for up to 64 MB. All that arrived meanwhile counted as a sign of life, so it was deaf for hours and nobody hung up. The length has a checksum of its own now (`0c87feb`).
+
 *A clock that was looked at twice.* A repair for a leader that hears nobody read the time twice in one step. On Linux the second time is always a little later, and the leader never went on alone. The pretend clock stood still within a step, so no simulation could see it. Now one of them moves at every look (`cc6a6e7`).
 
 ## 9. A takeover is a new session, and an old leader cannot pass old prices for good
@@ -112,11 +116,11 @@ The price: each answer waits for the other copy. And both must run the same vers
 
 `node.hpp`, `sim*.hpp`. The worst bugs need several accidents in the right order, and real programs cannot repeat them. So the code that decides for the exchange and the two copies has no sockets, files or clocks. It gets a `World` with `now`, `send`, `wake_at`, `append` and `flush`. The simulator hands it a pretend one, where delays, losses, kills and power cuts follow a seed. A run that fails is cut down to a short list of faults.
 
-Tests that pass prove little, so three scripts plant bugs, one at a time, and see if a test fails. `tests/sim_planted.py` has 107 for the simulator itself, `tests/pair_bugs.py` 67 for the two copies, and `tests/safe_bugs.py` 41 for the exchange on top. The only results on record are from an earlier version of the second script, with 64 (`tests/pair_bugs.txt`): all noticed. CI does not run the three scripts. Some plants that reviewers got past the tests are in [how it was built](HOW-IT-WAS-BUILT.md#what-the-reviewers-found).
+Tests that pass prove little, so three scripts plant bugs, one at a time, and see if a test fails. `tests/sim_planted.py` has 140 for the simulator itself, `tests/pair_bugs.py` 69 for the two copies, and `tests/safe_bugs.py` 45 for the exchange, on one machine and on two. The only results on record are from an earlier version of the second script, with 64 (`tests/pair_bugs.txt`): all noticed. CI does not run the three scripts. Some plants that reviewers got past the tests are in [how it was built](HOW-IT-WAS-BUILT.md#what-the-reviewers-found).
 
 What broke was the simulator itself. After one fix, a single random number chose both the moment when a machine died and what its disk lost, so most combinations never came up (`b7e232f`). A simulator can go blind like that and still report no failures, so bugs are planted in it too.
 
-The price: the recorder and the market data engine are not built this way, so the simulator does not cover them. They have unit tests and tests on the real programs. The pretend world has no full disks, no limit on how much a line carries, and no threads. So `tests/every_order.cpp` goes the other way for the two copies: small cases, but every order of events, on the same code ([8](#8-two-copies-and-a-witness-not-plain-raft)).
+The price: the recorder and the market data engine are not built this way, so the simulator does not cover them. They have unit tests and tests on the real programs. The pretend world has no limit on how much a line carries, and no threads. Its disks can be full, lie or go bad, and its clocks can jump, but its orders are never altered: that is left to TCP. So `tests/every_order.cpp` goes the other way for the two copies: small cases, but every order of events, on the same code ([8](#8-two-copies-and-a-witness-not-plain-raft)).
 
 ## The others, one line each
 
@@ -147,4 +151,6 @@ The price: the recorder and the market data engine are not built this way, so th
 - A trader's program that hangs before its first login looks new when it wakes up, and wins over its replacement.
 - The live tests use a fake exchange that speaks only Kraken's format. The other three formats rest on unit tests and one recording.
 - No speed on this page was measured on Linux.
-- Power cuts were imitated. A drive that lies about what it saved was not tested.
+- Power cuts were imitated. A drive that lies about what it saved exists only in the simulator.
+- If a disk lies, a copy that forgot can still win an election against one that remembers, because the witness has no log to compare. The other copy could warn it. It does not.
+- Nothing limits how many orders one trader sends. A flood does not stop the others, but it fills the log.
