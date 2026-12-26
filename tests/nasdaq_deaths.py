@@ -315,7 +315,7 @@ def numbers(rnd, seconds):
 def twins(rnd, seconds):
     """Both send the same orders, so whichever is heard, each is done once."""
     exchange, fine = Exchange(False, 1, cut=5000), False
-    count, problems = 300, []
+    count, problems, skipped = 300, [], []
     try:
         log_in(exchange, first := exchange.session("ALPHA"))
         log_in(exchange, other := exchange.session("BRAVO"))
@@ -331,11 +331,15 @@ def twins(rnd, seconds):
                         s.login(1)
                         # Two or three, then it waits a moment. The other one comes in and throws this one out.
                         for ref in range(s.last_ref.get(0, 0) + 1, count + 1):
+                            if ref <= s.last_ref.get(0, 0):
+                                skipped.append(ref)
+                                continue  # The other one's, and its answer has come meanwhile. A repeat gets none.
                             s.pending["Enter Order", 0, ref] = orders[ref - 1][1]
                             s._send(*orders[ref - 1])
                             s.poll(r.uniform(0, 0.004))
                         while s.pending:
                             s.poll(0.02)
+                            assert time.monotonic() < end, f"no answer to {s.pending}"
                         return problems.extend(s.problems[:3])
                     except ConnectionError:
                         s.pending.clear()
@@ -388,7 +392,7 @@ def twins(rnd, seconds):
 
         trade.settle(exchange, [Both(last), Both(other)])
         trade.compare(exchange, [Both(last), Both(other)])
-        print(f"ok   twins: {count} orders from two programs with one login, each done once, against {n} from somebody else")
+        print(f"ok   twins: {count} orders from two programs with one login, each done once, against {n} from somebody else. {len(skipped)} times the answer was there before the order was sent")
         fine = True
     finally:
         exchange.close(keep=not fine)
