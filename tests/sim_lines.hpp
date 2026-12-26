@@ -2,8 +2,8 @@
 // pretend network. Between the machines of a pair, and to a pair's own clients, that is
 // the code that the real programs use too (src/pair_msg.hpp). Prices and questions about
 // them have a checksum inside, so they arrive altered, and whoever reads them has to
-// notice. An order has none of its own: TCP finds the damage and sends it again. That is
-// an assumption (see venue_proto.hpp), and `guarded` is what it comes to.
+// notice. An order has none. We trust that it is never altered inside one computer (see
+// venue_proto.hpp), so here it is lost instead, and `guarded` is what that comes to.
 #pragma once
 #include <map>
 

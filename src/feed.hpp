@@ -15,6 +15,7 @@ namespace flux {
 // on from the number after it. Nothing is skipped and nothing is used twice.
 // The snapshot comes in parts, each a little newer than the one before. So it goes on
 // from the number of the first part, and the books are not good before that of the last.
+// If the exchange starts again and its log ends before that, it takes a new snapshot.
 class FeedNode : public Node {
  public:
   struct Counts {

@@ -16,17 +16,18 @@
 //   `qty` from session `previous`. It may then own orders that it can not name. The
 //   welcome says how many are open, and each has the number of one of its commands.
 //   A cancel for the wrong stock is told the right one (OtherStock).
-//   Neither has a checksum of ours. TCP has one, and sends again what arrived altered. It
-//   has only 16 bits, which is enough here because the ports are on 127.0.0.1: no cable
-//   and no switch lies between. Over a real network, each would need a checksum of its own.
+//   Neither has a checksum. The ports are on 127.0.0.1, so no cable and no switch lies
+//   between, and the system does not even work out TCP's own checksum there. We trust the
+//   computer's memory. Over a real network, each would need a checksum of its own.
 // Prices (UDP, the same bytes on line A and line B): Packet, then `count` Md.
 // Repair (TCP): a bare Packet asks. The answer is a Packet with its Md.
 //   A snapshot has every price with orders in all stocks, which can be 128 MB. So it is
 //   asked for in parts, each from where the last one ended. The exchange trades on
-//   meanwhile, and each part is true for another moment. That does no harm: a change
-//   says what is waiting at a price now, and not by how much that differs. Whoever takes
-//   all parts, and then every change since the FIRST one, has the true books as soon as
-//   he is past the number of the last.
+//   meanwhile, and each part is true for another moment. A change says what
+//   is waiting at a price now, and not by how much that differs. So whoever takes all parts,
+//   and then every change since the FIRST one, has the true books as soon as he is past the
+//   number of the last. But if the log loses its end (see below) before that number, a part
+//   may hold what never was, and he has to begin again.
 //
 // Version 1 had no stocks. Its magic numbers were other ones, so whoever still
 // speaks it is refused, and can not take a new message for one of his own.

@@ -69,7 +69,7 @@ It does not run the scripts that plant bugs.
 - **The two copies need changes to run on two machines.** Only the link between them takes an address. Traders and prices stay inside one computer.
 - **No code can keep every promise when a disk lies.** If a disk says it saved something and a power cut takes it, orders that were confirmed can be gone, also with two copies if the machine that forgot decides who leads next.
   Then a trader who was told more is stopped or let in nowhere, a price follower calls no old price good, and two logs that differ stop a program. That is checked in the simulator only.
-- Orders and answers have no checksum of their own. They rely on TCP's, which is enough only because they stay inside one computer.
+- Orders and answers have no checksum. They stay inside one computer, where not even TCP checks them, so we trust its memory. Over a real network each would need one.
 - The exchange has no passwords and no encryption. Whoever can connect can claim to be any trader. One program carries up to 16,383 stocks, and nothing stops one trader from using up the room for waiting orders that they share.
 - The exchange as two copies keeps its whole log in memory, and a restart reads all of it. On one machine it restarts from a snapshot, and a trader can ask for its newest 100,000 reports, not older ones.
 - The cost of a whole order counts one fee for each exchange, as a share of the money (`--fees-ppm`, zero if not given). Best prices are shown before fees. Fixed fees and volume discounts are left out.
