@@ -46,6 +46,7 @@ BUGS = [
     ("a trader with a newer report of the same session is told that the log lost it", SAFE, "i64(c.target) >= session()", "i64(c.target) > session()"),
     ("sure while the note says either", PAIR, "return alone() && agreed_ ? now", "return agreed_ ? now"),
     ("a machine that lost the lead goes on welcoming traders", SAFE, "      mine_ = 0;\n", ""),
+    ("forgets at a restart what it had released", PAIR, "released_ = std::max(released_, std::min(seq, last()));", ""),
     ("an order that was dropped can not come again", "pair_log.hpp", "newest_[log_.back().client] = log_.back().n - 1;", ";"),
     ("without syncs, confirms what is still inside the program", "pair_files.hpp", "    write_out();\n    if (!disk_) return;", "    if (!disk_) return;\n    write_out();"),
 ]  # fmt: skip
@@ -70,7 +71,9 @@ PROGRAM, DOOR, SHELF = "safe.cpp", "venue_net.hpp", "safe_files.hpp"
 ONE = [
     ("a session may get the name of one that the disk forgot", VENUE, "session_mark(new_name(w))", "session_mark(next_time(w))", "a disk that lies or goes bad"),
     ("a pile of old messages keeps old prices good", FEED, "return see_age(w.now());  // A straggler", "return;  // A straggler", "a disk that lies or goes bad"),
-    ("uses prices with a wrong checksum", "venue_proto.hpp", " && packet_crc(h, body) == h.crc;", ";", "altered messages"),
+    ("uses prices with a wrong checksum", "venue_proto.hpp", " && crc32(body.data(), body.size()) == h.crc;", ";", "altered messages"),
+    ("waits for as many prices as a wrong count says", "venue_proto.hpp", " && crc32(&h, offsetof(Packet, head)) == h.head;", ";", "altered messages"),
+    ("keeps what only a later part of a snapshot had, though the log lost it", FEED, " && last_part_ < h.since;", ";", "a lost machine"),
     ("goes on when a command could not be stored", VENUE, "    w.append(bytes(c));\n", "    try {\n      w.append(bytes(c));\n    } catch (const std::runtime_error&) {\n    }\n", "a full disk"),
 ]  # fmt: skip
 REAL = [
@@ -89,7 +92,6 @@ REAL = [
     ("does not mind the journal of another machine", PAIR, "if (state_.whose != me_) throw", "if (false) throw", "swapped"),
     ("no snapshot counts", PROGRAM, "    for (auto& w : finished.take()) offered.push_back(w);", "", "forget"),
     ("the journal goes on in one file for ever", PROGRAM, "config.part_bytes = size_t(args.num(\"file-mb\")) << 20;", "", "forget"),
-    ("does not notice other records in its released log", "pair_files.hpp", "|| !in_journal(node, r)) throw StartAgain", ") throw StartAgain", "shelf"),
     ("deletes nothing of the released log", SHELF, "if (bytes <= most_) return;", "return;", "shelf"),
     ("deletes what the older snapshot needs of the released log", SHELF, "n < std::min(file, reads)", "n < std::max(file, reads)", "shelf"),
     ("reads the snapshot that was under that name before", SHELF, "if (open_ != seq || !from)", "if (open_ != seq)", "shelf"),
@@ -99,7 +101,6 @@ REAL = [
     ("a snapshot counts before it is on the disk", SHELF, "      sync_disk(f.fd);\n", "", "shelf"),
     ("a new part of the journal begins before the old one is on the disk", "pair_files.hpp", "  void add_part(std::string_view first) {\n    flush();", "  void add_part(std::string_view first) {\n    write_out();", "shelf"),
     ("the name of a new part of the journal is not synced", "pair_files.hpp", "    if (std::exchange(unnamed_, false)) sync_folder();\n", "", "shelf"),
-    ("the program does not look at a released log that is ahead", PROGRAM, "    ahead.look(venue.pair(), venue.applied());\n", "", "rewritten"),
     ("deletes a snapshot that the pair has not heard of", SHELF, "if (seq < newest) std::filesystem::remove", "std::filesystem::remove", "shelf"),
     ("after a snapshot, the released log begins with nothing before it", "pair_files.hpp", "  if (from.seq) {\n    std::filesystem::create_directory(made);", "  if (false) {\n    std::filesystem::create_directory(made);", "forget"),
     ("the repair service does not begin with the snapshot", PROGRAM, "return c.t == mine; }, saved, changes);", "return c.t == mine; }, nullptr, changes);", "forget"),
@@ -107,6 +108,8 @@ REAL = [
     ("a new session is ahead of the clock", VENUE, "now >= least ? now : least +", "now >= least && now == w.now() ? now : std::max(now, least) +", "feed"),
     ("a login lost with the lead is waited for", VENUE, "    for (auto& t : trader_) t.asks = 0;\n", "", "feed"),  # In sim_safe a program always comes back, and then it does no harm.
     ("waits for a login that was not taken", VENUE, "        if (!put_forward(w, c)) t.asks = 0;  //", "        put_forward(w, c);  //", "feed"),
+    ("the program does not say what it had released", PROGRAM, "  venue.known_released(log.seq());\n", "", "lied"),
+    ("a snapshot may replace what was released", PAIR, "if (!log_.same_to(std::min(released_, m.seq), reigns)) throw", "if (false) throw", "rewritten"),
     ("lets in one trader for each round", DOOR, "n < kAtOnce && (fd =", "n < 1 && (fd =", "crowd"),
 ]  # fmt: skip
 

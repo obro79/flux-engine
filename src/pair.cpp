@@ -36,6 +36,7 @@ int main(int argc, char** argv) try {
   if (const u64 file_bytes = u64(args.num("file-mb")) << 20; me != pair::kWitness) {
     pair::mend_released_log(args.str("dir"), node, file_bytes);
     log = std::make_unique<LogWriter>(args.str("dir"), 'R', file_bytes);
+    node.known_released(log->seq());
   }
   fprintf(stderr, "pair %u: started in term %llu with %llu records\n", me, (unsigned long long)node.term(), (unsigned long long)node.last());
 

@@ -15,6 +15,7 @@ namespace flux {
 // on from the number after it. Nothing is skipped and nothing is used twice.
 // The snapshot comes in parts, each a little newer than the one before. So it goes on
 // from the number of the first part, and the books are not good before that of the last.
+// If the exchange starts again and its log ends before that, it takes a new snapshot.
 class FeedNode : public Node {
  public:
   struct Counts {
@@ -23,7 +24,8 @@ class FeedNode : public Node {
   } counts{};
 
   // `orders`: the most the exchange can have waiting. There are never more prices. But the
-  // parts of a snapshot are from different moments, so an order that moves can be in two.
+  // parts of a snapshot are from different moments, so an order that moves ahead of them can
+  // be in many. So there is twice the room, and if that is not enough, load() begins again.
   explicit FeedNode(u32 orders = kMaxOrders) : prices_(2 * size_t(orders)) {}
 
   // True when the books hold every change known to exist, whole commands only, and the
@@ -49,6 +51,8 @@ class FeedNode : public Node {
   }
   size_t levels() const { return prices_.levels(); }
   u64 next() const { return next_; }
+  // Past the newest part of the snapshot. Before that, the books are from different moments.
+  bool of_one_moment() const { return joined_ && next_ > last_part_; }
   i64 session() const { return session_.name; }
 
   void start(World& w, std::string_view) override { check(w); }
@@ -71,8 +75,7 @@ class FeedNode : public Node {
     } else if (h.kind == Pack::Snapshot) {
       load(w, h, body);
     }
-    if (joined_)
-      for (; number_[next_ % kWindow] == next_; next_++) use(w, held_[next_ % kWindow]);
+    while (joined_ && number_[next_ % kWindow] == next_) use(w, held_[next_ % kWindow]);
     see_age(w.now());
     if (good() && told_ != next_) {  // Something new, or it only now became good.
       told_ = next_;
@@ -118,9 +121,9 @@ class FeedNode : public Node {
   // The exchange restarted. If its log kept everything we used, we carry on. If
   // we are past the point where the new session began, our last changes no longer
   // exist, and if we missed a whole session we can not tell. Then start afresh.
+  // The later parts of a snapshot are ahead of next_, so they are asked about too.
   // Changes held for later may be from the lost part, so those always go.
   void change_session(const Packet& h, i64 now) {
-    // The parts of a snapshot are newer than the change we would go on from, so they count too.
     bool kept = joined_ && h.previous == session_.name && next_ <= h.since && last_part_ < h.since;
     counts.sessions++;
     session_ = {h.session, h.previous, h.since};
@@ -145,34 +148,42 @@ class FeedNode : public Node {
     if (!joined_) return n > there;
     return n >= next_ && n < next_ + kWindow && n != there;
   }
-  void set(const Md& m) {
-    if (m.kind != MdKind::Level || m.side > 1 || m.price == 0 || m.price >= kPrices || m.stock == 0 || m.stock >= kStocks) return;
+  // False if there is no room for one more price.
+  bool set(const Md& m) {
+    if (m.kind != MdKind::Level || m.side > 1 || m.price == 0 || m.price >= kPrices || m.stock == 0 || m.stock >= kStocks) return true;
     u32& root = root_[m.stock][m.side];
-    if (!m.qty) return prices_.find(root, m.price) ? prices_.erase(root, m.price) : void();
-    if (prices_.full() && !prices_.find(root, m.price)) throw std::runtime_error("more prices than the exchange has room for");  // Not one line of ours. Better no book than a wrong one.
+    const bool there = prices_.find(root, m.price);
+    if (!m.qty) return there ? prices_.erase(root, m.price) : void(), true;
+    if (!there && prices_.full()) return false;
     Prices::Level& l = prices_[prices_.insert(root, m.stock, m.side, m.price)];
     l.qty = m.qty, l.count = m.orders;
+    return true;
   }
+  // With a snapshot. Until it is here there is no book, which is better than a wrong one.
+  void begin_again() { joined_ = false, told_ = spot_ = 0, ask_at_ = 0; }
   void use(World& w, const Md& m) {
-    set(m);
+    if (!set(m)) return begin_again();
     counts.used++;
     // Half way through a command. So there is a next change, even if nobody has
     // told us of it yet, and the book is not good until it is here.
     if (!m.last) newest_ = std::max(newest_, next_ + 1);
     on_change(w, next_, m);
+    next_++;
   }
   // One part of a snapshot, if it is the one we need. The first may not be behind us:
   // that would undo changes. The others may not be behind the first, or they would lack
   // changes that we no longer ask for. That can only be a very late one.
   void load(World& w, const Packet& h, std::string_view body) {
     newest_ = std::max(newest_, h.first);  // The books need all changes up to the last part's number.
-    if (h.spot != spot_ || (spot_ ? h.first < first_part_ : joined_ && h.first < next_)) return;
+    if (h.spot != spot_ || h.first < (spot_ ? first_part_ : next_)) return;
     if (!spot_) {
-      joined_ = false, first_part_ = h.first;
+      joined_ = false, first_part_ = last_part_ = h.first;
       prices_.clear(), std::fill(root_.begin(), root_.end(), std::array<u32, 2>{});
     }
-    for (u32 i = 0; i < h.count; i++) set(md_at(body, i));
-    ask_at_ = 0, last_part_ = h.first;
+    last_part_ = std::max(last_part_, h.first);
+    for (u32 i = 0; i < h.count; i++)
+      if (!set(md_at(body, i))) return begin_again();
+    ask_at_ = 0;
     if (const Md end = h.count ? md_at(body, h.count - 1) : Md{}; h.count && !end.last) return void(spot_ = Matcher::spot(end.stock, end.side, end.price) + 1);
     if (std::exchange(loaded_, true)) counts.jumps++;
     joined_ = true, catching_up_ = true, spot_ = 0;
@@ -222,8 +233,8 @@ class FeedNode : public Node {
   bool joined_ = false, loaded_ = false, timed_ = false, stale_ = true;
   bool catching_up_ = false;  // Since the last snapshot, something was missing all the time.
   u64 spot_ = 0;        // Where the next part of a snapshot has to begin.
-  u64 first_part_ = 0;  // What the first part included.
-  u64 last_part_ = 0;   // And the last one.
+  u64 first_part_ = 0;  // What the first part included,
+  u64 last_part_ = 0;   // and what the newest one did.
   Session session_;
   i64 ask_at_ = 0;    // When to ask for what is missing. 0 while nothing is.
   i64 moved_at_ = 0;  // When we came to this session.

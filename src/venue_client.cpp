@@ -32,13 +32,6 @@ size_t report_size(const char* p, size_t have) {
   if (r.magic != kReportMagic) throw std::invalid_argument("not a report");
   return sizeof r;
 }
-size_t packet_size(const char* p, size_t have) {
-  Packet h;
-  if (have < sizeof h) return 0;
-  memcpy(&h, p, sizeof h);
-  if (h.magic != kPacketMagic || h.count > kMaxAsk) throw std::invalid_argument("not a packet");
-  return sizeof h + h.count * sizeof(Md);
-}
 struct Random {
   u64 s;
   u64 next() {
@@ -180,8 +173,8 @@ struct Feed : FeedNode {
   i64 looked = 0, saved = 0;
   // A snapshot comes in parts, each from another moment. So its book is noted only when all changes
   // up to the newest part are in it. Those changes are in the picture then, and have no row of their own.
+  // If the snapshot is given up half way, the parts of the next one count.
   bool joining = false, whole = true;
-  u64 newest_part = 0;
   u64 used = 0;  // The last change that the notes have.
   i64 risen = 0;  // When the exchange took the command that raised the best bid.
   i64 last_t = 0;
@@ -211,12 +204,9 @@ struct Feed : FeedNode {
     if (seen && looked - saved > 50'000'000) save();
   }
   void receive(World& w, NodeId from, std::string_view m) override {
-    Packet h;
-    std::string_view body;
-    if (seen && read_packet(m, h, body) && h.kind == Pack::Snapshot) newest_part = std::max(newest_part, h.first);
     look(now_ns());
     FeedNode::receive(w, from, m);
-    if (joining && whole && next() > newest_part) note_picture();
+    if (joining && whole && of_one_moment()) note_picture();
     note_good();
   }
   void note_picture() {
@@ -260,8 +250,9 @@ int main(int argc, char** argv) try {
   const u16 stock = u16(args.num("stock"));
   const u64 stocks = u64(args.num("stocks"));
   if (!stock || stock >= kStocks || !stocks || stocks >= kStocks) throw std::runtime_error("stocks go from 1 to " + std::to_string(kStocks - 1));
-  // Follows from the number of a command, so that a later one can name the same.
-  auto stock_of = [&](u64 id) { return u16(1 + id * 0x9E3779B97F4A7C15u % stocks); };
+  // load: the stocks of its newest commands, each at its number modulo the size. An order that
+  // was replaced has another number and the same stock.
+  std::array<u16, 64> stock_of{};
   Random rnd{u64(args.num("seed")) * 2654435769 + 1};
   // Loses the same packet on both lines, by choosing from what is in it.
   auto lost_on_both = [&](const char* p, size_t size) {
@@ -389,8 +380,9 @@ int main(int argc, char** argv) try {
       c.price = 100'000 + u32(rnd.below(200)) - (c.side ? 50 : 150);
       c.qty = 1 + u32(rnd.below(100));
       c.target = sent > 1 ? sent - rnd.below(std::min<u64>(sent - 1, 50)) : 0;
-      c.stock = stock_of(c.act >= Act::Cancel ? c.target : trader.last() + 1);
-      trader.submit(orders, c);
+      c.stock = c.act >= Act::Cancel ? stock_of[c.target % stock_of.size()] : 0;
+      if (!c.stock) c.stock = u16(1 + (c.act >= Act::Cancel ? c.target : trader.last() + 1) * 0x9E3779B97F4A7C15u % stocks);
+      stock_of[trader.submit(orders, c) % stock_of.size()] = c.stock;
       sent++;
     }
   }

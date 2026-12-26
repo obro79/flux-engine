@@ -387,7 +387,7 @@ class RepairNode : public Node {
       write_packet(packet_, Pack::Heartbeat, session_, w.now(), last_ + 1, nullptr, 0, ask.sent);
       return w.send(from, packet_);
     }
-    u32 n = u32(std::min<u64>(std::min(ask.count, kMaxAsk), last_ - ask.first + 1));
+    u32 n = u32(std::min<u64>(std::min<u32>(ask.count, kMaxAsk), last_ - ask.first + 1));
     answer_.clear();
     for (u32 i = 0; i < n; i++) answer_.push_back(kept_[(ask.first + i) & (kept_.size() - 1)]);
     write_packet(packet_, Pack::Data, session_, w.now(), ask.first, answer_.data(), n, ask.sent);

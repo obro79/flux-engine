@@ -1,7 +1,7 @@
 // Two copies and a witness that forget (src/pair.hpp, rules 8 and 9), in a small exact world without
 // chance: what a machine still holds on to when the other one is gone for long, dies in the middle of
 // a snapshot, or gets a bad one. The random runs ask if a record is lost. This asks if anything is
-// kept for ever, or stops, for no good reason.
+// kept for ever, or stops, for no good reason. And if a copy that comes back stops when it must.
 #include <cstdio>
 #include <deque>
 #include <functional>
@@ -23,6 +23,8 @@ struct Town {
     std::map<u64, std::string> snapshots;
     std::vector<u64> needed;  // What the pair last said that it needs.
     i64 due = INT64_MAX;
+    u64 released = 0;  // What the released log of the program around it says. A kill takes nothing of that.
+    std::string stopped;  // It ended with this error.
     size_t most = 0;  // The most bytes of storage there ever were.
     i64 now() override { return town->time; }
     void send(NodeId to, std::string_view text) override { town->sent.push_back({id, to, std::string(text)}); }
@@ -68,6 +70,7 @@ struct Town {
     for (auto& p : m[i].parts) all += p;
     m[i].pair = std::make_unique<Pair>(i, config);
     m[i].pair->start(m[i], all);
+    m[i].pair->known_released(m[i].released);
   }
   void kill(NodeId i) { m[i].pair.reset(), m[i].due = INT64_MAX; }
   // Each step takes 1 ms, and so does each message.
@@ -81,8 +84,11 @@ struct Town {
   void alive(NodeId i, const std::function<void(Pair&)>& f) {
     try {
       f(*m[i].pair);
+      m[i].released = m[i].pair->released();
     } catch (const StartAgain&) {
       boot(i);
+    } catch (const std::logic_error& e) {
+      m[i].stopped = e.what(), kill(i);
     }
   }
   void go(int steps) {
@@ -187,6 +193,37 @@ void too_many_orders_do_not_fill_the_disk() {
   printf("     %zu MB of orders, at most %zu and %zu MB of storage\n", bytes >> 20, t.m[0].most >> 20, t.m[1].most >> 20);
   expect(bytes > size_t(150) << 20 && t.m[0].most < size_t(100) << 20, "with more orders than can be copied the storage does not grow for ever");
 }
+// The disks of copy 1 and of the witness go back to what they were. So orders that copy 0 released are
+// gone, and the two go on without it. When it comes back it must stop, whether the leader
+// still has the orders that it wrote in their place or only a snapshot of them, and whether it
+// has forgotten its own or not. And it must say the same each time it is started. `first`: they go back to
+// before the first election, and have the same term again.
+void nobody_replaces_what_it_released(bool first, int lost, int then, const char* what) {
+  Town t(small());
+  if (!first) t.trade(320);
+  std::deque<std::string> parts[3]{{}, {""}, {""}};
+  std::map<u64, std::string> snapshots;
+  if (!first)
+    for (NodeId i : {1u, 2u}) parts[i] = t.m[i].parts;
+  if (!first) snapshots = t.m[1].snapshots;
+  const u64 made = first ? 0 : t.m[1].pair->last();
+  t.trade(lost), t.go(100);
+  const u64 had = t.m[0].pair->released();
+  for (NodeId i : {0u, 1u, 2u}) t.kill(i);
+  for (NodeId i : {1u, 2u}) t.m[i].parts = parts[i];
+  t.m[1].snapshots = snapshots, t.m[1].released = made, t.made = made;
+  t.sent.clear(), t.boot(1), t.boot(2);
+  t.go(1000), t.trade(then, 90);
+  bool good = t.leader() == 1 && had > made + 20 && t.m[1].pair->released() > made;
+  const u64 leaders = t.m[1].pair->released(), forgotten = t.m[1].pair->begin();
+  for (int i = 0; i < 2; i++) {
+    t.m[0].stopped.clear(), t.boot(0), t.go(300);
+    good &= t.m[0].stopped == pair::kReplaced || (first && t.m[0].stopped == pair::kForgot);
+  }
+  good &= t.trade(100) == 0 && t.m[1].pair->released() > leaders;
+  printf("     it had released %llu, up to %llu that are lost, and the others came to %llu and forgot %llu\n", (unsigned long long)had, (unsigned long long)(had - made), (unsigned long long)leaders, (unsigned long long)forgotten);
+  expect(good, what);
+}
 }  // namespace
 
 int main() try {
@@ -194,6 +231,12 @@ int main() try {
   half_a_snapshot_is_let_go();
   a_bad_snapshot_is_not_sent_for_ever();
   too_many_orders_do_not_fill_the_disk();
+  nobody_replaces_what_it_released(false, 30, 10, "a copy stops when it is asked to replace what it released");
+  nobody_replaces_what_it_released(false, 400, 30, "also when it has forgotten those records itself");
+  nobody_replaces_what_it_released(false, 30, 500, "also when all it can get is a snapshot");
+  nobody_replaces_what_it_released(false, 400, 1000, "also when both have forgotten them");
+  nobody_replaces_what_it_released(true, 30, 10, "also when the others have the same term as its own leader had");
+  nobody_replaces_what_it_released(true, 30, 500, "also when that shows only in a snapshot");
   return bad != 0;
 } catch (const std::exception& e) {
   return printf("FAIL %s\n", e.what()), 1;

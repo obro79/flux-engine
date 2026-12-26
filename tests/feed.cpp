@@ -5,6 +5,7 @@
 //   build/feed [WORLDS] [FIRST SEED]
 #include <map>
 #include <queue>
+#include <set>
 
 #include "feed.hpp"
 #include "venue.hpp"
@@ -146,6 +147,8 @@ struct Pretend {
   size_t flushed = 0;  // What would survive the loss of the whole machine.
   bool power = false;  // Whether that may happen here.
   u64 reports = ~u64(0);  // How many of its reports a trader can ask for.
+  bool in_line = false;   // What is not a price line is a connection: nothing on it overtakes anything.
+  std::map<std::pair<NodeId, NodeId>, i64> newest_at;  // When the last message on each arrives.
   u64 lost = 0;
   int newcomers = 0, lives = 0;
   u32 width = 20;       // Of the prices traders use.
@@ -206,8 +209,11 @@ struct Pretend {
     maybe_crash(from);
     auto one = [&](NodeId src, NodeId dst, u64 chance) {
       if (rnd.below(1000) < chance) return;
-      for (int copies = rnd.below(1000) < repeat ? 2 : 1; copies; copies--)
-        mail.push({clock + (dst == 21 && clock > slow_from && clock < slow_from + 100'000'000 ? 300'000'000 : 20'000) + i64(rnd.below(rnd.below(1000) < late ? 3'000'000 : 5000)), ++order, dst, src, std::string(m)});
+      for (int copies = rnd.below(1000) < repeat ? 2 : 1; copies; copies--) {
+        i64 at = clock + (dst == 21 && clock > slow_from && clock < slow_from + 100'000'000 ? 300'000'000 : 20'000) + i64(rnd.below(rnd.below(1000) < late ? 3'000'000 : 5000));
+        if (i64& before_it = newest_at[{src, dst}]; in_line && src != kLineA && src != kLineB) at = before_it = std::max(at, before_it);
+        mail.push({at, ++order, dst, src, std::string(m)});
+      }
     };
     if (to == kLineA || to == kLineB) {
       for (auto& [id, w] : watchers)
@@ -231,7 +237,7 @@ struct Pretend {
     while (clock < until && !mail.empty()) {
       Mail m = mail.top();
       mail.pop();
-      clock = m.at;
+      clock = std::max(m.at, clock + 1);  // Never twice the same: programs are named by the moment they start.
       if (!venue && clock >= back) attempt([&] { bring_up(); }, back);
       follow();
       auto n = node.find(m.to);
@@ -308,8 +314,8 @@ void world(bool print) {
   if (p.rnd.below(4) == 0) (p.rnd.below(2) ? p.lose_a : p.lose_b) = 1000;  // One line is dead, and stays dead.
   p.crash = pick({0, 20, 200});
   p.power = p.rnd.below(2);
-  // Messages that come twice would let an old no pass for a new one. A connection never does that.
-  if (!p.repeat && p.rnd.below(2)) p.reports = 100;
+  // A message that comes twice or is overtaken would let an old no pass for a new one. A connection never does that.
+  if (!p.repeat && p.rnd.below(2)) p.reports = 100, p.in_line = true;
   p.width = u32(pick({20, 20, 200}));  // Wide: one order can take so many prices that its changes fill several packets.
   p.stocks = u32(pick({1, 3, 3, 3000}));
   p.part = u32(pick({7, 50, kMaxAsk}));  // Small: a snapshot is many answers, and people trade meanwhile.
@@ -326,15 +332,19 @@ void world(bool print) {
     if (i == 1 && p.rnd.below(2)) p.slow_from = p.clock + 50'000'000;
     p.run(p.clock + i64(p.rnd.below(300'000'000)));  // Each joins later than the one before.
   }
+  auto done = [&] { return std::all_of(p.clickers.begin(), p.clickers.end(), [](auto& c) { return c.second->over || (!c.second->left && !c.second->waiting()); }); };
   for (int i = 0; i < 1000; i++) {
     p.run(p.clock + 100'000'000);
     if (std::all_of(p.clickers.begin(), p.clickers.end(), [](auto& c) { return c.second->over || !c.second->left; })) p.crash = 0;
-    if (p.crash == 0 && p.venue && std::all_of(p.clickers.begin(), p.clickers.end(), [](auto& c) { return c.second->over || (!c.second->left && !c.second->waiting()); })) break;
+    if (p.crash == 0 && p.venue && done()) break;
   }
   p.lose = p.crash = 0;
   for (u64* line : {&p.lose_a, &p.lose_b})
     if (*line < 1000) *line = 0;
-  p.run(p.clock + 2'500'000'000);  // Longer than a trader's idle check.
+  // Longer than a trader's idle check. That can be when one learns that he has to stop, and then
+  // somebody new comes, who needs time as well. Or answers overtake each other once more.
+  auto told = [&] { return std::all_of(p.clickers.begin(), p.clickers.end(), [&](auto& c) { return c.second->over || c.second->seen() == p.venue->reports(c.second->who).size(); }); };
+  for (int i = 0; i == 0 || (i < 20 && !(done() && told())); i++) p.run(p.clock + 2'500'000'000);
 
   // The truth is what the log says, worked out from nothing.
   Matcher book(kRoom);
@@ -375,8 +385,8 @@ void world(bool print) {
     const std::vector<Report> all(reports.begin() + long(std::min<u64>(c->missed, reports.size())), reports.end());
     size_t same = 0;
     while (same < all.size() && same < c->told.size() && bytes(all[same]) == bytes(c->told[same])) same++;
-    if (c->refused) {  // Then it must really have been told something that is gone.
-      CHECK(same < c->told.size());
+    if (c->refused) {  // Then it must really have been told something that is gone. One that had just gone on
+      CHECK(same < c->told.size() || (c->missed && p.lost));  // without old reports knew at least how many there had been.
       all_refused++;
       continue;
     }
@@ -407,7 +417,7 @@ void world(bool print) {
     printf("ok   seed %llu: %llu commands, %llu changes used, %llu kills, %llu jumps by snapshot\n", (unsigned long long)seed, (unsigned long long)commands,
            (unsigned long long)used, (unsigned long long)p.crashes, (unsigned long long)jumps);
 }
-// Change any one bit of a packet and it is thrown away.
+// Change any one bit of a packet and it is thrown away. And nobody waits for more of it than there is.
 void every_bit() {
   Md md[2]{{MdKind::Level, 1, 0, 0, 77, 5, 1, 3, 0, 9}, {MdKind::Trade, 0, 1, 0, 78, 6, 0, 3, 0, 9}};
   std::string text;
@@ -415,9 +425,15 @@ void every_bit() {
   Packet h;
   std::string_view body;
   CHECK(read_packet(text, h, body));
+  CHECK(packet_size(text.data(), text.size()) == text.size());
   for (size_t bit = 0; bit < text.size() * 8; bit++) {
     text[bit / 8] ^= char(1 << bit % 8);
     CHECK(!read_packet(text, h, body));
+    try {  // In a stream, a wrong bit in the head is refused at once. Behind it, the length is still right.
+      CHECK(packet_size(text.data(), text.size()) == text.size() && bit >= 8 * sizeof h);
+    } catch (const std::invalid_argument&) {
+      CHECK(bit < 8 * sizeof h);
+    }
     text[bit / 8] ^= char(1 << bit % 8);
   }
   for (size_t size = 0; size < text.size(); size++) CHECK(!read_packet({text.data(), size}, h, body));
@@ -739,6 +755,112 @@ void parts_that_never_happened() {
   memcpy(&h, c.out.back().second.data(), sizeof h);
   CHECK(h.kind == Pack::AskSnapshot && h.spot == 0);
 }
+// A part of a snapshot: these prices for one share each, and whether there are more.
+std::string part_of(u64 number, const Session& session, i64 now, std::vector<std::pair<u16, u32>> prices, bool more, u64 spot = 0, i64 asked = 0) {
+  std::vector<Md> md;
+  for (auto [stock, price] : prices) md.push_back({MdKind::Level, 0, 0, 0, price, 1, 1, stock, 0, 0});
+  if (!md.empty() && !more) md.back().last = 1;
+  std::string text;
+  write_packet(text, Pack::Snapshot, session, now, number, md.data(), u32(md.size()), asked, spot);
+  return text;
+}
+// The last question, if it is one for changes or a snapshot.
+Packet question(Hands& w, FeedNode& feed, i64 later) {
+  w.out.clear(), w.clock += later, feed.wake(w);
+  Packet h{};
+  for (auto& [to, m] : w.out)
+    if (Packet x; memcpy(&x, m.data(), sizeof x), x.kind == Pack::AskSnapshot || x.count) h = x;
+  return h;
+}
+// The very last stock and price, and what comes back from a late part or one far ahead.
+void odd_parts() {
+  Hands w(1'000'000'000);
+  FeedNode feed(kRoom);
+  const Session session{5, 0, 1};
+  auto part = [&](u64 number, std::vector<std::pair<u16, u32>> prices, bool more, u64 spot) { feed.receive(w, kRepair, part_of(number, session, w.clock, std::move(prices), more, spot)); };
+  feed.start(w, "");
+  part(50, {{1, 100}}, true, 0);
+  const u64 next = Matcher::spot(1, 0, 100) + 1;
+  Packet h = question(w, feed, 60'000'000);
+  CHECK(h.kind == Pack::AskSnapshot && h.spot == next);
+  part(49, {{2, 200}}, false, next);  // Older than the first one. It lacks change 50, and nobody would ask for that.
+  CHECK(!feed.next() && !feed.qty(2, 0, 200));
+  part(1'000'000, {{kLastStock, kPrices - 1}}, false, next);
+  CHECK(feed.next() == 51 && !feed.good() && feed.levels() == 2 && feed.best(kLastStock, 0) == kPrices - 1);
+  h = question(w, feed, 1'000'000);
+  CHECK(h.kind == Pack::AskRange && h.first == 51);  // Far behind, but another snapshot would end no better.
+}
+// A follower takes a snapshot in three parts, and between two of them somebody buys. Then
+// the machine loses power. If its log kept that order the follower goes on with what it
+// has. If not, the third part holds an order that never was, and it has to start again.
+void lost_in_parts(bool lose) {
+  Hands w(1'000'000'000), helper(1);
+  RepairNode one(1024, 64, 1), two(1024, 64, 1);  // One price in each part.
+  FeedNode feed(64);
+  int snapshots = 0;
+  auto ask = [&](RepairNode& of) {
+    const Packet h = question(w, feed, 60'000'000);
+    snapshots += h.kind == Pack::AskSnapshot && !h.spot;
+    helper.clock = w.clock, helper.out.clear();
+    for (auto& [to, m] : std::exchange(w.out, {})) of.receive(helper, 99, m);
+    for (auto& [to, m] : helper.out) feed.receive(w, kRepair, m);
+  };
+  auto beat = [&](const Session& s, u64 next) {
+    std::string text;
+    write_packet(text, Pack::Heartbeat, s, w.clock, next, nullptr, 0);
+    feed.receive(w, kLineA, text);
+  };
+  auto buys = [&](u16 stock) { return order(1, stock, Act::Limit, 0, 100u * stock, 5, stock); };
+  one.follow(session_mark(5)), one.follow(buys(1)), one.follow(buys(2));
+  feed.start(w, ""), ask(one);
+  one.follow(buys(3)), ask(one), ask(one);
+  CHECK(feed.next() == 3 && feed.best(3, 0) == 300 && snapshots == 1);
+  two.follow(session_mark(5), true), two.follow(buys(1), true), two.follow(buys(2), true);
+  if (!lose) two.follow(buys(3), true);
+  two.follow(session_mark(100));
+  for (int i = 0; i < 8; i++) beat({100, 5, two.changes() + 1}, two.changes() + 1), ask(two);
+  CHECK(feed.good() && feed.next() == two.changes() + 1 && feed.best(2, 0) == 200 && feed.best(3, 0) == (lose ? 0 : 300) && snapshots == 1 + lose);
+}
+// One trader fills the book, and moves his lowest orders to the top after each part. So
+// they are in the next part again. The follower has room for twice what the exchange has.
+// If that is not enough it begins again, as often as it must, and never stops.
+void ahead_of_the_parts(u32 moves, bool fits) {
+  constexpr u32 kFew = 100;
+  Hands w(1'000'000'000), helper(1);
+  Matcher truth(kFew);
+  RepairNode repair(1 << 16, kFew, 10);
+  FeedNode feed(kFew);
+  std::vector<Event> events;
+  std::deque<u64> mine;
+  u64 id = 0;
+  auto go = [&](Act act, u64 target) {
+    id++;
+    Command c = order(1, id, act, 1, 1000 + u32(id));
+    c.target = target;
+    repair.follow(c), events.clear(), truth.apply(c, events), mine.push_back(id);
+  };
+  repair.follow(session_mark(1));
+  while (id < kFew) go(Act::Limit, 0);
+  feed.start(w, "");
+  int snapshots = 0, whole = 0;
+  size_t most = 0;
+  std::map<u64, Books> then{{repair.changes(), books_of(truth)}};  // After each command.
+  for (int parts = 0; feed.next() <= repair.changes(); parts++) {
+    CHECK(parts < 200);
+    const Packet h = question(w, feed, 1'000'000'000);  // After a second it asks for the time as well, and hears what is new.
+    snapshots += h.kind == Pack::AskSnapshot && !h.spot;
+    helper.clock = w.clock, helper.out.clear(), repair.receive(helper, 99, w.out.back().second);
+    feed.receive(w, kRepair, helper.out.at(0).second);
+    most = std::max(most, feed.levels());
+    // The judge of a day is told of the whole book when it says so, and compares it with the log.
+    if (auto at = then.find(feed.next() - 1); feed.of_one_moment() && at != then.end()) {
+      CHECK(books_of(feed) == at->second);
+      whole++;
+    }
+    for (u32 i = 0; i < moves && parts < 100; i++) go(Act::Replace, mine.front()), mine.pop_front(), then[repair.changes()] = books_of(truth);
+  }
+  CHECK(books_of(feed) == books_of(truth) && most > kFew && most <= 2 * kFew && (snapshots == 1) == fits && whole);
+}
 // Everything from before there were stocks is refused, and at once: a log, a snapshot, a
 // client that trades and one that asks for prices.
 void version_1() {
@@ -768,6 +890,29 @@ void version_1() {
   venue.start(w, ""), venue.receive(w, 16, bytes(order(1, 0, Act::Login)));
   w.log.clear(), venue.receive(w, 16, bytes(old));
   CHECK(w.log.empty() && venue.reports(1).size() == 0);
+}
+// A clock moves on between two looks at it. A session is still named by the time it began, and
+// not by one that is yet to come. Only a clock that went back is a reason for that.
+void a_name_is_a_time() {
+  struct Moving : Hands {
+    using Hands::Hands;
+    i64 now() override { return clock += 1000; }
+  } w(5'000'000'000);
+  for (i64 before = 0; w.clock < 5'000'100'000;) {
+    const i64 from = w.clock;
+    VenueNode venue(kRoom);
+    venue.start(w, std::string(w.log));
+    CHECK(venue.session() > from && venue.session() > before && venue.session() <= w.clock);
+    before = venue.session();
+  }
+  w.clock = 1'000'000'000;  // Then it is later than all that is in the log, and most likely a name never used.
+  const std::string log = w.log;
+  std::set<i64> names;
+  for (int i = 0; i < 100; i++) {
+    VenueNode venue(kRoom);
+    venue.start(w, log);
+    CHECK(venue.session() > 5'000'000'000 && names.insert(venue.session()).second);
+  }
 }
 // A trader with a long history logs in. It gets a slice at a time, so that an
 // answer to somebody else does not have to wait behind all of it.
@@ -1122,8 +1267,10 @@ int main(int argc, char** argv) {
   two_programs();
   named_by_the_clock(), full_for_a_while(), login_lost_with_the_lead();
   asking();
-  in_parts(false), in_parts(true), parts_that_never_happened();
-  version_1();
+  in_parts(false), in_parts(true), parts_that_never_happened(), odd_parts();
+  lost_in_parts(false), lost_in_parts(true);
+  ahead_of_the_parts(5, true), ahead_of_the_parts(10, false);
+  version_1(), a_name_is_a_time();
   far_behind();
   too_old(), too_slow();
   for (size_t heard = 0; heard < 5; heard++) forgotten(heard);

@@ -85,14 +85,14 @@ Scenario scenario(std::string name, const Setting set) {
       auto out = among_us(from, to) ? framed(m) : prices(from, to) ? std::string(m) : guarded(m);
       return sent = out.size(), out;
     };
-    sim.unpack = [&](NodeId from, NodeId to, std::string& m) { return among_us(from, to) ? unframed(sim, m, sent) : prices(from, to) || unguarded(m); };
+    sim.unpack = [&](NodeId from, NodeId to, std::string& m) { return among_us(from, to) ? unframed(sim, m, sent) : from == kRepair ? answered(sim, m, sent) : prices(from, to) || unguarded(m); };
     // With `memory` a machine never syncs. A killed program finds all it wrote. After
     // the loss of the machine nobody can tell what is missing, so nothing is used.
     bool restarted[kNodes]{}, refuses[2]{};
     Released released[2];
     sim.before_loss = [&](NodeId id) {
       restarted[id] = true;
-      if (id == kExchange || id == kExchange + 1) released[id - kExchange] = {};
+      if (NodeId i = id - kExchange; i < 2) released[i].all.resize(mix(sim.seed(), 0x5EC + i, sim.lives(id)) % (released[i].all.size() + 1));  // Nobody syncs that.
     };
     auto mend = [&](NodeId i, std::string_view stored) -> size_t {
       if (i < 2 && int(mix(sim.seed(), 0xB1A + i, sim.lives(kExchange + i)) % 10) < set.blank_in_10 && sim.lives(kExchange + i)) return disks++, 0;

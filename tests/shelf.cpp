@@ -138,24 +138,6 @@ int main() try {
   shelf.keep_only({0});
   expect(f.logs() == from_to(1, 2), "without a snapshot the whole log stays");
 
-  Folder g;
-  const Started before({100, 200, 300}), same({100, 200, 300, 400}), other({100, 200, 301});
-  {
-    LogWriter log(g.dir, 'R', 1 << 16);
-    while (log.seq() < 3) pair::add_released(log, before.node);
-  }
-  auto starts_again = [&](const Started& s, u64 happened) {
-    pair::Ahead ahead(g.dir, {}, 3);
-    try {
-      for (u64 i = 0; i <= happened; i++) ahead.look(s.node, i);
-    } catch (const StartAgain&) {
-      return true;
-    }
-    return false;
-  };
-  expect(!starts_again(same, 4), "a released log that was ahead is right");
-  expect(!starts_again(other, 2) && starts_again(other, 3), "another record came in the place of one that was released");
-
   // The first snapshot was bad, so the start looked at it and did without. Then it is taken again.
   Folder h;
   Shelf again(h.dir, 0);
