@@ -4,7 +4,7 @@
     python3 tests/snapshot_bugs.py lock sync  only bugs whose name has one of these words
 
 Each bug replaces one piece of text in a copy of src/. Then one of build/snapshot,
-build/snapshot_files and build/feed must fail.
+build/snapshot_files, build/feed and build/match must fail.
 """
 
 # ruff: noqa: E501  A table of source lines reads best with one line for each.
@@ -183,11 +183,20 @@ BUGS = [
     ("forgets which stock an order is for", MATCH, READ_ORDER, READ_ORDER + "        o.stock = 1;\n"),
     ("goes on from the last part and not from the first", FEED, "next_ = first_part_ + 1;", "next_ = h.first + 1;"),
     ("calls the books good before they have caught up with the last part", FEED, "newest_ = std::max(newest_, h.first);  // The books", "// The books"),
-    ("takes a part that it did not ask for", FEED, "if (h.spot != spot_ || (spot_ ?", "if ((spot_ ?"),
+    ("takes a part that it did not ask for", FEED, "if (h.spot != spot_ || h.first", "if (h.first"),
     ("the first part is called the last", VENUE, "if (!more && !answer_.empty()) answer_", "if (!answer_.empty()) answer_"),
     ("each part begins with the last price of the one before", FEED, "Matcher::spot(end.stock, end.side, end.price) + 1", "Matcher::spot(end.stock, end.side, end.price)"),
     ("a part has no end", VENUE, "if (more = answer_.size() == part_; !more)", "if (more = false; !more)"),
     ("reads a log from before there were stocks", "venue_proto.hpp", "if (from_version_1(c)) throw", "if (from_version_1(c)) return c;\n  if (false) throw"),
+    ("keeps what only a later part of the snapshot had", FEED, " && last_part_ < h.since;", ";"),
+    ("room for each order only once", FEED, "prices_(2 * size_t(orders))", "prices_(size_t(orders))"),
+    ("no look whether there is room", FEED, "    if (!there && prices_.full()) return false;\n", ""),
+    ("takes a part that is older than the first", FEED, "h.first < (spot_ ? first_part_ : next_)", "(!spot_ && h.first < next_)"),
+    ("asks for one snapshot after another", FEED, " && !catching_up_)", ")"),
+    ("a follower without the last price", FEED, "m.price >= kPrices ||", "m.price >= kPrices - 1 ||"),
+    ("a follower without the last stock", FEED, "m.stock >= kStocks) return", "m.stock >= kStocks - 1) return"),
+    ("a secret of 32 bits", MATCH, "(u64(std::random_device()()) << 32 | std::random_device()()) | 1;", "u64(std::random_device()()) | 1;"),
+    ("no secret", MATCH, "(u64(std::random_device()()) << 32 | std::random_device()()) | 1;", "1;"),
     ("a short old question waits for ever", "venue_io.hpp", "if (have >= sizeof h.magic &&", "if (have >= sizeof h &&"),
 ]
 
@@ -202,7 +211,7 @@ def check(bug):
         text = (box / "src" / file).read_text()
         assert text.count(right) == 1, f"{name}: its text is there {text.count(right)} times"
         (box / "src" / file).write_text(text.replace(right, wrong))
-        for program in ("snapshot", "snapshot_files", "feed"):
+        for program in ("snapshot", "snapshot_files", "feed", "match"):
             # Without warnings as errors: a bug can leave a name unused.
             command = ["make", "-C", box, "CXXFLAGS=-O2 -Wno-error", f"build/{program}"]
             made = subprocess.run(command, capture_output=True, text=True)

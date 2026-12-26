@@ -190,8 +190,9 @@ int main(int argc, char** argv) try {
   const u16 stock = u16(args.num("stock"));
   const u64 stocks = u64(args.num("stocks"));
   if (!stock || stock >= kStocks || !stocks || stocks >= kStocks) throw std::runtime_error("stocks go from 1 to " + std::to_string(kStocks - 1));
-  // Follows from the number of a command, so that a later one can name the same.
-  auto stock_of = [&](u64 id) { return u16(1 + id * 0x9E3779B97F4A7C15u % stocks); };
+  // load: the stocks of its newest commands, each at its number modulo the size. An order that
+  // was replaced has another number and the same stock.
+  std::array<u16, 64> stock_of{};
   Random rnd{u64(args.num("seed")) * 2654435769 + 1};
   // Loses the same packet on both lines, by choosing from what is in it.
   auto lost_on_both = [&](const char* p, size_t size) {
@@ -294,8 +295,9 @@ int main(int argc, char** argv) try {
       c.price = 100'000 + u32(rnd.below(200)) - (c.side ? 50 : 150);
       c.qty = 1 + u32(rnd.below(100));
       c.target = sent > 1 ? sent - rnd.below(std::min<u64>(sent - 1, 50)) : 0;
-      c.stock = stock_of(c.act >= Act::Cancel ? c.target : trader.last() + 1);
-      trader.submit(orders, c);
+      c.stock = c.act >= Act::Cancel ? stock_of[c.target % stock_of.size()] : 0;
+      if (!c.stock) c.stock = u16(1 + (c.act >= Act::Cancel ? c.target : trader.last() + 1) * 0x9E3779B97F4A7C15u % stocks);
+      stock_of[trader.submit(orders, c) % stock_of.size()] = c.stock;
       sent++;
     }
   }

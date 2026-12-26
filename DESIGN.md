@@ -48,7 +48,7 @@ The price: if both logs are damaged, the engine stops. And a harmless change in 
 
 `match.hpp`. Who came first must have one answer, so there is one thread: one command in, events out. It serves many stocks, up to 16,383. No order depends on another stock, so more cores means more programs, each with its own stocks, log, ports and price lines. If one of them dies, the others do not notice.
 
-It used to be one stock, and each price had its own place in an array. That was 110 MB for each stock, whether anybody traded it or not. Now the orders of all stocks share one array and one table. Prices with orders hang on pages of 16 places, and a page exists only where prices part. A stock with one price on a side needs no page, and an empty one takes 8 bytes. Orders at one price are linked in time order. Prices run from 1 to 2^30 - 1 ticks, because the wide range costs nothing until somebody uses it.
+It used to be one stock for each core, with room for a million orders, a table to find them by number, and a place in an array for each price. That was 110 MB, whether anybody traded it or not. The table was most of it. Now the orders of all stocks share one array and one table. Prices with orders hang on pages of 16 places, and a page exists only where prices part. A stock with one price on a side needs no page, and an empty one takes 8 bytes. Orders at one price are linked in time order. Prices run from 1 to 2^30 - 1 ticks, because the wide range costs nothing until somebody uses it.
 
 Two versions were built, and ran in turns. The other one keeps each stock's prices sorted in a balanced tree of small nodes.
 
@@ -56,11 +56,12 @@ Two versions were built, and ran in turns. The other one keeps each stock's pric
 |---|---|---|
 | A command, one stock | 0.32 µs | 0.31 µs |
 | A command, 8,000 stocks | 0.69 µs | 0.57 µs |
-| The slowest command: 1,000 trades at 1,000 prices | 0.33 ms | 0.51 ms |
+| The largest command, 1,000 trades at 1,000 prices: half are done in | 0.33 ms | 0.51 ms |
+| The same: 99% are done in | 0.75 ms | 0.77 ms |
 | Memory with nothing in it | 17 MB | 1 MB |
 | Memory for 4,194,304 orders, as awkward as can be | 606 MB | 356 MB |
 
-We took the pages. The averages are too close to decide it. The slowest command holds up everybody, and there the pages are faster. They also have less that can go wrong: nothing is split, joined or balanced, and the table of orders never grows. The tree needs less memory. Pages of 64 places could take up to 352 bytes for each order, and 16 places are as fast, so now it is 152 at most.
+We took the pages, because they have less that can go wrong: nothing is split, joined or balanced, and the table of orders never grows. The speeds do not decide it. The averages are close. A large command holds up everybody, and there the pages are usually faster, but the slowest one in a hundred takes as long with either. The tree needs less memory. Pages of 64 places could take up to 352 bytes for each order, and 16 places are as fast, so now it is 152 at most.
 
 The core sets aside all its room at the start, but the system hands out memory only when it is first used. So memory follows the fullest the books have been, and it is not given back. The program holds four copies of the books: for trading, for repair, and both again for snapshots. All stocks share the room, so one trader can fill it for everybody. Nothing stops that, and nothing did before.
 
@@ -149,7 +150,7 @@ The price: the recorder and the market data engine are not built this way, so th
 
 **The exchange**
 - Prices go out twice, on two multicast lines. A follower waits 0.2 ms for the other line, then asks a repair thread that has its own book.
-- Who joins late gets the prices of all stocks in parts of up to 4,096, and asks for each. One answer could be 128 MB, and nobody else would be answered meanwhile. The parts are from different moments. That does no harm, because a change says what is waiting at a price now, not by how much that differs. So the follower uses every change since the first part, and calls nothing good before it is past the last.
+- Who joins late gets the prices of all stocks in parts of up to 4,096, and asks for each. One answer could be 128 MB, and nobody else would be answered meanwhile. The parts are from different moments. A change says what is waiting at a price now, not by how much that differs. So the follower uses every change since the first part, and calls nothing good before it is past the last. If the exchange starts again and its log ends before the last part, the follower takes a new snapshot: that part may hold a price that never was. And if so many orders move ahead of the parts that twice the room is not enough, it begins again.
 - A cancel under the wrong stock does nothing, and the answer names the right one. So a program that lost its reports can still find and cancel all its orders.
 - A price is good if it was sent less than 100 ms ago, not if something was heard lately. Otherwise a slow follower that reads old packets looks fresh.
 - A trader's program that was replaced stays out for good. "The newest connection wins" was tried, and the old program threw out its replacement (`d8b61d1`).
