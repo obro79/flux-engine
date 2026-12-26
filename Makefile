@@ -3,14 +3,14 @@ MARCH ?= -march=native
 CXXFLAGS ?= -O2 -g
 FLAGS := -std=c++20 -pthread -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror $(MARCH) $(CXXFLAGS)
 OUT ?= build
-PROGRAMS := recorder engine tool exchange venue venue_client pair safe itch_tool player judge
+PROGRAMS := recorder engine tool exchange venue venue_client pair safe itch_tool player judge day
 
 all: $(PROGRAMS:%=$(OUT)/%)
-$(OUT)/%: src/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
+$(OUT)/%: src/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $< -o $@
-# The programs that play a day into the exchange, and judge it.
-$(OUT)/%: src/day/%.cpp $(wildcard src/*.hpp src/day/*.hpp)
+# The programs that cut a day out of Nasdaq's file, play it into the exchange, and judge it.
+$(OUT)/%: src/day/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $< -o $@
 # Fuzzing: any bytes at all, wherever bytes from outside come in. Linux has a tool
@@ -24,7 +24,7 @@ FUZZ_FLAGS += -fsanitize-coverage=inline-8bit-counters tests/fuzz_main.cpp
 else
 FUZZ_FLAGS += -fsanitize=fuzzer
 endif
-$(OUT)/fuzz_%: tests/fuzz_%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp tests/fuzz_*) tests/match.cpp
+$(OUT)/fuzz_%: tests/fuzz_%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp tests/fuzz_*) tests/match.cpp
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $(FUZZ_FLAGS) -Isrc $< -o $@
 # libFuzzer keeps what it finds in the first folder, so that is not the one with our seeds.
@@ -36,10 +36,10 @@ fuzz: $(FUZZERS:%=run_fuzz_%)
 $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp tests/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-$(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
+$(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node nasdaq_orders nasdaq_prices day_judge
+TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node nasdaq_orders nasdaq_prices day_judge day_rules
 HELPERS := pair_load pair_reader look nasdaq_mirror
 $(OUT)/day_judge: src/day/judge.cpp
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)

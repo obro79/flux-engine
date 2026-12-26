@@ -4,7 +4,7 @@ The second page of the [README](README.md), for a reader who wants to check some
 
 ## What each test does
 
-Tests named `x.py` are in `tests/` and use the real programs. Name the tests to run: `python3 tests/venue.py kill lose`. The two marked "by hand" take no names.
+Tests named `x.py` are in `tests/` and use the real programs. Name the tests to run: `python3 tests/venue.py kill lose`. The first two marked "by hand" take no names.
 Each script has more tests than are listed here.
 "Two copies" are programs on one computer, always.
 
@@ -35,6 +35,13 @@ Each script has more tests than are listed here.
 | The witness is gone, and then the leader too | Trading goes on without the witness. With the second one gone it stops until one is back | `safe.py witness` |
 | A made-up day is played into the exchange over one connection for all traders, while it is killed and frozen | The log is the day, order by order, so every trade is the one of a day without faults. With 40 connections that holds for each trader, and no order goes ahead of one that was answered before it was sent. The player's notes and printed delays agree with the times in the log, also when the player itself stands still | `player.py`, and `sim_player.cpp` in the pretend world |
 | Only one copy has the newest records, and it is gone | The other refuses to lead, rather than forget them | `pair.py halt`, on the shared log alone |
+| **A Nasdaq day, made up** | | |
+| Executions that skip the first order in line are hidden in 8 days, 228 of them | `day check` finds those and no others, and every message is counted once | `day.py` |
+| 20 more days like no market: any order may trade at any moment, bids meet asks, stocks halt, many things have one time | Each of 82,000 messages is in the box where a slow, simple book in Python puts it, and each difference has the same reason | `day.py` |
+| The core takes the newest order first | `day check` says itself that the fault is ours, and does not call it Nasdaq's. `day cut` writes no tape | `day.py` |
+| A message has the number of one stock and the name of another, or a stock that nobody listed | The file is refused, and no order gets into another book | `build/day_rules` |
+| 35 bugs are put into the matching core, the translator and the program, one at a time | Each one is noticed | `day.py bugs`, by hand |
+| Minutes are cut out as a tape, whole or in parts, and played by the rules in Python | The same trades, and the same book at the end | `day.py` |
 | **The exchange's decisions, in the simulator** | | |
 | Sixteen kinds of fault, from a seed ([below](#every-kind-of-fault)) | No promise is broken that can be kept. A failure is cut down to a short list of faults | `make sim` |
 
@@ -60,7 +67,7 @@ Each script has more tests than are listed here.
 
 The checks on 500 busy connections allow an honest order a median of 20 ms, not microseconds.
 The market data tests use a fake exchange that speaks Kraken's format on all 48 markets. The readers for the other three formats have unit tests.
-CI runs these tests on Linux (Intel and ARM) and macOS, except the two marked "by hand". On Linux it skips the ones that need macOS to imitate a power cut.
+CI runs these tests on Linux (Intel and ARM) and macOS, except those marked "by hand". On Linux it skips the ones that need macOS to imitate a power cut.
 
 ## Speed
 
