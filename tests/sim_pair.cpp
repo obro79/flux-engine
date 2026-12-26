@@ -390,16 +390,18 @@ Scenario late_note() {
   };
   return s;
 }
-// Copy 0 sends a record and loses power before its own disk has it. Copy 1 stores it
-// and says so, but that arrives when copy 0 is back and has given the number to
-// another record. If the old answer counted, the new record would be released early.
+// Copy 0 sends records and loses power before its own disk has them. Copy 1 stores them
+// and says so, but that arrives when copy 0 is back, leads again and has given the numbers
+// to other records, which copy 1 never gets. If the old answer counted, those would be
+// released, and copy 1 would be allowed to lead without them when copy 0 dies.
 Scenario late_confirmation() {
   Scenario s = scenario("pair, a confirmation from an old term arrives late");
   s.aim = [](u64 seed) {
     auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
-    i64 t = 500 * kMs + r(1, 1'000'000), back = t + 70 * kMs, dies = back + 200 * kMs + r(2, 400'000);
-    return std::vector<Fault>{{Power, 0, 1, t, back, 0, mix(seed, 3) / 64 * 64},  // Just before a sync.
-                              {Delay, 1, 0, t, back, 600 * kMs, mix(seed, 4)},
+    i64 t = 500 * kMs + r(1, 1'000'000), back = t + 70 * kMs, late = back + 200 * kMs + r(2, 60'000), dies = late + r(6, 60'000);
+    return std::vector<Fault>{{Power, 0, 1, t, back, 0, mix(seed, 3), true},  // Just before a sync.
+                              {Delay, 1, 0, t, back, late - t, mix(seed, 4)},
+                              {Split, 0, 1, back, dies + kSec, 0, 1},
                               {Kill, 0, 1, dies, dies + 2 * kSec, 0, mix(seed, 5)}};
   };
   return s;
