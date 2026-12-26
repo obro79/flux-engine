@@ -146,7 +146,7 @@ class SafeVenue : public VenueNode {
       memcpy(&c, message.data(), sizeof c);
       const bool knows_more = !from_outside(c) && c.act == Act::Login && c.trader < kTraders && c.id > reports(c.trader).size() && i64(c.target) >= session();
       if (speaks() && !knows_more) VenueNode::receive(clients_, from, message);
-      else if (c.magic == kCommandMagic && c.trader < kTraders) tell(w, from, c.trader, What::Refused, Why::NotLoggedIn);
+      else if (is_command(c) && c.trader < kTraders) tell(w, from, c.trader, What::Refused, Why::NotLoggedIn);
     }
     end(w);
   }

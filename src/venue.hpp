@@ -257,7 +257,7 @@ class VenueNode : public Node {
     Command c;
     if (message.size() < sizeof c) return;
     memcpy(&c, message.data(), sizeof c);
-    if (c.magic == kCommandMagic && from_outside(c)) return from_gate(w, from, c, message);
+    if (from_outside(c)) return from_gate(w, from, c, message);
     if (message.size() != sizeof c || c.magic != kCommandMagic || c.trader == 0 || c.trader >= kTraders) return;
     if (book_.is_outside(c.trader)) return tell(w, from, c.trader, What::Refused, Why::BadCommand);
     Trader& t = trader_[c.trader];

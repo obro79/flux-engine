@@ -14,7 +14,7 @@ inline size_t command_size(const char* p, size_t have) {
   if (have < sizeof(Command)) return 0;
   Command c;
   memcpy(&c, p, sizeof c);
-  if (c.magic != kCommandMagic) {
+  if (!is_command(c)) {
     static std::atomic<bool> said{false};  // Once is enough. It will come back again and again.
     if (from_version_1(c) && !said.exchange(true)) fprintf(stderr, "turned away a client from before there were stocks. It has to be built again\n");
     throw std::invalid_argument("not a command");

@@ -179,7 +179,7 @@ The price: two hops more for each order, and reading the log is a poll every mil
 - Nothing that speaks Nasdaq's formats here has ever talked to Nasdaq. The documents were the only thing to compare with, read twice ([what we do with each rule](NASDAQ-ORDERS.md)).
 - `nasdaq_gate` shows the streams of the day from files that it makes itself. With one exchange program and no second copy, a power cut can take the last second of the log. A client can then know more messages than there are.
 - A mass cancel, and the end of the day, are one command each and walk through all books. Nobody else is served meanwhile.
-
+- The exchange does not check who says that he is the gateway, just as it does not check who logs in as trader 5. Its port is on the loopback interface, and every program on the machine is trusted. The passwords of OUCH are checked by the gateway.
 - The two copies cannot serve traders on another computer. Order ports and prices stay on the loopback interface (`venue_net.hpp`), and only the link between the copies takes an address.
 - With two copies, the whole log is in memory and is never trimmed. At 4 GB it takes no more orders.
 - With two copies, only one batch is on its way at a time. If they wait for the disk, full speed depends on how many orders are waiting ([speed](TESTS-AND-SPEED.md#speed)).

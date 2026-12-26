@@ -15,7 +15,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import nasdaq_trade
-from nasdaq_reference import encode
 
 TABLE = Path(__file__).parent.parent / "NASDAQ-ORDERS.md"
 MARKET, MARKET_TOO = 0x7FFFFFFF, 2_000_000_000

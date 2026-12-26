@@ -81,7 +81,7 @@ Translated to_command(const ouch::Inbound& in, ouch::Read how, u16 trader, const
   using namespace rules;
   Translated t;
   Command& c = t.c;
-  c.trader = trader, c.magic = kCommandMagic;
+  c.trader = trader, c.magic = kOutsideMagic;
   Wish w{};
   const bool readable = how == ouch::Read::Ok, options = how >= ouch::Read::UnknownOption;  // Everything but an option.
   auto ours = [&](const ouch::Firm& f) { return f.view().empty() || f == firm; };

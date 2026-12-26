@@ -57,14 +57,15 @@ struct Command {
   Act act;
   u8 side;  // 0 buys, 1 sells
   u16 stock;
-  u16 magic;  // kCommandMagic, or this is something else.
+  u16 magic;  // kCommandMagic, or kOutsideMagic for the ones of nasdaq_gate. Or this is something else.
 };
 static_assert(sizeof(Command) == 48);
 // Commands used to end in a 32-bit magic and had no stock. The upper half of that
 // one is where the new magic is now. It must differ, or an old log would pass for
 // one about stock 0x4d43.
 inline constexpr u16 kCommandMagic = 0x3243;
-static_assert(kCommandMagic != 0x31444d43 >> 16);
+inline constexpr u16 kOutsideMagic = 0x3245;
+static_assert(kCommandMagic != 0x31444d43 >> 16 && kOutsideMagic != 0x31444d43 >> 16);
 
 // Orders from outside follow the rules of OUCH, not ours. The program nasdaq_gate turns each
 // message into one command (nasdaq/rules.hpp), and this says what is special about it. It
@@ -88,7 +89,9 @@ struct Wish {
   u16 code;    // Refuse: the reason, for whoever writes the answer.
 };
 static_assert(sizeof(Wish) == sizeof(Command::program) && std::has_unique_object_representations_v<Wish>);
-inline bool from_outside(const Command& c) { return c.act >= Act::Gate && c.act <= Act::Query; }
+// Not by `act` alone: a trader of our own can send any number there, and it means nothing.
+inline bool from_outside(const Command& c) { return c.magic == kOutsideMagic && c.act >= Act::Gate && c.act <= Act::Query; }
+inline bool is_command(const Command& c) { return c.magic == kCommandMagic || from_outside(c); }
 inline Wish wish(const Command& c) { return __builtin_bit_cast(Wish, c.program); }  // Not every library has std::bit_cast.
 inline void set_wish(Command& c, const Wish& w) { c.program = __builtin_bit_cast(i64, w); }
 // The message itself follows its command in the log, in pieces of the same size, because
@@ -98,7 +101,7 @@ struct Tail {
   u16 magic;
 };
 inline constexpr u16 kTailMagic = 0x3254;
-static_assert(sizeof(Tail) == sizeof(Command) && kTailMagic != kCommandMagic);
+static_assert(sizeof(Tail) == sizeof(Command) && kTailMagic != kCommandMagic && kTailMagic != kOutsideMagic);
 
 struct Event {
   u64 order;    // The trader's id for the order this is about. Rejected: the command's target.

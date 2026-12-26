@@ -27,7 +27,7 @@ struct Flow {
     const u64 roll = rnd.below(1000);
     c.trader = u16(1 + rnd.below(7)), c.side = u8(rnd.below(2)), c.price = price(rnd.below(8)) + (c.side ? 3 : 0), c.qty = 1 + u32(rnd.below(60));
     c.stock = u16(1 + rnd.below(3));
-    auto finish = [&](Act act) { return c.act = act, set_wish(c, w), c; };
+    auto finish = [&](Act act) { return c.act = act, c.magic = kOutsideMagic, set_wish(c, w), c; };
     if (n < 40) {  // Some orders before anybody is an account, also of those who want to be one.
       if (rnd.below(8) == 0) return c.trader = u16(1 + rnd.below(4)), finish(Act::Account);
     } else if (n == 40) {
@@ -188,7 +188,7 @@ void limits() {
   nasdaq::Edge edge(in_memory(), 3000);
   auto put = [&](Act act, u16 trader, u16 stock, std::string_view text) {
     Command c{};
-    c.act = act, c.trader = trader, c.stock = stock, c.magic = kCommandMagic, c.t = 1;
+    c.act = act, c.trader = trader, c.stock = stock, c.magic = kOutsideMagic, c.t = 1;
     const std::string whole = with_text(c, nasdaq::stamped({1'000'000'000'000, 1, 1}, text));
     memcpy(&c, whole.data(), sizeof c);
     CHECK(whole.size() == whole_size(c) && good_tails(c, std::string_view(whole).substr(sizeof c)));
@@ -235,7 +235,7 @@ void text() {
     std::string s(n, 0);
     for (char& c : s) c = char(rnd.below(256));
     Command c{};
-    c.act = Act::Enter, c.magic = kCommandMagic;
+    c.act = Act::Enter, c.magic = kOutsideMagic;
     const std::string whole = with_text(c, s);
     memcpy(&c, whole.data(), sizeof c);
     const std::string_view tails = std::string_view(whole).substr(sizeof c);
@@ -313,7 +313,7 @@ void one_gate() {
   v.start(w, "");
   auto hello = [](u64 name) {
     Command c{};
-    c.act = Act::Gate, c.id = name, c.magic = kCommandMagic;
+    c.act = Act::Gate, c.id = name, c.magic = kOutsideMagic;
     return c;
   };
   auto said = [&](NodeId who) {  // What it was told last.
@@ -324,7 +324,7 @@ void one_gate() {
     return r.what;
   };
   Command day{};
-  day.act = Act::Day, day.magic = kCommandMagic;
+  day.act = Act::Day, day.magic = kOutsideMagic;
   const std::string whole = with_text(day, "any");
   auto lines = [&] { return w.log.size(); };
   const size_t empty = lines();
@@ -346,7 +346,7 @@ void one_gate() {
   CHECK(said(22) == What::Refused);  // Without all that belongs to it.
   // A trader who is an account can not come in by the other door, and nobody can be made one from there.
   Command account{};
-  account.act = Act::Account, account.trader = 9, account.magic = kCommandMagic;
+  account.act = Act::Account, account.trader = 9, account.magic = kOutsideMagic;
   Command login{};
   login.act = Act::Login, login.trader = 9, login.program = 1, login.magic = kCommandMagic;
   v.receive(w, 30, bytes(account));
@@ -356,6 +356,22 @@ void one_gate() {
   w.out.clear();
   v.receive(w, 30, bytes(login));
   CHECK(said(30) == What::Refused);
+  // Every number that means something from outside means nothing from a trader of our own. He is
+  // told so, keeps his connection, and does not become a gateway.
+  login.trader = 3, v.receive(w, 30, bytes(login)), v.wake(w), w.out.clear();
+  for (u64 n = 1; n <= u64(Act::Query) - u64(Act::Gate) + 1; n++) {
+    Command c{};
+    c.act = Act(u64(Act::Gate) + n - 1), c.trader = 3, c.id = n, c.program = 1, c.price = c.qty = c.stock = 1, c.magic = kCommandMagic;
+    CHECK(!from_outside(c) && whole_size(c) == sizeof c);
+    v.receive(w, 30, bytes(c)), v.wake(w);
+    Report r{};
+    for (auto& [to, m] : w.out)
+      if (to == 30) memcpy(&r, m.data(), sizeof r);
+    w.out.clear();
+    CHECK(r.what == What::Rejected && r.why == Why::BadCommand && r.request == n);
+  }
+  v.receive(w, 22, with_text(day, "still the gateway"));
+  CHECK(w.out.empty());
   // One command that the log does not take: nothing behind it may be taken either.
   struct Full : VenueNode {
     using VenueNode::VenueNode;

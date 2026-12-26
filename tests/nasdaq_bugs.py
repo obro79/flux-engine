@@ -25,6 +25,7 @@ BUGS = [
     ("the old connection of an account goes on", GATE, "x->who() == c.who()) x->lost();", "x->who() == c.who()) continue;"),
     ("a new leader does not send the last prices again", GATE, "sent_ = p.next() > kAgain ? p.next() - kAgain : 1;", "sent_ = p.next();"),
     ("no heartbeat on the price lines", GATE, "if (now - beat_ >= times_.beat) send(", "if (p.over()) send("),
+    ("a trader of our own can send what only a gateway may", MATCH, "return c.magic == kOutsideMagic && c.act >= Act::Gate", "return c.act >= Act::Gate"),
     ("an old connection of a gateway can still order", VENUE, "if (from != gate_ || c.trader", "if (c.trader"),
     ("goes on after a command that did not get into the log", VENUE, "if (!put_forward(w, c, whole)) gate_ = 0, tell(w, from, 0, What::Refused, Why::NotLoggedIn);", "put_forward(w, c, whole);"),
     ("the text of an order is not copied to the other machine", SAFE, "stored(c, whole), is_session_mark(c));", "stored(c), is_session_mark(c));"),

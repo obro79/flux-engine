@@ -248,7 +248,7 @@ class Gate {
 
   void ping(i64 now) {
     Command c{};
-    c.act = Act::Gate, c.id = u64(name_), c.magic = kCommandMagic;
+    c.act = Act::Gate, c.id = u64(name_), c.magic = kOutsideMagic;
     out_ += bytes(c), pinged_ = now;
   }
   void say(const Command& c, i64 wall, std::string_view text) {
@@ -273,7 +273,7 @@ class Gate {
   template <class Midnight>
   void ask_for_day(i64 wall, Midnight midnight) {
     Command c{};
-    c.magic = kCommandMagic;
+    c.magic = kOutsideMagic;
     auto put = [&](Act act, std::string_view text) { c.act = act, say(c, wall, text); };
     if (edge_.over()) return;
     if (!edge_.begun()) {

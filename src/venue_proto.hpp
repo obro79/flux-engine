@@ -141,7 +141,7 @@ inline bool from_version_1(const Command& c) { return c.magic == 0x3144 && c.sto
 // A command out of a log. An old one would mean something else here, so nobody may go on with it.
 inline const Command& known(const Command& c) {
   if (from_version_1(c)) throw std::runtime_error("this log is from before there were stocks. Only the version that wrote it can read it");
-  if (c.magic != kCommandMagic) throw std::runtime_error("this log does not hold exchange commands");
+  if (!is_command(c)) throw std::runtime_error("this log does not hold exchange commands");
   return c;
 }
 inline bool is_session_mark(const Command& c) { return c.trader == 0 && !from_outside(c); }

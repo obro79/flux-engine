@@ -22,7 +22,6 @@ lost, doubled and late on both lines. The clients are those of nasdaq_client.py,
 
 import argparse
 import collections
-import os
 import random
 import selectors
 import shutil
