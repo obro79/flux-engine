@@ -86,7 +86,7 @@ REAL = [
     ("prices on one line only", PROGRAM, "    if (to == kLineA) door.flush();", "    if (to == kLineB) return;\n    if (to == kLineA) door.flush();", "cut"),
     ("a synced journal still counts as not synced", PROGRAM, "  if (!memory) std::filesystem::remove(dir + \"/not-synced\");", "", "synced"),
     ("a second start changes the folder before it is refused", PROGRAM, "  const Lock only(dir,", "  if (false) Lock(dir,", "synced"),
-    ("a new leader can not begin when the log is full", SAFE, "stored(c), is_session_mark(c));", "stored(c));", "full"),
+    ("a new leader can not begin when the log is full", SAFE, "stored(c, whole), is_session_mark(c));", "stored(c, whole));", "full"),
     ("does not mind the journal of another machine", PAIR, "if (state_.whose != me_) throw", "if (false) throw", "swapped"),
     ("no snapshot counts", PROGRAM, "    for (auto& w : finished.take()) offered.push_back(w);", "", "forget"),
     ("the journal goes on in one file for ever", PROGRAM, "config.part_bytes = size_t(args.num(\"file-mb\")) << 20;", "", "forget"),

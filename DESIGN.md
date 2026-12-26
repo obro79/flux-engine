@@ -1,6 +1,6 @@
 # Design decisions
 
-Ten decisions worth arguing about, with what broke where something did, and then one line for each of the others.
+Eleven decisions worth arguing about, with what broke where something did, and then one line for each of the others.
 "Tried" means that it was built and dropped. Everything else was rejected by argument, without building or timing it.
 File names are in `src/`. AI agents made these designs and reviewed them: [how it was built](HOW-IT-WAS-BUILT.md).
 
@@ -8,6 +8,7 @@ File names are in `src/`. AI agents made these designs and reviewed them: [how i
 **The exchange:** [5](#5-one-thread-matches-and-a-price-is-found-in-at-most-eight-steps) · [6](#6-log-first-answer-second-and-every-start-is-a-new-session)
 **Market data:** [7](#7-readers-never-hold-up-the-engine)
 **Two copies:** [8](#8-two-copies-and-a-witness-not-plain-raft) · [9](#9-a-takeover-is-a-new-session-and-an-old-leader-cannot-pass-old-prices-for-good)
+**Nasdaq's formats:** [11](#11-nasdaqs-formats-are-spoken-by-a-program-beside-the-exchange-that-reads-its-log)
 **Testing:** [10](#10-decisions-run-in-a-pretend-world-and-the-tests-are-tested)
 
 ## 1. The log is the truth, and a record appears all at once
@@ -141,11 +142,33 @@ The price: each answer waits for the other copy. And both must run the same vers
 
 `node.hpp`, `sim*.hpp`. The worst bugs need several accidents in the right order, and real programs cannot repeat them. So the code that decides for the exchange and the two copies has no sockets, files or clocks. It gets a `World` with `now`, `send`, `wake_at`, `append` and `flush`, and a few more for snapshots. The simulator hands it a pretend one, where delays, losses, kills and power cuts follow a seed. A run that fails is cut down to a short list of faults.
 
-Tests that pass prove little, so these scripts plant bugs, one at a time, and see if a test fails. `tests/sim_planted.py` has 140 for the simulator itself, `tests/pair_bugs.py` 97 for the two copies, 28 of them in how they forget, and `tests/safe_bugs.py` 72 for the exchange, on one machine and on two. `tests/snapshot_bugs.py` has 57 for its snapshots, `tests/player_bugs.py` 34 for the program that plays a day into it, and `tests/judge_planted.py` about 180 for the judge of that day. The only results on record are from an earlier version of the second script, with 64 (`tests/pair_bugs.txt`): all noticed. CI does not run these scripts. Some plants that reviewers got past the tests are in [how it was built](HOW-IT-WAS-BUILT.md#what-the-reviewers-found).
+Tests that pass prove little, so these scripts plant bugs, one at a time, and see if a test fails. `tests/sim_planted.py` has 140 for the simulator itself, `tests/pair_bugs.py` 97 for the two copies, 28 of them in how they forget, and `tests/safe_bugs.py` 72 for the exchange, on one machine and on two. `tests/snapshot_bugs.py` has 57 for its snapshots, `tests/player_bugs.py` 34 for the program that plays a day into it, and `tests/judge_planted.py` about 180 for the judge of that day. `tests/nasdaq_bugs.py` has 41 for the gateway of [11](#11-nasdaqs-formats-are-spoken-by-a-program-beside-the-exchange-that-reads-its-log). The only results on record are from an earlier version of the second script, with 64 (`tests/pair_bugs.txt`): all noticed. CI does not run these scripts. Some plants that reviewers got past the tests are in [how it was built](HOW-IT-WAS-BUILT.md#what-the-reviewers-found).
 
 What broke was the simulator itself. After one fix, a single random number chose both the moment when a machine died and what its disk lost, so most combinations never came up (`b7e232f`). A simulator can go blind like that and still report no failures, so bugs are planted in it too.
 
 The price: the recorder and the market data engine are not built this way, so the simulator does not cover them. They have unit tests and tests on the real programs. The pretend world has no limit on how much a line carries, and no threads. Its disks can be full, lie or go bad, and its clocks can jump, but its orders are never altered: that is left to TCP. So `tests/every_order.cpp` goes the other way for the two copies: small cases, but every order of events, on the same code ([8](#8-two-copies-and-a-witness-not-plain-raft)).
+
+## 11. Nasdaq's formats are spoken by a program beside the exchange, that reads its log
+
+`nasdaq_gate.cpp`, `nasdaq/gate.hpp`, `nasdaq/edge.hpp`, `nasdaq/rules.hpp`. The exchange also speaks Nasdaq's published formats: orders in OUCH 5.0 over SoupBinTCP, and every order and trade in ITCH 5.0 over MoldUDP64. Both send numbered messages, and message 5,000 has to be the same after a restart, after a takeover and on either machine.
+
+So they are not made when something happens. They are made from the log. One `nasdaq_gate` runs beside each exchange program and reads the log on its machine, with two copies the one of final records. It has its own book, works out what each record did, and puts the messages into one stream for each account and one for the public. The order of the log is the only order, and nothing that is said can be untrue later, because it was final before it was read. The times in the messages, the name of the session and the numbers of orders and trades come out of the log too.
+
+The other way was to do this inside the exchange, as one more thing that it says. An answer would have two hops less. But then the same bytes from outside go through the same parser on both machines at the same record, and a mistake in it takes down both. Beside it, that mistake costs one gateway, which starts again with nothing lost. And the promises about crashes stay as they are: the gateway has no state, so there is nothing new to copy, to save or to agree on.
+
+What the exchange did need is a few commands of its own (`Wish` in `match.hpp`), because the rules differ. Our traders count 1, 2, 3, and a hole is refused. OUCH allows holes and ignores lower numbers. Our replace can keep its place. In OUCH it always goes to the back. Each message is one command in the log, a replace too, so no trade can come between the two halves. The original message goes into the log behind its command, because parts of it are repeated in the answer.
+
+*Order and loss.* With holes allowed, an order that got lost can not be sent again once a later one has used a higher number. So everything a gateway says goes over one connection, in order. If anything on it is lost, or the lead is, every client is cut off and what they had sent is thrown away. After the login they hear what was done, and send the rest again. A client is let in only when the exchange on that machine leads, and the gateway has read its log to the end.
+
+A leader that is cut off can believe for a while that it leads, and the other one is already further. A client that comes back from there names the session and asks for a message that this machine does not have. The gateway hangs up, and the client goes back to the other machine. `sim_nasdaq` found this one: at first such a client was let in, and heard that the stream was shorter than what it knew. `tests/nasdaq_bugs.py` breaks the gateway one line at a time to see that the tests notice.
+
+*The time.* It comes out of the log as well, or the two machines would not say the same. The last message from a gateway says what time it was, and the exchange's clock counts on from there. That clock begins at the start of the computer, so the one of the other machine can be days ahead or behind. At first that showed: after a takeover the first order in our own format was days ahead, and as time never goes back, so was the rest of the day. Now the time goes on from where it was when another exchange program takes over. It is late by as long as the change took, until the gateway has said what time it is. That is the first thing it writes on each new connection.
+
+*The day.* It is in the log as well. `Day` names the session, `List` gives a stock its name, `Account` says which trader uses OUCH, and then `OpenDay` and `EndDay`. The first gateway whose exchange leads writes what its setup file has and the log does not. In ITCH the public hears: start of messages, directory and "trading" for each stock, start of system hours, start of market hours. A stock that is added at noon is one more `List`, and is announced before its first order. The end is the same backwards, and every waiting OUCH order is canceled.
+
+The end of the session is not in the log. Each gateway ends its streams some time after the end of the day, by its own clock. So the log can go on after that, with a question or an order that came to the other machine. At first that stopped the program: a stream that is over takes no more. Now such an answer is left out. Before a gateway ends the session it listens to nobody any more, and waits until what it had taken has its answer. If the exchange is lost just then, there is none, and nobody can log in again to ask.
+
+The price: two hops more for each order, and reading the log is a poll every millisecond. The gateway needs the log from its first record, so old files can not be deleted, and a restart takes as long as reading all of it. While it is down, its exchange leads on and nobody can reach it. Something has to start it again.
 
 ## The others, one line each
 
@@ -172,6 +195,13 @@ The price: the recorder and the market data engine are not built this way, so th
 
 ## Known weak places
 
+- Nothing that speaks Nasdaq's formats here has ever talked to Nasdaq. The documents were the only thing to compare with, read twice ([what we do with each rule](NASDAQ-ORDERS.md)).
+- `nasdaq_gate` shows the streams of the day from files that it makes itself. With one exchange program and no second copy, a power cut can take the last second of the log. A client can then know more messages than there are.
+- Nothing limits how much one account sends. A question is one byte, and becomes a command in the log and an answer that is kept.
+- `nasdaq_gate` has room for 512 connections. If it is full, whoever has waited longest without a login has to go. So somebody who opens hundreds at once can push out an honest client in the moment before its login.
+- A gateway that is started again after the end of the day keeps the session open once more, for as long as at first, also for clients who were told that it is over.
+- A mass cancel, and the end of the day, are one command each and walk through all books. Nobody else is served meanwhile.
+- The exchange does not check who says that he is the gateway, just as it does not check who logs in as trader 5. Its port is on the loopback interface, and every program on the machine is trusted. The passwords of OUCH are checked by the gateway.
 - The two copies cannot serve traders on another computer. Order ports and prices stay on the loopback interface (`venue_net.hpp`), and only the link between the copies takes an address.
 - With two copies, a machine holds orders for a copy that is away only up to `--behind-mb`, or half of `--max-mb` if that is less. A copy that was away for longer gets a snapshot. If orders come so fast that this fills up again while the snapshot is sent and read, it gets another one, and may never catch up. Give it more memory then.
 - A program that reads the released log from outside has to keep up. What is older than the last two snapshots stays only up to `--keep-mb`. A program that is further behind stops and says that a file is missing.

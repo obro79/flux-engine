@@ -12,6 +12,8 @@ The tests kill, freeze and damage the real programs. Separate scripts put bugs i
    and works out what a whole order would cost across the four. Any saved answer can be checked by replaying the log, as long as its files are kept.
 3. **The exchange as two copies**, the harder extra part. Two programs hold the same log, and a small third one helps decide which leads.
    If the leader dies, the other takes over. It has only been run on one computer, never on two.
+4. **Orders and prices in Nasdaq's published formats.** A program beside the exchange takes orders in OUCH 5.0 over SoupBinTCP and sends every order and trade in ITCH 5.0 over MoldUDP64.
+   It makes them from the log, so both copies send the same message under the same number. [What it takes, and what it refuses with which code](NASDAQ-ORDERS.md).
 
 ## What it survives
 
@@ -23,6 +25,7 @@ Each row is a test that runs the real programs. [The second page](TESTS-AND-SPEE
 | The market data programs are killed one at a time, at random moments | No message is missing from both logs. The books end equal to the fake exchange's own | `break_it.py kill` |
 | Messages are lost or damaged on one feed | The other copy of the book is used. The broken one is thrown away, not patched | `break_it.py lie header` |
 | The leading copy is killed, frozen or cut off under load, while the other is level with it | The other takes over. No report that a trader was told becomes untrue | `safe.py kill freeze cut` |
+| Clients written from Nasdaq's documents alone trade while machines are killed, connections break at any byte, and price packets are lost on both lines | Each gets every answer once. The books that a listener builds are the exchange's own | `nasdaq_trade.py restart kills` |
 | Every order of messages, timers, crashes and one blank disk, for small cases | A released order is never replaced. This found a hole that random tests had missed. It covers small cases and is not a proof | `make every-order` |
 | Power is cut (imitated; the test of the two copies needs macOS) | One machine can lose about the last second of answered orders. A trader who knows more than the log is told so. Two copies that wait for the disk, and were level, lose nothing they told | `venue.py power`, `build/feed`, `safe.py power` |
 
@@ -49,6 +52,9 @@ make -j4 all tests && make check      # build, then the C++ tests: a few minutes
 python3 tests/break_it.py             # break the market data programs
 python3 tests/venue.py                # break the exchange
 python3 tests/safe.py --kills 20      # break the exchange that runs as two copies
+python3 tests/nasdaq_trade.py         # the same through Nasdaq's formats
+python3 tests/nasdaq_deaths.py        # and deaths at every point of one short story, a login for each number
+python3 tests/nasdaq_attack.py        # and random orders and bytes, against another reading of the documents
 make sim                              # thousands of random faults, repeatable from a seed
 make every-order                      # every order of events, for small cases of the failover rules. 3 minutes, 4 cores
 make fuzz                             # any bytes at all, wherever bytes come in from outside
@@ -67,7 +73,7 @@ It does not run the scripts that plant bugs.
 ## What it does not do
 
 - **It does not trade.** There is no strategy, and nothing here has made or lost money. It is not in production.
-- **It has no live connection to a real exchange.** Its feed is a fake exchange with a seed, or a recording.
+- **It has no live connection to a real exchange.** It speaks Nasdaq's published formats, and has never talked to Nasdaq. Its feed is a fake exchange with a seed, or a recording.
 - **Two copies become one when one is silent for 0.2 seconds.** Answers stop for that time, and then the other goes on alone. It prints that, but traders are not told.
   If that one is then lost too, trading stops until it is back. If its disk is lost, so is what it told alone.
 - **The two copies need changes to run on two machines.** Only the link between them takes an address. Traders and prices stay inside one computer.
@@ -83,4 +89,4 @@ It does not run the scripts that plant bugs.
 
 Start with [`src/log.hpp`](src/log.hpp), then [`src/match.hpp`](src/match.hpp) and [`src/venue.hpp`](src/venue.hpp).
 The two copies are in [`src/pair.hpp`](src/pair.hpp) and [`src/safe.hpp`](src/safe.hpp). The rules are at the top of each file.
-[DESIGN.md](DESIGN.md) has the ten decisions worth arguing about, what broke along the way, and why this is not plain Raft.
+[DESIGN.md](DESIGN.md) has the eleven decisions worth arguing about, what broke along the way, and why this is not plain Raft.

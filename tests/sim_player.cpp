@@ -202,7 +202,7 @@ struct One : Machine {
   struct Venue : VenueNode {
     std::vector<Command> log;
     Venue() : VenueNode(kRoom) {}
-    bool put_forward(World& w, const Command& c) override {
+    bool put_forward(World& w, const Command& c, std::string_view = {}) override {
       w.append(guarded(bytes(c)));
       log.push_back(c);  // After it, so a kill just before does not leave it here.
       happened(w, c);

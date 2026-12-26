@@ -75,11 +75,12 @@ class SafeVenue : public VenueNode {
   // The pair keeps each client's records in order, without holes, once. So every
   // trader is two clients of it: one for orders, whose numbers are the trader's own,
   // and one for logins and session marks, which are only counted.
-  static NodeId client(const Command& c) { return is_order(c) ? c.trader : kTraders + c.trader; }
-  bool put_forward(World&, const Command& c) override {
+  // All that comes from nasdaq_gate is one more client, also only counted.
+  static NodeId client(const Command& c) { return from_outside(c) ? 2 * kTraders : is_order(c) ? c.trader : kTraders + c.trader; }
+  bool put_forward(World&, const Command& c, std::string_view whole = {}) override {
     // A full log takes no more from traders. But without its mark a new leader could
     // not even hand over reports of what was done long ago.
-    return pair_.put_forward(peers_, client(c), pair_.newest_from(client(c)) + 1, stored(c), is_session_mark(c));
+    return pair_.put_forward(peers_, client(c), pair_.newest_from(client(c)) + 1, stored(c, whole), is_session_mark(c));
   }
   u64 newest(u16 trader) const override { return pair_.newest_from(trader); }  // Goes back by itself when records are dropped.
   i64 sure_at(World& w) override { return pair_.sure_at(w.now()); }
@@ -116,10 +117,11 @@ class SafeVenue : public VenueNode {
   SafeVenue(NodeId me, pair::Config config, u32 orders = kMaxOrders, u64 at_once = 10'000, u64 reports = ~u64(0)) : VenueNode(orders, reports), pair_(me, config), at_once_(at_once) {}
 
   // Records are stored as a recorder stores them, so whatever reads a log can read ours.
-  static std::string stored(const Command& c) {
+  static std::string stored(const Command& c, std::string_view whole = {}) {
+    if (whole.empty()) whole = bytes(c);
     Rec r{};
-    r.len = sizeof c, r.kind = Frame, r.t = c.t;
-    return std::string(bytes(r)).append(bytes(c));
+    r.len = u32(whole.size()), r.kind = Frame, r.t = c.t;
+    return std::string(bytes(r)).append(whole);
   }
   Command command(u64 seq) const {
     Command c;
@@ -167,11 +169,11 @@ class SafeVenue : public VenueNode {
     if (from >= kExchange && from <= kExchange + pair::kWitness) {
       pair_.receive(peers_, from - kExchange, message);
       look();
-    } else if (Command c; message.size() == sizeof c) {
+    } else if (Command c; message.size() >= sizeof c) {
       memcpy(&c, message.data(), sizeof c);
-      const bool knows_more = c.act == Act::Login && c.trader < kTraders && c.id > reports(c.trader).size() && i64(c.target) >= session();
+      const bool knows_more = !from_outside(c) && c.act == Act::Login && c.trader < kTraders && c.id > reports(c.trader).size() && i64(c.target) >= session();
       if (speaks() && !knows_more) VenueNode::receive(clients_, from, message);
-      else if (c.magic == kCommandMagic && c.trader < kTraders) tell(w, from, c.trader, What::Refused, Why::NotLoggedIn);
+      else if (is_command(c) && c.trader < kTraders) tell(w, from, c.trader, What::Refused, Why::NotLoggedIn);
     }
     end(w);
   }

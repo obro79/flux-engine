@@ -70,6 +70,18 @@ jobs:
       - name: A made-up trading day with faults, its verdict and its page
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/day_stage.py --short
+      - name: Every message of OUCH, asked one by one, and the table that says what we do with it
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_rules.py
+      - name: Clients written from Nasdaq's documents trade through breaks, losses and kills
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_trade.py
+      - name: A death at every point of a short story, two programs with one login, one who never reads
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_deaths.py
+      - name: Hostile bytes, and random orders against a second reading of the documents
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_attack.py
 
   fuzz:
     name: any bytes at all

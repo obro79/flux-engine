@@ -576,7 +576,7 @@ void full_for_a_while() {
   struct Small : VenueNode {
     using VenueNode::VenueNode;
     bool room = true;
-    bool put_forward(World& w, const Command& c) override { return room && VenueNode::put_forward(w, c); }
+    bool put_forward(World& w, const Command& c, std::string_view = {}) override { return room && VenueNode::put_forward(w, c); }
   };
   Hands w(1000);
   Small venue(kRoom);

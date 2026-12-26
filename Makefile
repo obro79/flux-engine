@@ -3,7 +3,7 @@ MARCH ?= -march=native
 CXXFLAGS ?= -O2 -g
 FLAGS := -std=c++20 -pthread -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror $(MARCH) $(CXXFLAGS)
 OUT ?= build
-PROGRAMS := recorder engine tool exchange venue venue_client pair safe itch_tool player judge day
+PROGRAMS := recorder engine tool exchange venue venue_client pair safe nasdaq_gate itch_tool player judge day
 
 all: $(PROGRAMS:%=$(OUT)/%)
 $(OUT)/%: src/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp)
@@ -39,7 +39,7 @@ $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp tests/
 $(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node nasdaq_orders nasdaq_prices day_judge day_rules
+TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node nasdaq_orders nasdaq_prices outside day_judge day_rules
 HELPERS := pair_load pair_reader look nasdaq_mirror
 $(OUT)/day_judge: src/day/judge.cpp
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
@@ -51,9 +51,9 @@ check-cpp: all tests
 tsan:
 	$(MAKE) build-tsan/threads OUT=build-tsan CXXFLAGS="-O1 -g -fsanitize=thread -include tests/one_map.h"
 	build-tsan/threads
-# The failure simulator: checks itself, then the pair, then the exchange, then one on the other, then who plays a day into it.
-sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed $(OUT)/sim_safe $(OUT)/sim_player
-	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000 && $(OUT)/sim_safe --runs 3000 && $(OUT)/sim_player --runs 3000
+# The failure simulator: checks itself, then the pair, then the exchange, then one on the other, then who plays a day into it, then the gateway.
+sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed $(OUT)/sim_safe $(OUT)/sim_player $(OUT)/sim_nasdaq
+	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000 && $(OUT)/sim_safe --runs 3000 && $(OUT)/sim_player --runs 3000 && $(OUT)/sim_nasdaq --runs 1000
 # Every order of events, for small cases of the pair's rules. With 4 cores and 5 GB it takes about 3 minutes.
 every-order: $(OUT)/every_order
 	$(OUT)/every_order
@@ -75,6 +75,7 @@ live: all $(OUT)/look
 clean:
 	rm -rf build build-asan build-tsan
 # The matching core against the same rules in Python, which shares no code with it.
-reference-match: $(OUT)/match
+reference-match: $(OUT)/match $(OUT)/outside
 	python3 tests/reference_match.py 300000 1 $(OUT)/match
+	python3 tests/reference_outside.py 5000 40 $(OUT)/outside
 .PHONY: all tests check check-cpp reference-match tsan clean sim every-order sim-planted nasdaq demo live fuzz day
