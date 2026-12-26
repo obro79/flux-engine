@@ -206,9 +206,9 @@ def summary(run, result, speed):
             )
 
 
-def play(rig, rnd, ports, trouble, *options, lines=60_000, seconds=15, speed=2.5):
+def play(rig, rnd, ports, trouble, *options, lines=60_000, seconds=15, speed=2.5, tape=None):
     """Plays a day while trouble(run) does its worst."""
-    tape = made_up(rig.dir / "tape", rnd, lines, seconds)
+    tape = tape or made_up(rig.dir / "tape", rnd, lines, seconds)
     run = Run(rig, tape, ports, "--speed", speed, *options)
     try:
         run.begun()
@@ -216,7 +216,7 @@ def play(rig, rnd, ports, trouble, *options, lines=60_000, seconds=15, speed=2.5
         result = run.result()
     finally:
         run.close()
-    assert result["finished"] and result["answered"] == lines
+    assert result["finished"] and result["answered"] == len(tape)
     run.speed = speed
     return run, result
 

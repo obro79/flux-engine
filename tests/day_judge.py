@@ -22,6 +22,7 @@ import time
 import types
 from pathlib import Path
 
+import make_itch_day
 import player
 import safe_rig
 import venue
@@ -232,9 +233,10 @@ def one_exchange(rnd, *options, one=True):
         raise
 
 
-def two_machines(rnd, *options, one=True):
+def two_machines(rnd, *options, one=True, day=None):
     rig, faults = safe_rig.Rig(BUILD, "memory", proxies=False), Faults()
     try:
+        how = day(rig, rnd) if day else {"lines": 30_000, "seconds": 20}
         follower = Follower(rig.lines, rig.repair)
 
         def trouble(run):
@@ -253,7 +255,7 @@ def two_machines(rnd, *options, one=True):
                 over()
 
         ports = ",".join(map(str, rig.ports))
-        run, result = player.play(rig, rnd, ports, trouble, *options, lines=30_000, seconds=20)
+        run, result = player.play(rig, rnd, ports, trouble, *options, **how)
         rig.whole()
         follower.end(rig.dir / "seen")
         waited = both_logs_whole(rig)
@@ -286,6 +288,31 @@ def two_many(rnd):
     return two_machines(rnd, "--connections", 40, one=False)
 
 
+def day_of_nasdaq(rig, rnd):
+    """A made-up day in Nasdaq's format, cut by build/day. 200 stocks, seven hours in some 9 seconds."""
+    day, _ = make_itch_day.make(rnd.randrange(10**6), 200, 60_000, rare=False)
+    (rig.dir / "itch").write_bytes(day.out)
+    cut = [BUILD / "day", "cut", "--file", rig.dir / "itch", "--out", rig.dir / "tape", "--from", "09:00"]
+    cut += ["--minutes", 420, "--traders", 40, "--made-up", "yes"]
+    p = subprocess.run([str(x) for x in cut], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    tape = (rig.dir / "tape").read_bytes()
+    _, lines, trades, *_ = player.HEAD.unpack_from(tape)
+    assert trades > 1000
+    end = player.HEAD.size + lines * player.LINE.size
+    return {"tape": list(player.LINE.iter_unpack(tape[player.HEAD.size : end])), "speed": 2800}
+
+
+def cut(rnd):
+    """The cutter, the player, two machines and the judge. The tape says which orders have to trade, also
+    after they were replaced, and the judge says KEPT only if all of them did."""
+    rig, said = two_machines(rnd, day=day_of_nasdaq)
+    v = json.loads((rig.dir / "verdict.json").read_text())
+    assert v["expected"] == v["lines"] and v["with_trades"] > 1000 and v["different"] == 0, v
+    assert len(v["stocks"]) > 100
+    return rig, said | {"stocks": len(v["stocks"]), "lines_with_trades": v["with_trades"]}
+
+
 def same_books(rnd):
     """The judge's books say the same as those written in Python, about random commands."""
     seed = rnd.randrange(10**6)
@@ -310,7 +337,7 @@ def nothing():
     return rig
 
 
-TESTS = {"shares_nothing": shares_nothing, "same_books": same_books, "alone": alone, "many": many, "two": two, "two_many": two_many}
+TESTS = {"shares_nothing": shares_nothing, "same_books": same_books, "alone": alone, "many": many, "two": two, "two_many": two_many, "cut": cut}
 
 
 def main():
