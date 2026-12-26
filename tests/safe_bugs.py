@@ -31,7 +31,7 @@ BUGS = [
     ("sure while alone, before the witness agreed", PAIR, "return alone() && agreed_ ? now", "return alone() ? now"),
     ("time from its own clock only", VENUE, "std::max({w.now(), newest_t_ + 1, after + 1})", "w.now()"),
     ("time not after what is still on its way", SAFE, "pair_.last() > pair_.begin() ? command(pair_.last()).t : 0", "0"),
-    ("welcome before the login is released", VENUE, "        return put_forward(w, c);\n      }\n      t.at", "        put_forward(w, c), t.asks = 0;\n      }\n      t.at"),
+    ("welcome before the login is released", VENUE, "        if (!put_forward(w, c)) t.asks = 0;  //", "        put_forward(w, c), t.asks = 0;  //"),
     ("takes orders while a new program's login is on its way", VENUE, "if (t.asks || c.id <= newest(c.trader)) return;", "if (c.id <= newest(c.trader)) return;"),
     ("a login that is in the log twice replaces itself", VENUE, "    if (login.program == t.program || t.replaced.contains(login.program)) return;\n", ""),
     ("the first of two logins on their way lets in the second", VENUE, "if (t.asks && c.t == t.login)", "if (t.asks && c.act == Act::Login)"),
@@ -58,6 +58,8 @@ FORGETS = [
     ("a snapshot leaves out who was replaced", VENUE, "io(t.program), io.list(t.replaced), t.", "io(t.program), t."),
     ("a snapshot leaves out the session", VENUE, "    io(session_), io(md_first_), io(newest_t_);\n    book_", "    io(md_first_), io(newest_t_);\n    book_"),
     ("takes a snapshot of what it does not know to be released yet", SAFE, "    if (seq > applied_) return false;\n", ""),
+    ("a follower goes on from the last part of a snapshot", FEED, "next_ = first_part_ + 1;", "next_ = h.first + 1;"),
+    ("a follower calls the books good before they have caught up", FEED, "newest_ = std::max(newest_, h.first);  // The books", "// The books"),
     ("forgets what has not happened here yet", PAIR, "u64 end = seals_.back().seq;", "u64 end = last();"),
 ]  # fmt: skip
 PROGRAM, DOOR, SHELF = "safe.cpp", "venue_net.hpp", "safe_files.hpp"
@@ -103,6 +105,8 @@ REAL = [
     ("after a snapshot, the released log begins with nothing before it", "pair_files.hpp", "  if (from.seq) {\n    std::filesystem::create_directory(made);", "  if (false) {\n    std::filesystem::create_directory(made);", "forget"),
     ("the repair service does not begin with the snapshot", PROGRAM, "return c.t == mine; }, saved, changes);", "return c.t == mine; }, nullptr, changes);", "forget"),
     ("starts again as a machine with a new disk", PROGRAM, "blank_ok = false, config.blank = 0)", ")", "forget"),
+    ("a new session is ahead of the clock", VENUE, "now >= least ? now : least +", "now >= least && now == w.now() ? now : std::max(now, least) +", "feed"),
+    ("waits for a login that was not taken", VENUE, "        if (!put_forward(w, c)) t.asks = 0;  //", "        put_forward(w, c);  //", "feed"),
     ("lets in one trader for each round", DOOR, "n < kAtOnce && (fd =", "n < 1 && (fd =", "crowd"),
 ]  # fmt: skip
 
@@ -137,10 +141,10 @@ def found(box, program="sim_safe", *options):
 
 
 def found_for_real(box, test):
-    if test == "shelf":  # What is deleted has a test of its own.
-        ran = subprocess.run([box / "build/shelf"], capture_output=True, text=True)
-        said = re.search(r"^FAIL (.*)", ran.stdout, re.M)
-        return ran.returncode and f"shelf: {said[1] if said else 'crashed'}"
+    if test in ("shelf", "feed"):  # What is deleted has a test of its own, and so has the exchange on one machine.
+        ran = subprocess.run([box / "build" / test], capture_output=True, text=True)
+        said = re.search(r"^(?:FAIL |tests/)(.*)", ran.stdout + ran.stderr, re.M)
+        return ran.returncode and f"{test}: {said[1] if said else 'crashed'}"
     ran = subprocess.run([sys.executable, "-B", box / "tests/safe.py", test], capture_output=True, text=True)
     for kept in re.findall(r"^  kept (.*)", ran.stdout, re.M):
         shutil.rmtree(kept)
@@ -154,7 +158,7 @@ def main():
     for bug in bugs:
         name, file, right, wrong, *test = bug
         one = "sim_feed" if bug in ONE else "sim_safe"
-        programs = ("shelf",) if test == ["shelf"] else ("safe", "pair", "venue", "venue_client") if bug in REAL else (one,)
+        programs = test if test in (["shelf"], ["feed"]) else ("safe", "pair", "venue", "venue_client") if bug in REAL else (one,)
         box = plant(name, file, right, wrong, *programs)
         forgets = ["--from", "18"] if bug in FORGETS else []
         said = found_for_real(box, *test) if bug in REAL else found(box, one, *forgets)

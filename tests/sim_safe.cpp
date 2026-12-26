@@ -216,6 +216,20 @@ std::vector<Fault> forgotten_vote(u64 seed) {
   const i64 t = 500 * kMs + some(seed, 1, 500 * kMs), dies = t + 200 * kMs + some(seed, 2, 100 * kMs), back = dies + 200 * kMs + some(seed, 3, 400 * kMs);
   return {{Kill, 4, 0, t, t + 100 * kUs, 0, 1}, {Split, 4, 6, t, back, 0, 1}, {Split, 5, 6, t, dies, 0, 1}, {Lie, 5, 0, t, dies + 50 * kMs, 0, 1}, {Power, 5, 0, dies, dies + 3 * kMs, 0, mix(seed, 5)}, {Split, 4, 5, dies, back, 0, 1}};
 }
+// The follower hears no prices for a while, again and again. The repair service keeps the last 8
+// changes, so each time the follower needs all books, in parts of 9 prices. Meanwhile the machines
+// die, and come back with a snapshot of their own.
+std::vector<Fault> follower_falls_behind(u64 seed) {
+  std::vector<Fault> f;
+  i64 t = kSec + some(seed, 1, 500 * kMs);
+  for (u64 i = 0; i < 6; i++) {
+    const i64 heard = t + 30 * kMs + some(seed, 10 + i, 200 * kMs), dies = heard - 5 * kMs + some(seed, 20 + i, 15 * kMs);
+    f.push_back({Cut, 1, 7, t, heard, 0, 1}), f.push_back({Cut, 2, 7, t, heard, 0, 1});
+    if (i % 2) f.push_back({some(seed, 30 + i, 2) ? Kill : Power, NodeId(4 + some(seed, 40 + i, 2)), 0, dies, dies + 50 * kMs + some(seed, 50 + i, 300 * kMs), 0, mix(seed, 60 + i)});
+    t = heard + 100 * kMs + some(seed, 70 + i, 400 * kMs);
+  }
+  return f;
+}
 // Machine 0 is cut off after a second and stays so. The traders reach both all the time.
 std::vector<Fault> cut_off_for_good(u64) { return {{Split, 4, 5, kSec, 60 * kSec, 0, 1}, {Split, 4, 6, kSec, 60 * kSec, 0, 1}}; }
 
@@ -265,7 +279,8 @@ int main(int n, char** a) {
                   scenario("safe, records are forgotten, one machine may never return", {.mortal = kMachines, .stays_dead = 300, .forgets = true}),
                   scenario("safe, records are forgotten, any restart may bring a blank disk", {.mortal = kMachines, .blank_in_10 = 3, .forgets = true}),
                   scenario("safe, records are forgotten, stored in memory only", {.mortal = kMachines, .memory = true, .forgets = true}),
-                  scenario("safe, records are forgotten, one disk breaks its word", {.mortal = kMachines, .forgets = true, .broken = only({Lie, Rot})})}) {
+                  scenario("safe, records are forgotten, one disk breaks its word", {.mortal = kMachines, .forgets = true, .broken = only({Lie, Rot})}),
+                  scenario("safe, records are forgotten, the follower falls behind", {.blank_in_10 = 3, .forgets = true, .aim = follower_falls_behind})}) {
     if (++number < o.from) continue;
     failed += explore(s, o);
     printf("  %llu takeovers, %llu programs replaced, %llu times stopped for good, %llu jumps by snapshot, %llu snapshots given to the other machine\n  oldest prices called good: %.1f ms\n", (unsigned long long)takeovers.exchange(0),

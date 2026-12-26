@@ -1,8 +1,9 @@
 """Plants the bugs of pair_bugs.py that are in the rules, and says which of them every_order finds.
 
-    python3 tests/every_order_bugs.py             every bug: 43 minutes on 4 cores
+    python3 tests/every_order_bugs.py             every bug: about 90 minutes on 4 cores
     python3 tests/every_order_bugs.py vote note   only bugs whose name has one of these words
 
+The bugs in how records are forgotten get only the cases in which they are, 7 to 11.
 UNSEEN says which it cannot find, and why. This fails if that list is wrong, either way.
 """
 
@@ -12,7 +13,7 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-from pair_bugs import BUGS, plant  # noqa: E402
+from pair_bugs import BUGS, FORGETS, plant  # noqa: E402
 
 SLOWER = "It can only make things slower or stop them, and every_order does not look at that. "
 UNSEEN = {
@@ -30,10 +31,10 @@ UNSEEN = {
 }
 
 
-def run(box):
+def run(box, only=()):
     """[(case, what was wrong or None, states)], or one line if the program did not get to its end."""
     try:
-        ran = subprocess.run([box / "build/every_order"], capture_output=True, text=True, timeout=900)
+        ran = subprocess.run([box / "build/every_order", *only], capture_output=True, text=True, timeout=900)
     except subprocess.TimeoutExpired:
         return [("all", "not done after 15 minutes", 0)]
     if ran.returncode not in (0, 1):
@@ -44,12 +45,16 @@ def run(box):
 
 def main():
     wrong = 0
-    bugs = [b for b in BUGS if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
+    bugs = [b for b in BUGS + FORGETS if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
     for name, file, right, bad in bugs:
         box = plant(name, file, right, bad)
         flags = "FLAGS=-std=c++20 -O2 -pthread -march=native"  # Without -Werror: a bug often leaves something unused.
         subprocess.run(["make", "-s", flags, "build/every_order"], cwd=box, check=True, capture_output=True)
-        cases = run(box)
+        cases = run(box) if (name, file, right, bad) in BUGS else []
+        for case in range(7, 12) if not cases else ():
+            cases += run(box, [str(case)])
+            if any(said for _, said, _ in cases):
+                break
         shutil.rmtree(box)
         found = [(states, case, said) for case, said, states in cases if said]
         print(name)
