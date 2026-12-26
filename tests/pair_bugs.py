@@ -85,7 +85,10 @@ BUGS = [
 ]  # fmt: skip
 
 # In rules 8 and 9: how records are forgotten, and a snapshot takes their place. Only those parts of sim_pair and
-# every_order know of that. Five more were tried and turned out to be harmless:
+# every_order know of that. Seven more were tried and turned out to be harmless:
+#   A copy that has the last record of a snapshot does not compare the checksum of the log: the next message
+#   of the leader has it too.
+#   A reader that is sent past what is forgotten counts as far behind: only the bare pair has readers, and it never forgets.
 #   A copy does not look at the checksum of the whole snapshot when it is all there: each message had one on the line.
 #   A snapshot goes on being sent after the lead was lost and won again: the other copy says that it has it.
 #   A copy goes on collecting under the name of an older snapshot: the checksum of the whole is wrong, and it begins again.
@@ -125,7 +128,7 @@ FORGETS = [
 
 # The same, and the test of pair.py that must fail.
 REAL = [
-    ("starts on a journal with damaged synced bytes", FILES, "if (damaged(stored)) fail", "if (false) fail", "torn"),
+    ("starts on a journal with damaged synced bytes", FILES, "if (damaged(stored) || (ends", "if ((ends", "torn"),
     ("calls every bad place in the journal damage", FORMAT, "return stored.find(stored_form(kSynced, {}), whole(stored)) != std::string_view::npos;", "return whole(stored) < stored.size();", "torn"),
     ("does not sync at restart", RULES, "flush(w);  // Rule 1.", "must_store_ = false, durable_ = last();  // Rule 1.", "unsynced"),
     ("does not say that the witness is gone", SOCKETS, "now - node.heard_witness() < 2 * quiet", "true", "witness"),
