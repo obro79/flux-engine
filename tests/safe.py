@@ -32,6 +32,7 @@ import zlib
 from pathlib import Path
 
 import pair
+import reference
 import venue
 from safe_rig import CONT, KILL, STOP, Rig, Trader
 
@@ -107,6 +108,7 @@ def stocks(rig, rnd, times=5):
 def version_1(rig, rnd):
     """Both machines are started again with journals from before there were stocks. They say so and stop, and do
     not go on as if the old commands meant something else."""
+    said = lambda i: (rig.dir / f"stderr{i}").read_text()  # noqa: E731
     rig.trade(rnd, 1)
     rig.rest(0.5)
     for i in range(3):
@@ -125,8 +127,25 @@ def version_1(rig, rnd):
             at += 16 + size
         path.write_bytes(made)
         rig.start(i)
-        assert rig.up[i].wait(10) == 1 and "this log is from before there were stocks" in rig.log(), rig.log()
+        assert rig.up[i].wait(10) == 1 and "this log is from before there were stocks" in said(i), rig.log()
         assert path.read_bytes() == made, "it changed a journal that it can not read"
+    # Without syncs, and the computer was restarted. Such a journal is put aside and a blank one begun, so
+    # nobody would ever read it. The released log says it as well.
+    rig.store = "memory"
+    for i in range(2):
+        folder = rig.dir / str(i)
+        records = [reference.record(venue.old_command(r[-1]), *r[:7]) for r in reference.records(folder, "R")]
+        for f in folder.glob("R-*.log"):
+            f.unlink()
+        (folder / "R-00000001.log").write_bytes(b"".join(records) + bytes(1 << 20))
+        (folder / "not-synced").write_text("1")
+        rig.computer_restarted(i)
+        everything = lambda: {f.name: f.read_bytes() for f in folder.iterdir() if f.is_file() and f.name != "boot"}  # noqa: E731, B023
+        before = everything()
+        rig.errors[i].truncate(0)
+        rig.start(i)
+        assert rig.up[i].wait(10) == 1 and "this log is from before there were stocks" in said(i), rig.log()
+        assert everything() == before, "it changed what it can not read"
     return {"journal_bytes": len(made)}
 
 

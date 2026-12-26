@@ -630,7 +630,10 @@ def stocks(rig, rnd):
         rig.kill()
         kills += 1
         rig.start()
+        rig.ready()  # Otherwise a slow computer would never get anything done between two kills.
+        assert time.time() < end, f"after five minutes and {kills} kills the traders are not done"
 
+    end = time.time() + 300
     crowd = play(rig, rnd, 80_000, during, traders=4, stocks=range(1, 10_001))
     for p in rig.watchers.values():
         p.send_signal(signal.SIGCONT)
@@ -727,19 +730,29 @@ def version_1(rig, rnd):
     while not list(log.glob("*.snapshot")) and time.time() < end:
         time.sleep(0.01)
     rig.kill()
-    records = list(reference.records(log, "V"))
-    for f in log.glob("V-*"):
-        f.unlink()
-    with open(log / "V-00000001.log", "wb") as f:
-        for r in records:
-            f.write(reference.record(old_command(r[-1]), *r[:7]))
-        f.truncate(4 << 20)  # With room to go on.
-    before = (log / "V-00000001.log").read_bytes()
-    for more in ((), ("--snapshots", "no")):
-        rig.start(*more)
-        assert rig.venue.wait(10) == 1 and "this log is from before there were stocks" in rig.log(), rig.log()
-        assert (log / "V-00000001.log").read_bytes() == before, "it changed a log that it can not read"
-    return {"records": len(records)}
+    records = [reference.record(old_command(r[-1]), *r[:7]) for r in reference.records(log, "V")]
+    bent = bytearray(b"".join(records))
+    bent[len(bent) // 2] ^= 4
+    half = len(records) // 2
+    logs = {  # Which files there are. A spare one is all zeros.
+        "whole": {1: b"".join(records), 2: b"", 3: b""},
+        "damaged": {1: bent, 2: b""},
+        "damaged in its first record": {1: b"\x01" + bent[1:]},
+        "the first file was deleted": {2: b"".join(records[half:]), 3: b""},
+    }
+    for name, files in logs.items():
+        for f in log.glob("V-*.log*"):
+            f.unlink()
+        for number, data in files.items():
+            (log / f"V-{number:08}.log").write_bytes(data + bytes((4 << 20) - len(data)))
+        everything = lambda: {f.name: f.read_bytes() for f in log.iterdir()}  # noqa: E731
+        before = everything()
+        for more in ((), ("--snapshots", "no")):
+            rig.errors.truncate(0)
+            rig.start(*more)
+            assert rig.venue.wait(10) == 1 and "this log is from before there were stocks" in rig.log(), f"{name}: {rig.log()}"
+            assert everything() == before, f"{name}: it changed a log that it can not read"
+    return {"records": len(records), "logs": list(logs)}
 
 
 def crowd(rig, rnd):
