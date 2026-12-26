@@ -81,7 +81,8 @@ function showBars(b, asked) {
   const some = b.counts.filter((n) => n > 0).sort((x, y) => x - y);
   const top = Math.max(4, (some[Math.floor(some.length / 2)] ?? 1) * 4);
   const cut = b.counts.some((n) => n > top);
-  put($("chartNote"), `Each bar is ${b.step_ms} ms.${cut ? " A bar in the other color is too tall to draw in full: orders that had waited, answered at once." : ""}`);
+  const waited = b.marks.some((m) => m.what === "again") ? " After a stop, that is orders that had waited, answered at once." : "";
+  put($("chartNote"), `Each bar is ${b.step_ms} ms.${cut ? ` A bar in the other color is too tall to draw in full.${waited}` : ""}`);
   let out = "";
   b.counts.forEach((n, i) => {
     if (!n) return;
@@ -185,9 +186,9 @@ const MEANS = {
 function showVerdict(v) {
   $("verdict").hidden = !v;
   if (!v) return;
-  const [tone, means] = MEANS[v.word];
+  const [tone, means] = v.began ? MEANS[v.word] : ["mend", "This day did not begin, so nothing was broken and nothing checked."];
   $("verdict").dataset.tone = tone;
-  put($("word"), v.word);
+  put($("word"), v.began ? v.word : "Not started");
   $("why").replaceChildren(tag("p", means), ...(v.word === "KEPT" ? [] : v.why.map((w) => tag("p", `${upper(w)}.`))));
 }
 
@@ -254,7 +255,7 @@ function show(s) {
   if (s.phase === "judging") return setNow(["wait", "The day is over. The checker goes through all of it once more."]);
   if (s.verdict) {
     showFinal(s);
-    return setNow([MEANS[s.verdict.word][0], `The day is over: ${s.verdict.word}.`]);
+    return setNow([MEANS[s.verdict.word][0], s.verdict.began ? `The day is over: ${s.verdict.word}.` : "The day did not begin."]);
   }
   setNow(["wait", "Writing the day and starting the exchange. This takes a few seconds."]);
 }

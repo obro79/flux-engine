@@ -227,6 +227,7 @@ struct Verdict {
   u64 trades = 0, expected = 0, different = 0, first_different = 0;
   u64 with_trades = 0;  // Lines that traded, or should have. The others say little.
   u64 changes = 0, seen = 0, followers = 0, pictures = 0, good_checked = 0, copied = 0, ordered_pairs = 0;
+  u64 unseen = 0;  // Changes at the end of the log that a price follower does not have.
   u64 waiting = 0, most_waiting = 0;
   u64 bought = 0;
   std::vector<Stop> stops;
@@ -845,6 +846,7 @@ class Judge {
     v_.followers = followers_.size();
     for (auto& f : followers_) {
       if (f.at < f.rows) throw Broken{5, 0, "a price follower: change " + text(row<Seen>(f.file, f.at).number) + ", and the log gives only " + text(v_.changes)};
+      v_.unseen = std::max(v_.unseen, v_.changes - f.used);
       if (f.used < v_.changes) stopped(5, "a price follower never got the last " + text(v_.changes - f.used) + " changes");
       if (!f.begun) unknown("a price follower saw nothing");
     }
@@ -995,7 +997,7 @@ inline std::string as_json(const Verdict& v) {
   out += ",\"fingerprint\":" + quoted(hex(v.fingerprint));
   const auto put = [&](const char* what, auto x) { out += std::string(",\"") + what + "\":" + text(x); };
   put("lines", v.lines), put("in_log", v.in_log), put("sessions", v.sessions), put("reports", v.reports), put("repeats", v.repeats), put("trades", v.trades);
-  put("expected", v.expected), put("with_trades", v.with_trades), put("different", v.different), put("changes", v.changes), put("seen", v.seen), put("copied", v.copied), put("waiting", v.waiting), put("most_waiting", v.most_waiting);
+  put("expected", v.expected), put("with_trades", v.with_trades), put("different", v.different), put("changes", v.changes), put("seen", v.seen), put("unseen", v.unseen), put("copied", v.copied), put("waiting", v.waiting), put("most_waiting", v.most_waiting);
   put("longest_stop_ns", v.longest), put("stopped_ns", v.stopped_for), put("longest_wait_ns", v.latest), put("late", v.late), put("faults", v.faults.size());
   list("stops", v.stops, [](const Stop& s) { return "[" + text(s.from) + "," + text(s.to) + "]"; });
   list("stocks", v.stocks, [](const std::pair<u16, u64>& s) { return "[" + text(s.first) + "," + quoted(hex(s.second)) + "]"; });

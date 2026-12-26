@@ -146,6 +146,8 @@ def told_too_little(kept):
         command += ["--speed", "1", "--allow-ms", "3000", "--json", kept / "short.json"]
         code = subprocess.run([str(x) for x in command], capture_output=True, check=False).returncode
         assert code == 2, f"the judge ended with {code} when a price follower stopped early"
+        said = json.loads((kept / "short.json").read_text())
+        assert abs(said["unseen"] / said["changes"] - (1 - part)) < 0.1, "the judge does not say how much it missed"
 
 
 def twice():
@@ -432,6 +434,8 @@ def page():
         assert turned[0]["checked"]["sure"] != "good" and turned[0]["lost"]["sure"] != "good", "green right after a fault"
         away = [s for s in turned if "dead" in s["parts"]]
         assert away and all(s["checked"]["sure"] != "good" for s in away), "green for both logs while one copy was dead"
+        gone = [s for s in away if (s["silent_ms"] or 0) < 100 and s["checked"]["upto"] > s["faults"][0]["clock"]]
+        assert gone and all("logs" in s["checked"]["behind"] for s in gone), "both logs, it says, while one copy was dead"
         part = [s for s in away if s["checked"]["sure"] == "part"]
         assert part and all(s["checked"]["behind"].get("logs", "~") < s["checked"]["upto"] for s in part[1:]), "it does not say how far the logs were compared"
         dark = [s for s in turned if "dead" in s["parts"] and (s["silent_ms"] or 0) > 150]
@@ -445,6 +449,8 @@ def page():
         assert v.press("kill")[0] == 409
         stale = [s for s in v.states if s["phase"] == "judging" and "good" in (s["lost"]["sure"], s["checked"]["sure"], s["stops"]["sure"])]
         assert not stale, "green when nobody looked any more"
+        calm = [s["checked"]["behind"] for s in v.states[:pressed] if s.get("checked")]
+        assert sum(map(bool, calm)) < len(calm) / 5, f"before any fault it called something behind {sum(map(bool, calm))} times of {len(calm)}"
         assert v.press("again", "same")[0] == 200
         code, said = v.press("again", "new")
         assert code == 409, "another window took the day away from the first one"

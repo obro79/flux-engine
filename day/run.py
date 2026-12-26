@@ -592,7 +592,7 @@ class Run:
             doubts.append(f"{missing} of the planned faults did not come")
         late = self.lateness(names)
         if late["part"] > LATE_PART:
-            doubts.append(f"the player itself was over {LATE // MS} ms late with {late['part']:.1%} of its orders")
+            doubts.append(f"the player itself was over {LATE // MS} ms late with {late['part']:.2%} of its orders, and {LATE_PART:.0%} is allowed")
         word = judged["word"]
         if word == STOPPED and judged["longest_stop_ns"] - late["stood_still_ms"] * MS <= self.plan.allow < judged["longest_stop_ns"]:
             doubts.append(f"the player itself stood still for {late['stood_still_ms']:.0f} ms, so that stop may be its own")

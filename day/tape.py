@@ -65,7 +65,7 @@ def read(path):
             data = f.read(HEAD.size)
         size = path.stat().st_size
     except OSError as e:
-        raise BadTape(str(e)) from None
+        raise BadTape(f"{path}: {e.strerror}") from None
     if len(data) < HEAD.size:
         raise BadTape(f"{path} is too short for a tape")
     magic, lines, trades, standing, first, last, source, *_ = HEAD.unpack(data)
