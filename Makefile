@@ -3,13 +3,13 @@ MARCH ?= -march=native
 CXXFLAGS ?= -O2 -g
 FLAGS := -std=c++20 -pthread -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror $(MARCH) $(CXXFLAGS)
 OUT ?= build
-PROGRAMS := recorder engine tool exchange venue venue_client pair safe itch_tool player
+PROGRAMS := recorder engine tool exchange venue venue_client pair safe itch_tool player judge
 
 all: $(PROGRAMS:%=$(OUT)/%)
 $(OUT)/%: src/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $< -o $@
-# The programs that play a day into the exchange.
+# The programs that play a day into the exchange, and judge it.
 $(OUT)/%: src/day/%.cpp $(wildcard src/*.hpp src/day/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $< -o $@
@@ -39,8 +39,9 @@ $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp tests/
 $(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node nasdaq_orders nasdaq_prices
+TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node nasdaq_orders nasdaq_prices day_judge
 HELPERS := pair_load pair_reader look nasdaq_mirror
+$(OUT)/day_judge: src/day/judge.cpp
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
 	bad=0; for t in check-cpp reference-match nasdaq; do $(MAKE) $$t || bad=1; done; exit $$bad

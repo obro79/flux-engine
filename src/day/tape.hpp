@@ -40,7 +40,7 @@ struct TapeLine {
 static_assert(sizeof(TapeLine) == 32);
 
 struct TapeTrade {
-  std::uint32_t line;    // The line that made the waiting order.
+  std::uint32_t line;    // The line that gave the waiting order its present name: the one that made it or, after replaces, the last of those.
   std::uint32_t qty;
 };
 static_assert(sizeof(TapeTrade) == 8);
