@@ -109,7 +109,7 @@ FORGETS = [
     ("a new part of the storage lacks votes and notes", RULES, "Part{state_, seq,", "Part{State{0, {}, kNobody, me_, 0}, seq,"),
     ("the records in a new part of the storage are left out", RULES, "for (u64 i = seq + 1; i <= last(); i++) log_.add_to(all, i);", ""),
     ("still counts on a snapshot that has gone bad", RULES, "if (!all_good) new_part(w, released_), flush(w);", ""),
-    ("does not know that what a snapshot covers was released", RULES, "    released_ = seals_.back().seq;\n    log_.forget(released_);", "    log_.forget(seals_.back().seq);"),
+    ("does not know that what a snapshot covers was released", RULES, "    released_ = std::max(released_, seals_.back().seq);\n", ""),
     ("says that it lacks what it has forgotten", RULES, "me_ == kWitness || m.seq < log_.begin() || ", "me_ == kWitness || "),
     ("stores a record again that it has forgotten", RULES, "if (seq < log_.begin()) return;", ";"),
     ("begins after a snapshot without the checksum of the log", RULES, "log_.begin_at(m.seq, m.seq_term, p.seal.log, clients);", "log_.begin_at(m.seq, m.seq_term, 0, clients);"),

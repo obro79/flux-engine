@@ -557,6 +557,7 @@ class Pair : public Node {
     if (!log_.has(p.seq, p.term)) log_.begin_at(p.seq, p.term, p.log, clients), parts_.clear();
     if (p.seq < last()) log_.cut(p.seq + 1);
     parts_.push_back(p.seq), part_size_ = 0;
+    released_ = p.seq;  // A part never begins before that. So nobody can have us replace it.
     each_entry(body, [&](const EntryHead& h, std::string_view data) { log_.add(h, data); });
   }
   // The newest one that is whole, and that the log goes on from. False if a newer one was not.
@@ -575,8 +576,8 @@ class Pair : public Node {
     if (seals_.size() > 2) seals_.erase(seals_.begin(), seals_.end() - 2);
     if (log_.begin() && seals_.empty()) throw std::runtime_error("the records up to " + std::to_string(log_.begin()) + " are gone, and there is no good snapshot of them. This machine needs a new disk");
     if (seals_.empty()) return all_good;
-    released_ = seals_.back().seq;
-    log_.forget(released_);  // So the program around us knows what to begin with: a snapshot of all up to begin().
+    released_ = std::max(released_, seals_.back().seq);
+    log_.forget(seals_.back().seq);  // So the program around us knows what to begin with: a snapshot of all up to begin().
     return all_good;
   }
 
