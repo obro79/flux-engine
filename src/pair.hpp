@@ -101,6 +101,9 @@ class Pair : public Node {
   u64 newest_from(NodeId client) const { return log_.newest_from(client); }  // Its last record here, released or not.
   std::string take_refusal() { return std::exchange(refused_, {}); }  // A client record it would not take, and why.
 
+  // For a program that stores the released records too, right after start(). So it may know that more
+  // were released than anybody has told this node yet. Those may never be replaced.
+  void known_released(u64 seq) { released_ = std::max(released_, std::min(seq, last())); }
   // Puts record `n` of a client into the log. Only a leader takes one, and each
   // client's records in order, once. False if it was not taken. Clients get here by
   // message. A program in the same Node may call it, and after each call to the pair

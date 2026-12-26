@@ -120,6 +120,7 @@ class SafeVenue : public VenueNode {
   u64 applied() const { return applied_; }
   const pair::Pair& pair() const { return pair_; }
   std::string take_refusal() { return pair_.take_refusal(); }
+  void known_released(u64 seq) { pair_.known_released(seq); }  // After start(), see there.
 
   void start(World& w, std::string_view disk) override {
     begin(w);

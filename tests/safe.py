@@ -236,6 +236,46 @@ def disk_full(rig, rnd):
     return {"it_said": said, "back_after_ms": round(ms), **rig.finish()}
 
 
+def lied(rig, rnd):
+    """One machine's disk confirmed more than it kept, and that one then leads alone. Nothing can bring back what
+    it lacks. But the other machine still has it when it returns. It must stop and say so, and not take new
+    orders under the numbers of old ones: the two would then send different prices."""
+    count = {}
+
+    def trade(who, orders):
+        s = login(rig, who, who, patience=1)
+        for n in range(1, orders + 1):
+            s.sendall(venue.command(venue.LIMIT, n, who, price=1000 * who + n, stock=1 + n * 997 % 10_000, program=who))
+            assert venue.hear(s).what == venue.ACCEPTED
+        count[who] = orders
+
+    b = 1 - rig.led_agreed()
+    trade(4, 10)
+    rig.whole()
+    rig.signal(b, KILL)
+    kept = (rig.dir / str(b) / "journal").read_bytes()
+    rig.start(b)
+    rig.whole()
+    trade(5, 50)
+    rig.whole()
+    for i in (b, 1 - b):
+        rig.signal(i, KILL)
+    before = list(reference.records(rig.dir / str(1 - b), "R"))
+    assert len(before) >= sum(count.values()), "the log lacks orders that were answered"
+    (rig.dir / str(b) / "journal").write_bytes(kept)
+    rig.start(b)
+    rig.wait("the machine that forgot to lead", lambda: rig.leader() == b)
+    trade(6, 100)
+    for _ in range(2):  # Whoever starts it again gets the same answer.
+        rig.start(1 - b)
+        assert rig.up[1 - b].wait(20) == 1, "the other machine goes on"
+        said = (rig.dir / f"stderr{1 - b}").read_text().splitlines()[-1]
+        assert "asked to replace a released record" in said, f"it does not say why it stopped: {said}"
+        assert list(reference.records(rig.dir / str(1 - b), "R")) == before, "its released log was changed"
+    trade(7, 10)
+    return {"it_said": said, "lost_with_the_disk": count[5]}
+
+
 def wild(rig, rnd):
     """One trader's program has gone wild. It sends orders and cancels as fast as it can, 50,000 at a time.
     The others go on trading, also when the leader dies in the middle of that."""
@@ -455,7 +495,7 @@ def chaos(rig, rnd, seconds=30):
 
 
 ALL = (kill, stocks, version_1, crowd, freeze, cut, witness, together, chaos, power, no_power, synced, full, swapped)
-ALL += (disk_full, wild)
+ALL += (disk_full, wild, lied)
 TESTS = {test.__name__: test for test in ALL}
 # The others are run either way. A kill of all three at once is the harder test without syncs.
 STORE = dict(power="disk", swapped="disk", together="memory", no_power="memory", synced="memory", full="memory")

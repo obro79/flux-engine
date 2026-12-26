@@ -211,7 +211,7 @@ struct Pretend {
       if (rnd.below(1000) < chance) return;
       for (int copies = rnd.below(1000) < repeat ? 2 : 1; copies; copies--) {
         i64 at = clock + (dst == 21 && clock > slow_from && clock < slow_from + 100'000'000 ? 300'000'000 : 20'000) + i64(rnd.below(rnd.below(1000) < late ? 3'000'000 : 5000));
-        if (i64& before_it = newest_at[{src, dst}]; in_line && src != kLineA && src != kLineB) at = before_it = std::max(at, before_it + 1);  // At one moment two programs could start, and a name is a moment.
+        if (i64& before_it = newest_at[{src, dst}]; in_line && src != kLineA && src != kLineB) at = before_it = std::max(at, before_it);
         mail.push({at, ++order, dst, src, std::string(m)});
       }
     };
@@ -237,7 +237,7 @@ struct Pretend {
     while (clock < until && !mail.empty()) {
       Mail m = mail.top();
       mail.pop();
-      clock = m.at;
+      clock = std::max(m.at, clock + 1);  // Never twice the same: programs are named by the moment they start.
       if (!venue && clock >= back) attempt([&] { bring_up(); }, back);
       follow();
       auto n = node.find(m.to);

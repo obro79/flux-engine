@@ -118,6 +118,7 @@ int main(int argc, char** argv) try {
   const u64 file_bytes = u64(args.num("file-mb")) << 20;
   pair::mend_released_log(dir, venue.pair(), file_bytes);
   LogWriter log(dir, 'R', file_bytes);
+  venue.known_released(log.seq());
   // The session this program began, for the repair service: it answers for no other.
   std::atomic<i64> mine{0};
   Repair helper(int(args.num("repair-port")), dir, 'R', [&](const Rec&, const Command& c) { return c.t == mine; });

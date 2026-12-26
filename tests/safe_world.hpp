@@ -127,17 +127,37 @@ struct Program : Node {
 // One machine: the thread that takes orders, and the one that answers for missing
 // changes. That one reads the released log a little later.
 struct Machine : Program {
+  // The released log R, which outlives the program. What it says once must stay true, because
+  // the repair service and everybody who reads the log take it from there.
+  using Released = std::vector<std::string>;
+  Released& log;
   SafeVenue venue;  // It applies 3 commands at a time, so that it is often caught up only in part.
   RepairNode repair{8, kRoom, 9};  // It keeps so few changes that a follower sometimes needs a snapshot, and sends that in small parts.
   u64 read = 0;
   Via out{[](World& w, NodeId to, std::string_view m) { to < 16 ? w.send(to, m) : w.send(kTrade + to % 4, in_life((to - 16) / 4, m)); }};
-  Machine(NodeId id, pair::Config c, bool syncs, const bool& f) : Program(f), venue(id, c, kRoom, 3) { out.syncs = syncs; }
-  void start(World& w, std::string_view stored) override { venue.start(out.to(w), stored); }
+  Machine(NodeId id, pair::Config c, bool syncs, const bool& f, Released& r) : Program(f), log(r), venue(id, c, kRoom, 3) { out.syncs = syncs; }
+  void start(World& w, std::string_view stored) override {
+    venue.start(out.to(w), stored);
+    // As pair::mend_released_log does: R has all up to the newest record that the journal has too.
+    size_t end = std::min<size_t>(log.size(), venue.pair().last());
+    while (end && log[end - 1] != venue.pair().entry(end).data) end--;
+    log.resize(end);
+    for (size_t i = 0; i < end; i++) log[i] = venue.pair().entry(i + 1).data;
+    venue.known_released(end);
+  }
+  bool log_is_right() const {
+    for (size_t i = 0; i < std::min<size_t>(log.size(), venue.pair().last()); i++)
+      if (log[i] != venue.pair().entry(i + 1).data) return false;
+    return log.size() <= venue.pair().last();
+  }
   void wake(World& w) override {
-    run([&] { venue.wake(out.to(w)); });
+    run([&] { venue.wake(out.to(w)), write_log(); });
   }
   void receive(World& w, NodeId from, std::string_view m) override {
-    run([&] { hear(w, from, m); });
+    run([&] { hear(w, from, m), write_log(); });
+  }
+  void write_log() {
+    while (log.size() < venue.applied()) log.push_back(venue.pair().entry(log.size() + 1).data);
   }
   void hear(World& w, NodeId from, std::string_view m) {
     if (from >= kTrade) return venue.receive(out.to(w), 16 + 4 * life_in(m) + from - kTrade, m.substr(4));
@@ -252,6 +272,7 @@ struct Truth {
       for (u16 t = 1; t <= 3; t++) sim.check(v.reports(t).size() == reports[t].size(), "a machine lacks a report");
       sim.check(v.changes() == md.size() && v.session() == session, "a machine counts changes or sessions differently");
       if (began) compare(v), takeovers += sessions > 1;
+      if (began) sim.check(m->log_is_right(), "the released log of a machine has a record that its journal has not");
     }
   }
   void compare(const SafeVenue& v) {  // Slow, so only now and then.
@@ -417,6 +438,7 @@ void nobody_is_deceived(Sim& sim) {
   const Machine* m[2];
   for (NodeId i : {0u, 1u}) m[i] = sim.node<Machine>(kExchange + i);
   auto well = [](const Machine* x) { return x && !x->stopped && !x->venue.pair().blank(); };
+  for (auto* x : m) sim.check(!well(x) || x->log_is_right(), "the released log of a machine has a record that its journal has not");
   if (well(m[0]) && well(m[1]))
     for (u64 n = std::min(m[0]->venue.applied(), m[1]->venue.applied()); n; n--) sim.check(m[0]->venue.pair().entry(n).data == m[1]->venue.pair().entry(n).data, "the two machines differ, and nobody says so");
   const Machine* leader = well(m[0]) && m[0]->venue.speaks() ? m[0] : well(m[1]) && m[1]->venue.speaks() ? m[1] : nullptr;
