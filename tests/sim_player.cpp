@@ -277,11 +277,14 @@ struct Truth {
 };
 
 struct Desk : Player {
-  Desk(Truth& t, Config c, bool quick, bool is_wrong) : Player(t.tape.head, t.tape.lines, c), truth(t), told_at_once(quick), wrong(is_wrong) {}
+  Desk(Truth& t, Config c, bool quick, bool is_wrong, bool is_calm) : Player(t.tape.head, t.tape.lines, c), truth(t), told_at_once(quick), wrong(is_wrong), calm(is_calm), speed(c.speed) {}
   Truth& truth;
   const bool told_at_once;  // A program that dies hangs up. A machine that dies does not.
-  const bool wrong;
+  const bool wrong, calm;
+  const u64 speed;
   u64 begins = 0, late_lines = 0;
+  i64 day = 0;  // When it begins.
+  std::vector<i64> came = std::vector<i64>(truth.tape.lines.size());
   struct Line {
     NodeId number = 0;
     Stream in;
@@ -292,11 +295,13 @@ struct Desk : Player {
   std::map<u32, Line> line;  // For each way, its connection.
   std::vector<std::string> orders;  // What this call sends, kept back if we are the wrong player.
   bool repeats = false;
+  u64 has[kPeople + 1]{};  // How many orders of each trader the exchange had at its last welcome.
   Via out{[this](World& w, NodeId to, std::string_view m) {
     Command c;
     memcpy(&c, m.data(), sizeof c);
     Line& l = line[way_of(to)];
     if (l.number != to) l = {}, l.number = to, l.life = truth.sim.lives(machine(to));
+    truth.sim.check(c.act == Act::Login || c.id > has[c.trader], "an order was sent again that the exchange had said it has");
     if (wrong && c.act != Act::Login) return repeats |= !std::exchange(on_time, false), void(orders.emplace_back(m));
     w.send(machine(to), std::string(bytes(Envelope{to, l.sent++})).append(m));
     on_time = false;
@@ -330,15 +335,30 @@ struct Desk : Player {
     if (l.number != e.connection) return;
     with(w, [&] {
       l.in.take(e.n, m.substr(sizeof e), [&](std::string_view part) {
-        if (part.empty()) l.broken = true, broken(out, e.connection);
-        else Player::receive(out, e.connection, part);
+        if (part.empty()) return l.broken = true, broken(out, e.connection);
+        Report r;
+        memcpy(&r, part.data(), sizeof r);
+        if (r.what == What::Welcome) has[r.trader] = std::max(has[r.trader], r.order);
+        Player::receive(out, e.connection, part);
       });
     });
   }
-  void on_begin(World&, i64) override { truth.sim.check(!begins++, "the plan was made twice"); }
+  void on_begin(World&, i64 at) override {
+    truth.sim.check(!begins++, "the plan was made twice"), day = at;
+    for (u32 i = 0; i < truth.tape.head.standing; i++) truth.sim.check(truth.answered[i], "the day began before the orders that wait at its start were answered");
+  }
+  void on_ready(World& w, size_t i) override {
+    // Worked out here too, from the first moment on. So nobody can move the plan later.
+    const TapeHead& h = truth.tape.head;
+    const i64 plan = i < h.standing ? 0 : day + i64(speed ? double(truth.tape.lines[i].due - h.first) * 1000 / double(speed) : 0);
+    truth.sim.check(!came[i] && w.now() >= plan && (i < h.standing || begins), "a line was ready twice, or before it was due");
+    came[i] = w.now();
+    truth.sim.check(i < h.standing || std::abs(due(i) - plan) <= 1, "the plan was moved");
+    if (calm && i >= h.standing) truth.sim.check(w.now() <= plan + kMs, "nothing went wrong, and the player was late");
+  }
   void on_first_send(World& w, size_t i) override {
     truth.sim.check(!truth.sent[i], "a line was sent for the first time twice");
-    truth.sim.check(w.now() >= due(i) && (i < truth.tape.head.standing || begins), "a line was sent before it was due");
+    truth.sim.check(came[i] && w.now() >= came[i], "a line was sent before it was due");
     if (i >= truth.tape.head.standing && w.now() > due(i) + kMs) late_lines++;
     truth.sent[i] = truth.sim.time();
     on_time = true;
@@ -407,7 +427,7 @@ Scenario scenario(std::string name, const Setting set) {
       if (i < 2 && int(mix(seed, 0xB1A + i, sim.lives(kMachine + i)) % 10) < set.blank_in_10 && sim.lives(kMachine + i)) return disks++, 0;
       return pair::whole(stored);
     };
-    sim.add("player", [&] { return std::make_unique<Desk>(truth, c, mix(seed, 0x8E) % 2, set.wrong); });
+    sim.add("player", [&] { return std::make_unique<Desk>(truth, c, mix(seed, 0x8E) % 2, set.wrong, set.calm); });
     for (NodeId i : {0u, 1u}) {
       if (!set.two) {
         if (i) sim.add("nobody", [] { return std::make_unique<Nobody>(); });
@@ -463,13 +483,95 @@ std::vector<Fault> logins_on_their_way(u64 seed) {
   const i64 t = 200 * kMs + some(seed, 1, 200 * kMs), end = t + 200 * kMs + some(seed, 2, 300 * kMs);
   return {{Delay, 2, 1, t, end, 100 * kMs + some(seed, 3, 100 * kMs), mix(seed, 4)}, {Lose, 0, 1, t, t + 50 * kMs + some(seed, 5, 100 * kMs), 100, mix(seed, 6)}};
 }
+
+// What the pretend world shows too seldom, one step at a time. A way in order and without
+// holes never lacks a report, and no late word comes from a connection that was left. The
+// player looks all the same, because it can not see what is on the other side.
+int by_hand() {
+  struct Asked : World {
+    i64 t = kSec, alarm = 0;
+    std::vector<std::pair<NodeId, Command>> out;
+    i64 now() override { return t; }
+    void send(NodeId to, std::string_view m) override {
+      Command c;
+      memcpy(&c, m.data(), sizeof c);
+      out.emplace_back(to, c);
+    }
+    void wake_at(i64 at) override { alarm = at; }
+    void append(std::string_view) override {}
+    void flush() override {}
+  };
+  struct Day {
+    Asked w;
+    std::vector<TapeLine> lines;
+    TapeHead head{};
+    std::unique_ptr<Player> p;
+    NodeId at = 0;
+    // Two orders of trader 1 that wait at the start, and the player is on its first connection.
+    Day() {
+      for (u32 i = 0; i < 2; i++) lines.push_back({0, 0, 1000, 5, 0, 0, 1, 1, u8(Act::PostOnly), 0});
+      head.lines = head.standing = 2;
+      p = std::make_unique<Player>(head, lines, Player::Config{.machines = 2});
+      p->start(w, "");
+      at = w.out.back().first;
+    }
+    void hear(NodeId from, Report r) {
+      r.trader = 1, r.magic = kReportMagic;
+      p->receive(w, from, bytes(r));
+    }
+    void welcome(i64 session, u64 taken, u64 reports) {
+      Report r{};
+      r.what = What::Welcome, r.session = session, r.order = taken, r.request = reports;
+      hear(at, r);
+    }
+    Report answer(u64 n, i64 session, i64 previous) {
+      Report r{};
+      r.what = What::Accepted, r.number = r.request = r.order = n, r.session = session, r.previous = previous, r.program = p->program();
+      return r;
+    }
+    void go_on() {  // To what it does next, and to its newest connection.
+      w.t = std::max(w.t, w.alarm);
+      p->wake(w);
+      at = w.out.back().first;
+    }
+  };
+  int bad = 0;
+  auto expect = [&](bool ok, const char* what) {
+    if (!ok) bad++, printf("by hand, FAILS: %s\n", what);
+  };
+  {
+    Day d;
+    const NodeId first = d.at;
+    d.welcome(7, 0, 0), d.go_on();
+    expect(d.w.out.size() == 3 && d.w.out.back().second.act == Act::PostOnly && d.w.out.back().second.id == 2, "after the welcome both orders go out");
+    d.hear(first, d.answer(2, 7, 7)), d.go_on();
+    expect(d.at != first && d.p->answered() == 0 && d.w.out.back().second.id == 0, "report 2 came without report 1. It asks for what follows report 0, on a new connection");
+    d.hear(first, d.answer(1, 7, 0));
+    expect(d.p->answered() == 0, "it still listens to a connection that it has left");
+  }
+  {
+    Day d;
+    d.welcome(7, 0, 0), d.go_on();
+    d.hear(d.at, d.answer(1, 7, 0)), d.hear(d.at, d.answer(2, 9, 7));  // Another machine leads by now.
+    d.go_on();
+    const NodeId last = d.at;
+    d.welcome(7, 2, 2);
+    expect(!d.p->finished(), "a machine that led before the newest one said that nothing more happened, and was believed");
+    d.go_on();
+    expect(d.at != last && Player::machine_of(d.at) != Player::machine_of(last), "it stays with a machine that no longer leads");
+    d.welcome(9, 2, 2);
+    expect(d.p->finished(), "everything is answered and heard, and it does not stop");
+  }
+  if (!bad) printf("by hand: passed\n\n");
+  return bad;
+}
 }  // namespace
 
 int main(int n, char** a) {
   name_seed_on_crash();
   setvbuf(stdout, nullptr, _IOLBF, 1 << 16);
   Options o(n, a);
-  int failed = 0;
+  int failed = by_hand();
   constexpr u32 kNoPowerCut = ~(1u << Power);  // One exchange may lose its last second then, and says so. Not a day to play.
   auto count = [&] {
     printf("  %llu takeovers or restarts, %llu connections, %llu lines sent again, %llu orders out of the tape's order, %llu lines late, %llu times stopped for good\n\n", (unsigned long long)takeovers.exchange(0),

@@ -2,10 +2,10 @@
 // clock and notes, and the simulator gives them a pretend world.
 //
 // The plan. When everybody is logged in and the orders that wait at the start are
-// answered, one moment is fixed for the first timed line. From it follows when every other line is due, and
-// nothing moves that again. If the exchange stands still, the lines that come due
-// meanwhile go out the moment it is back, and their delay counts from when they
-// were DUE. Otherwise the player would wait politely for a dead exchange, and the
+// answered, one moment is fixed for the first timed line. From it follows when every
+// other line is due, and nothing moves that again. If the exchange stands still, the
+// lines that come due meanwhile go out the moment it is back, and their delay counts
+// from when they were DUE. Otherwise the player would wait politely for a dead exchange, and the
 // worst moments would be missing from the measurement. ("Coordinated omission".)
 //
 // One connection for all traders. The trades depend on the order of the lines, also
@@ -127,6 +127,9 @@ class Player : public Node {
     for (auto& way : ways_) {
       if (way.over) continue;
       const i64 now = w.now();
+      // Also while nobody is there to send it to. So a line that waits for a dead exchange is
+      // not mistaken for one that we were late with ourselves.
+      for (; way.ready < way.lines.size() && now >= not_before(way.lines[way.ready]); way.ready++) on_ready(w, way.lines[way.ready]);
       if (way.at && now - way.heard >= patience(way)) {
         if (owes(way)) leave(w, way);
         else ask(w, way);
@@ -161,6 +164,8 @@ class Player : public Node {
   }
 
  protected:
+  // A line is due, and we have come to it. If it can be sent, it is sent now.
+  virtual void on_ready(World&, size_t /*line*/) {}
   // Just before a line is sent for the first time.
   virtual void on_first_send(World&, size_t /*line*/) {}
   // Every report as it comes, also one that we have already. `fresh` if we have not.
@@ -183,13 +188,13 @@ class Player : public Node {
   };
   // One connection after another, for the same traders. Its lines are in the tape's order:
   //
-  //   0 ...... first ...... cursor ...... fresh ...... lines.size()
-  //     answered     on their way    to be sent again    never sent
+  //   0 ...... first ...... cursor ...... fresh ...... ready ...... lines.size()
+  //     answered     on their way    to be sent again    due      not due yet
   //
   struct Way {
     std::vector<u16> traders;
     std::vector<u32> lines;
-    size_t first = 0, cursor = 0, fresh = 0;
+    size_t first = 0, cursor = 0, fresh = 0, ready = 0;
     u64 waiting = 0;  // Sent and not answered.
     NodeId at = 0;    // The connection, or 0.
     u32 machine = 0;
@@ -278,10 +283,9 @@ class Player : public Node {
         if (number_[line] <= std::max(t.taken, t.done)) continue;  // It has this one.
         again_++;
       } else {
-        const i64 now = w.now();
-        if (way.waiting >= config_.most || now < not_before(line)) return;
+        if (way.waiting >= config_.most || way.cursor == way.ready) return;
         on_first_send(w, line);
-        if (!way.waiting++) way.heard = now;
+        if (!way.waiting++) way.heard = w.now();
         way.fresh++, t.sent++;
       }
       w.send(way.at, bytes(command(line)));
@@ -293,14 +297,9 @@ class Player : public Node {
     i64 first = INT64_MAX;
     for (auto& way : ways_) {
       if (way.over) continue;
-      if (!way.at) {
-        first = std::min(first, way.open_at);
-        continue;
-      }
-      first = std::min(first, way.heard + patience(way));
-      if (!way.up || way.cursor == way.lines.size()) continue;
-      if (way.cursor < way.fresh) first = std::min(first, now);
-      else if (way.waiting < config_.most) first = std::min(first, not_before(way.lines[way.cursor]));
+      if (way.ready < way.lines.size()) first = std::min(first, not_before(way.lines[way.ready]));
+      first = std::min(first, way.at ? way.heard + patience(way) : way.open_at);
+      if (way.up && (way.cursor < way.fresh || (way.cursor < way.ready && way.waiting < config_.most))) first = std::min(first, now);
     }
     return first;
   }

@@ -83,7 +83,9 @@ class Run:
     def heard(self):
         """When, and what, with the bytes as they came. A killed player leaves zeros at the end."""
         data = (self.notes / "heard").read_bytes()
-        rows = [(struct.unpack_from("<q", data, i)[0], data[i + 8 : i + 88]) for i in range(0, len(data) // 88 * 88, 88)]
+        rows = [
+            (struct.unpack_from("<q", data, i)[0], data[i + 8 : i + 88]) for i in range(0, len(data) // 88 * 88, 88)
+        ]
         while rows and not rows[-1][0]:
             rows.pop()
         assert all(when for when, _ in rows), "a hole in the notes"
@@ -168,8 +170,10 @@ def check(run, truth, one, whole=True):
 def on_time(run, result, speed):
     """No line went out before it was due, and that follows from the start alone."""
     sent, first = run.sent(), next(x[0] for x in run.tape if x[0])
-    for (due, *_), t in zip(run.tape, sent, strict=True):
-        assert not due or t >= result["start"] + (due - first) / speed - 1, "a line was sent before it was due"
+    ready = [t for (t,) in struct.iter_unpack("<q", (run.notes / "ready").read_bytes())]
+    for (due, *_), came, t in zip(run.tape, ready, sent, strict=True):
+        assert not due or came >= result["start"] + (due - first) / speed - 1, "a line was ready before it was due"
+        assert 0 < came <= t, "a line was sent before it was ready"
 
 
 def play(rig, rnd, ports, trouble, *options, lines=60_000, seconds=12, speed=2):
