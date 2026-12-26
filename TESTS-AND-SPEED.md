@@ -63,6 +63,8 @@ CI runs these tests on Linux (Intel and ARM) and macOS, except the two marked "b
 
 One Apple M4 laptop, December 24, 2026, load 3 to 7 on 10 cores. **Both copies and the witness were on this laptop with one disk**, so the time on a cable is missing.
 "Half" and "99%" mean that half, or 99 in 100, were at least that fast. The raw output was not kept, so these numbers can be measured again, but not checked. They were measured on commit `371f7aa` in the afternoon, or shortly before it. The code has changed since, and the matching core was replaced by one for many stocks, which these numbers do not show. In the evening that commit and `1711783` ran in turns, five times each, on battery: matching, replay, one exchange's order to report and its full speed showed no slowdown. The rows with two copies, the takeover and the live delays were not compared again.
+On December 26 `609cdd7`, the last commit with one stock, and `c90a28d` ran in turns, five times each, on battery and with other programs at work. Matching in one stock, one exchange's order to report (half in 59 µs before, 60 µs after) and its full speed are level.
+One command that trades with 1,000 orders takes longer: half are done in 28 µs, before it was 20. With 8,000 stocks the core does 8.1 million commands a second (`build/book_speed b`).
 
 | What | Result | Conditions |
 |---|---|---|
