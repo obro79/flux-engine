@@ -1005,6 +1005,44 @@ void too_old() {
   for (auto& [to, m] : std::exchange(w.out, {})) twice.receive(c, kExchange, m);
   CHECK(twice.missed == 504 && c.out.size() == 2);
 }
+// A slow exchange is flooded and has more to say than fits in one packet. Whoever has only the
+// first one lacks a change that is old by then. It must not call its prices good.
+void first_of_two() {
+  Hands w(1'000'000'000), helper(1);
+  VenueNode venue(kRoom);
+  RepairNode repair;
+  FeedNode feed(kRoom);
+  auto put = [&](const Command& c) { w.log.clear(), venue.receive(w, 16, bytes(c)); each_command(w.log, [&](const Command& x) { repair.follow(x); }); };
+  venue.start(w, "");
+  each_command(w.log, [&](const Command& c) { repair.follow(c); });
+  put(order(1, 0, Act::Login));
+  w.out.clear(), feed.start(w, "");
+  while (!w.out.empty()) {
+    helper.clock = w.clock, helper.out.clear(), repair.receive(helper, 99, w.out.back().second);
+    w.out.clear(), feed.receive(w, kRepair, helper.out.at(0).second);
+    if (feed.next()) break;
+  }
+  auto tell = [&] {
+    w.out.clear(), venue.wake(w);
+    std::vector<std::string> said;
+    for (auto& [to, m] : w.out)
+      if (to == kLineA) said.push_back(m);
+    return said;
+  };
+  w.clock += 1'000'000'000, feed.wake(w);  // It asks for the time.
+  helper.clock = w.clock, helper.out.clear(), repair.receive(helper, 99, w.out.back().second), feed.receive(w, kRepair, helper.out.at(0).second);
+  for (auto& m : tell()) feed.receive(w, kLineA, m);
+  CHECK(feed.good());
+  for (u64 id = 1; id <= kMdPerPacket + 10; id++) w.clock += 5'000'000, put(order(1, id, Act::Limit, 0, 1000 + u32(id)));
+  const auto two = tell();
+  CHECK(two.size() == 3);  // And the heartbeat.
+  feed.receive(w, kLineA, two[0]);
+  CHECK(feed.next() == kMdPerPacket + 1 && feed.good());  // The next change is 50 ms old, so far.
+  w.clock += 60'000'000, feed.wake(w);
+  CHECK(!feed.good());
+  feed.receive(w, kLineA, two[1]);
+  CHECK(feed.next() == kMdPerPacket + 11 && feed.good());
+}
 // Reports are made faster than they are sent. One who is more than half of what is
 // kept behind gets more than a slice. One whose next report is gone is refused.
 void too_slow() {
@@ -1272,7 +1310,7 @@ int main(int argc, char** argv) {
   ahead_of_the_parts(5, true), ahead_of_the_parts(10, false);
   version_1(), a_name_is_a_time();
   far_behind();
-  too_old(), too_slow();
+  too_old(), too_slow(), first_of_two();
   for (size_t heard = 0; heard < 5; heard++) forgotten(heard);
   signal(SIGPIPE, SIG_IGN);
   turns(), all_at_once();

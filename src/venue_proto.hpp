@@ -80,6 +80,7 @@ struct Packet {
   i64 previous; // The session before it in the log, or 0.
   u64 since;    // The first number given out in this session.
   i64 sent;     // The sender's clock when this was sent. On lines A and B with a pair: when it last surely led.
+                // If more changes follow in the next packet: when the first of those was made.
   i64 asked;    // An answer repeats the `sent` of its question.
   u64 spot;     // Snapshot and AskSnapshot: where this part begins (Matcher::spot). 0 is the first.
   u32 crc;      // Of the Md after this header.

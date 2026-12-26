@@ -173,6 +173,17 @@ struct Client : Node {
   }
 };
 
+// So many snapshots does a journal count on. It can be fewer than the copy had: a kill can come right
+// after it wrote that its log now begins with one from the other copy.
+size_t counts_on(std::string_view stored) {
+  size_t seals = 0;
+  pair::each_stored(stored, [&](u64 what, std::string_view body) {
+    if (what == pair::kPart) seals = pair::take<pair::Part>(body).seals;
+    if (what == pair::kSeal) seals++;
+  });
+  return seals;
+}
+
 // Could any copy that is up win an election now? Judged from the disks, and from what
 // a program remembers only if its disk went bad since it started.
 bool can_go_on(Sim& sim) {
@@ -307,7 +318,7 @@ Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead
         return 0;
       }
       // A snapshot can go bad. Then the one before it has to do, if there is one.
-      if (i < 2 && good[i] > 1 && some(6, 2) && mix(sim.seed(), 0xBAD + i, sim.lives(i)) % 4 == 0) {
+      if (i < 2 && good[i] > 1 && counts_on(stored) > 1 && some(6, 2) && mix(sim.seed(), 0xBAD + i, sim.lives(i)) % 4 == 0) {
         std::string& bytes = sim.snapshots(i).rbegin()->second;
         good[i] = 1;
         bytes[mix(sim.seed(), 0xBAE + i, sim.lives(i)) % bytes.size()] ^= 1;

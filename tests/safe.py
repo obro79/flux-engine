@@ -623,8 +623,12 @@ def rewritten(rig, rnd):
         (rig.dir / f"before{i}").rename(rig.dir / str(i))
         rig.start(i)
     rig.wait("the two to go on", lambda: rig.leader() == 1 - odd)
-    released = lambda: {f.name: f.read_bytes().rstrip(b"\0") for f in (rig.dir / str(odd)).glob("R-*.log")}  # noqa: E731
-    oldest = lambda: min(int(f.stem[2:]) for f in (rig.dir / str(1 - odd)).glob("R-*.log"))  # noqa: E731
+
+    def released():  # Each start also makes the next file, still empty.
+        files = {f.name: f.read_bytes().rstrip(b"\0") for f in (rig.dir / str(odd)).glob("R-*.log")}
+        return {name: data for name, data in files.items() if data}
+
+    snapshots = lambda: [int(f.stem[2:]) for f in (rig.dir / str(1 - odd)).glob("R-*.snapshot")]  # noqa: E731
     before = released()
     for who, more in ((12, 10_000), (13, 300_000)):
         orders(who, more)
@@ -633,9 +637,11 @@ def rewritten(rig, rnd):
             rig.start(odd)
             assert rig.up[odd].wait(20) == 1, "the third machine goes on"
             said = (rig.dir / f"stderr{odd}").read_text().splitlines()[-1]
-            assert "asked to replace a released record" in said, f"it does not say why it stopped: {said}"
+            # The second: if both leaders were elected under one number, which it sees first then.
+            why = ("asked to replace a released record", "two leaders in one term")
+            assert any(w in said for w in why), f"it does not say why it stopped: {said}"
             assert released() == before, "its released log was changed"
-    assert oldest() > 40_000, "the leader still had all records, so there was no snapshot"
+    assert min(snapshots()) > 40_000, "the leader still had all records, so there was no snapshot"
     rig.start(odd, *rig.lose(odd, rnd))
     rig.whole()
     orders(14, 1_000)

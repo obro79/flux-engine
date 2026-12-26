@@ -296,9 +296,11 @@ class VenueNode : public Node {
       if (t.waiting) waiting_[left++] = who;
     }
     waiting_.resize(left);
+    // Whoever has only the first of several packets has old prices from the next change on.
     for (size_t at = 0; at < md_.size(); at += kMdPerPacket) {
-      u32 n = u32(std::min<size_t>(kMdPerPacket, md_.size() - at));
-      write_packet(packet_, Pack::Data, session_, sure, md_first_ + at, &md_[at], n);
+      const size_t end = std::min<size_t>(at + kMdPerPacket, md_.size());
+      const i64 fresh = end < md_.size() ? std::min(sure, md_[end].t) : sure;
+      write_packet(packet_, Pack::Data, session_, fresh, md_first_ + at, &md_[at], u32(end - at));
       w.send(kLineA, packet_), w.send(kLineB, packet_);
     }
     md_first_ += md_.size();
