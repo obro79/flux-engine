@@ -154,6 +154,7 @@ enum class Closed : u8 {
   SessionOver,  // Everything was said.
   OtherStart,   // The server wants to start at another place than was asked. Messages are missing somewhere.
   Lost,         // The connection broke.
+  Behind,       // The client knows more of this session than we have. Another server has the rest.
 };
 
 // What both sides have in common.
@@ -223,6 +224,7 @@ struct Account {
 struct Seat {
   const Account* account;
   const Messages* stream;
+  bool shared = false;  // Another server has the same stream, and can be further than we are.
 };
 // The server's end of one connection.
 class Server : public Connection {
@@ -245,6 +247,7 @@ class Server : public Connection {
     if (seat == seats_.end()) return refuse(Reject::NotAuthorized);
     const Messages& stream = *seat->stream;
     if (stream.over() || (!session.empty() && session != stream.name()) || !number) return refuse(Reject::SessionNotAvailable);
+    if (seat->shared && !session.empty() && *number > stream.next()) return close(Closed::Behind, false);
     // Somebody who has more than there is gets told the true next number, and can see that something was lost.
     seat_ = &*seat;
     next_ = *number ? std::min(*number, stream.next()) : std::max<u64>(stream.next() - 1, 1);

@@ -334,7 +334,7 @@ bool can_go_on(Sim& sim) {
     }
   return false;
 }
-void finish(Sim& sim, Truth& truth, bool lost_one) {
+[[maybe_unused]] void finish(Sim& sim, Truth& truth, bool lost_one) {
   for (NodeId i = 0; i < 3; i++) lost_one |= !sim.node(kExchange + i);
   if (lost_one && !can_go_on(sim)) return void(stopped++);
   for (NodeId i : {0u, 1u})
@@ -354,7 +354,7 @@ void finish(Sim& sim, Truth& truth, bool lost_one) {
   if (sim.failure().empty()) w->compare(truth.md.size());
 }
 // While the old leader is still cut off: has everybody found the new one?
-void all_have_moved(Sim& sim, const Truth& truth) {
+[[maybe_unused]] void all_have_moved(Sim& sim, const Truth& truth) {
   for (NodeId i = 0; i < 4; i++)
     if (auto* c = sim.node<Clicker>(kTrade + i); c->program && !c->over)
       sim.check(c->ready() && sim.node<Machine>(c->machine())->venue.session() == truth.session, "a trader is held by a machine that no longer leads");

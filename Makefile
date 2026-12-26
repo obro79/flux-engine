@@ -47,8 +47,8 @@ tsan:
 	$(MAKE) build-tsan/threads OUT=build-tsan CXXFLAGS="-O1 -g -fsanitize=thread -include tests/one_map.h"
 	build-tsan/threads
 # The failure simulator: checks itself, then the pair, then the exchange, then one on the other.
-sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed $(OUT)/sim_safe
-	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000 && $(OUT)/sim_safe --runs 3000
+sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed $(OUT)/sim_safe $(OUT)/sim_nasdaq
+	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000 && $(OUT)/sim_safe --runs 3000 && $(OUT)/sim_nasdaq --runs 1000
 # Every order of events, for small cases of the pair's rules. With 4 cores and 3 GB it takes under 2 minutes.
 every-order: $(OUT)/every_order
 	$(OUT)/every_order

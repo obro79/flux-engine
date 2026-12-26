@@ -10,8 +10,10 @@
 //
 // When clients are let in. Not before three things are so: the exchange on this machine
 // leads and has let us in, we have read its log up to the mark with which it began to lead,
-// and then to its end. So a client never comes to a stream that is shorter than the one it
-// knows. If one of them ends, every client is cut off, and nothing they sent goes further.
+// and then to its end. A leader that is cut off can still believe that it leads, while the
+// other one goes on. A client that comes back from there names the session and a number past
+// our end. In a pair that means that we are behind, so we hang up without a word and he goes
+// back to the other machine. If one of the three ends, every client is cut off, and nothing they sent goes further.
 // They log in again, here or at the other machine, and send again what has no answer.
 //
 // A number may be used up by a message although one with a lower number got lost: OUCH allows
@@ -223,6 +225,7 @@ class Gate {
   }
 
   Edge& edge() { return edge_; }
+  bool of_a_pair = false;  // Another machine has the same streams, and can be further than this one.
   std::vector<std::string> take_complaints() { return std::exchange(complaints_, {}); }
   u64 ignored = 0;
 
@@ -264,7 +267,7 @@ class Gate {
   std::vector<soup::Seat> seats() {
     std::vector<soup::Seat> all;
     for (auto& [trader, u] : setup_.users)
-      if (auto* a = edge_.find(trader); a && a->user == u.login.user && a->firm == u.firm) all.push_back({&u.login, a->stream.get()});
+      if (auto* a = edge_.find(trader); a && a->user == u.login.user && a->firm == u.firm) all.push_back({&u.login, a->stream.get(), of_a_pair});
     return all;
   }
   template <class Midnight>

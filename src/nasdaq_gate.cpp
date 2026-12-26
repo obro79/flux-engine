@@ -115,6 +115,7 @@ int main(int argc, char** argv) try {
     // ---- The log first. All answers come from there.
     if (!log && std::filesystem::exists(dir)) {
       name = !log_files(dir, 'R').empty() ? 'R' : !log_files(dir, 'V').empty() ? 'V' : 0;  // R: the released log of a pair.
+      gate.of_a_pair = name == 'R';
       if (name) log.emplace(dir, name);
     }
     int n = 0;

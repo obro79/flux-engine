@@ -460,7 +460,7 @@ SoupBinTCP 3.00. All of these are in the code.
 | How long a client waits for a silent server | 15 seconds, as the server does for the client. All times can be set |
 | Session and number in the login: on which side the spaces go. In the answer they are on the left | In the login: written on the left, read on both, also with zeros in front. In the answer: only as the document says |
 | Number 0, "the most recently generated message" | The newest message there is comes first, and then the new ones |
-| A number higher than the next message. The history says that a rule for this was added in 2014, but it is not in the document | The login is accepted, and the answer has the true next number. Our client then stops, because messages are missing |
+| A number higher than the next message. The history says that a rule for this was added in 2014, but it is not in the document | From a pair, if the login also names the running session: the connection is closed without an answer, because then the client has been at the other machine and this one is behind. Else the login is accepted, and the answer has the true next number. Our client then stops, because messages are missing |
 | A number above 9,223,372,036,854,775,807. The field has room for 20 digits, and we count no further than that | In a login it is past the end like any other. In the answer to a login our client closes: it could not count on from there |
 | A number that is none | Rejected with `S`. There are only two codes, and the other one is about the password |
 | "Alphanumeric" and "standard ASCII" are not told apart | Printable ASCII |
