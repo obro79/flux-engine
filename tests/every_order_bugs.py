@@ -40,7 +40,7 @@ UNSEEN = {
     "takes a snapshot that is older than what it has": "The search has no end: the copy takes the same snapshot over and over.",
     "begins with a snapshot that has gone bad": DAMAGE,
     "a snapshot comes with the clients' numbers at the end of the log": SLOWER + "A client's next record is refused for ever.",
-    "a blank disk counts as full once it has a snapshot": "It needs records after the snapshot, so two of them, and a blank disk. That did not end in 20 minutes.",
+    "a blank disk counts as full once it has a snapshot": "It needs two records and a blank disk. `every_order 2 3 2 0 1 1 1` finds it, in 7 minutes. Without the bug that has no end in 20.",
     "still counts on a snapshot that has gone bad": DAMAGE,
     "holds more for a copy that is away than fits in the log": SLOWER + "The log is full until the other copy is back.",
     "holds on to a snapshot that was half sent": "It only keeps files for ever.",
