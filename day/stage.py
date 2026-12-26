@@ -104,15 +104,18 @@ class Look:
         leader writes it there. Until there is one, that order looks lost, and nobody can say."""
         leader = self.run.machines.leader()
         if leader is None:
+            self.suspect = None
             return
         n, covers = len(self.heard.when), self.heard.when[-1]
         said, _ = self.run.ask_judge("so-far")
         if self.run.machines.leader() != leader or not self.run.machines.alive(leader):
             return
         if said["word"] == runs.BROKEN:
-            if self.suspect == said["promise"]:
+            # Both times under one leader. The last order before a leader died is missing just before that,
+            # and once more for a moment when the next one begins.
+            if self.suspect == (leader, said["why"]):
                 self.broken = said
-            self.suspect = said["promise"]
+            self.suspect = leader, said["why"]
             return
         if not (said["reports"] and said["seen"] and said["copied"]):
             print("day: the judge compared nothing:", said["word"], said["unknown"], flush=True)

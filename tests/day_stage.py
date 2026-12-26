@@ -523,7 +523,7 @@ def tells():
     assert at(104, [lose], 106) == "before" and at(105.1, [lose], 106) == "good"
     FakeRun.phase = "ending"
     assert at(99.9, [], 101) == "old"
-    pressed_twice()
+    pressed_twice(), looked_twice()
     assert notes.lost({1: 10, 2: 5}, {1: 7, 2: 9}) == 3 and notes.lost({1: 10}, {}) == 10
     return {}
 
@@ -544,6 +544,26 @@ def pressed_twice():
         raise AssertionError("prices were lost twice at the same time")
     except module.Refused:
         assert len(pressed) == 1
+
+
+def looked_twice():
+    """What the judge calls broken in the middle of a day counts if it says so twice, under one leader."""
+    look = object.__new__(load_stage().Look)
+    now = {}
+    machines = types.SimpleNamespace(leader=lambda: now["leader"], alive=lambda _: True)
+    look.run = types.SimpleNamespace(machines=machines, ask_judge=lambda _: ({"word": runs.BROKEN, "why": now["why"]}, ""))
+    look.heard = types.SimpleNamespace(when=[1])
+    for shown, *said in (
+        (True, (0, "row 5"), (0, "row 5")),
+        (False, (0, "row 5"), (0, "row 9")),
+        (False, (0, "row 5"), (None, ""), (0, "row 5")),  # It died and began again, or another one did.
+        (False, (0, "row 5"), (1, "row 5")),
+    ):
+        look.suspect = look.broken = None
+        for leader, why in said:
+            now |= {"leader": leader, "why": why}
+            look.ask_judge()
+        assert bool(look.broken) == shown, said
 
 
 TESTS = {t.__name__: t for t in (words, tells, day, misfit, twice, mixed, nothing, asleep, stopped, bug, disk, leaves, page, fails, nobody)}
