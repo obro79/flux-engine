@@ -64,6 +64,9 @@ jobs:
       - name: Clients written from Nasdaq's documents trade through breaks, losses and kills
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/nasdaq_trade.py
+      - name: A death at every point of a short story, two programs with one login, one who never reads
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_attack.py
 
   fuzz:
     name: any bytes at all
