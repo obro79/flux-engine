@@ -27,7 +27,8 @@ class FeedNode : public Node {
   explicit FeedNode(u32 orders = kMaxOrders) : prices_(2 * size_t(orders)) {}
 
   // True when the books hold every change known to exist, whole commands only, and the
-  // exchange said something less than 100 ms ago. For all stocks together: they share the numbers. "Ago" is by when it was SENT, so neither
+  // exchange said something less than 100 ms ago. It is one answer for all stocks,
+  // because they share the numbers. "Ago" is by when it was SENT, so neither
   // silence nor a slow receiver working through old packets passes for fresh.
   // Otherwise the prices must not be used. As of the last time this Node was told
   // anything, so a program that was frozen must let it catch up first.
