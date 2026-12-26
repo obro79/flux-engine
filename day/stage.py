@@ -222,7 +222,7 @@ class Stage:
         return result
 
     def keep(self):
-        last = HERE.parent / "build/day/last.txt"
+        last = HERE.parent / "build/last_day.txt"
         last.parent.mkdir(parents=True, exist_ok=True)
         last.write_text(self.plan.text())
 

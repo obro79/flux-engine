@@ -16,7 +16,7 @@ The judge looks at what was said and stored. This program adds what only it can 
 each fault really came, whether anybody was trading when it did, and whether the player itself
 was late. If one of those is not certain, the word is NOT KNOWN, whatever the judge says.
 
-The run is written to build/day/last.txt as it was, so it can be played again. Everything
+The run is written to build/last_day.txt as it was, so it can be played again. Everything
 else is in a temporary folder that goes away, unless --keep names a place for it.
 """
 
@@ -677,7 +677,7 @@ def main():
     except Stopped:
         print("stopped, and everything is cleaned up", file=sys.stderr)
         return 130
-    last = HERE.parent / "build/day/last.txt"
+    last = HERE.parent / "build/last_day.txt"
     last.parent.mkdir(parents=True, exist_ok=True)
     last.write_text(result["scenario"])
     if options.keep:
