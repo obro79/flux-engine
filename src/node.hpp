@@ -46,7 +46,9 @@ class World {
 
 // A node throws this once it has stored something that only a start reads. Its program must
 // start it again at once, just as after a kill. So there is one way in and not two.
-struct StartAgain {};
+struct StartAgain {
+  const char* why = "";
+};
 
 class Node {
  public:

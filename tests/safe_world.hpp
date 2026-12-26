@@ -148,7 +148,7 @@ struct Machine : Program {
   } offered;
   SafeVenue venue;  // It applies 3 commands at a time, so that it is often caught up only in part.
   RepairNode repair{8, kRoom};  // It keeps so few changes that a follower sometimes needs a snapshot.
-  u64 read = 0;
+  u64 read = 0, same_until = 0;
   struct {
     VenueNode venue{kRoom};
     RepairNode repair{8, kRoom};
@@ -164,6 +164,7 @@ struct Machine : Program {
       read = taker.read = taker.taken = venue.applied();
     }
     if (log.last() < venue.applied()) log = {venue.applied(), {}};
+    same_until = venue.applied();
   }
   void wake(World& w) override {
     run([&] { venue.wake(out.to(w)), take_snapshot(w); });
@@ -172,12 +173,12 @@ struct Machine : Program {
     try {
       run([&] { hear(w, from, m), take_snapshot(w); });
     } catch (const StartAgain&) {
-      given++;
+      given += every != 0;
       throw;
     }
   }
   void take_snapshot(World& w) {
-    while (log.last() < venue.applied()) log.all.push_back(venue.command(log.last() + 1));
+    write_log();
     if (offered.seq && venue.have_snapshot(out.to(w), offered.seq, offered.size, offered.sum)) offered = {};
     const u64 next = taker.taken + every;
     if (!every || offered.seq || log.last() < next + mix(luck, next) % 20) return;
@@ -194,8 +195,18 @@ struct Machine : Program {
     if (from >= kTrade) return venue.receive(out.to(w), 16 + 4 * life_in(m) + from - kTrade, m.substr(4));
     if (from != kRepair) return venue.receive(out.to(w), from, m);
     repair.receive(w, kRepair, m);
-    while (log.last() < venue.applied()) log.all.push_back(venue.command(log.last() + 1));
+    write_log();
     follow_to(venue.applied());
+  }
+  // As pair::Ahead and add_released() do it.
+  void write_log() {
+    for (const u64 end = std::min(venue.applied(), log.last()); same_until < end;)
+      if (++same_until; !same(log.at(same_until), venue.command(same_until))) {
+        log.all.resize(same_until - log.begin - 1);  // What the next start does.
+        throw StartAgain();
+      }
+    while (log.last() < venue.applied()) log.all.push_back(venue.command(log.last() + 1));
+    same_until = venue.applied();
   }
   void follow_to(u64 end) {
     while (read < end) {

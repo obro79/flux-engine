@@ -167,8 +167,8 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         }
       }
     }
-  } catch (const std::logic_error& e) {  // The two things it stops for. A person has to look.
-    MUST(e.what() == std::string("asked to replace a released record") || e.what() == std::string(kForgot));
+  } catch (const std::logic_error& e) {  // The three things it stops for. A person has to look.
+    MUST(e.what() == std::string("asked to replace a released record") || e.what() == std::string(kForgot) || e.what() == std::string("a leader lacks a released record"));
   }
   return 0;
 }

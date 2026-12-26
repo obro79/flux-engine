@@ -1,5 +1,6 @@
 // What a machine of the exchange deletes (src/safe_files.hpp), on real files: old parts of the
 // released log and old snapshots. Too little fills the disk, too much and a start is not possible.
+// And whether it notices that its released log says something else than its journal.
 #include <cstdio>
 #include <set>
 
@@ -40,6 +41,27 @@ std::set<u64> from_to(u64 a, u64 b) {
   for (; a <= b; a++) all.insert(a);
   return all;
 }
+// A copy that has just started with these records in its journal.
+struct Started : World {
+  pair::Pair node{0, {}};
+  explicit Started(const std::vector<i64>& times) {
+    pair::State s;
+    s.whose = 0;
+    std::string journal = pair::stored_form(pair::kState, pair::bytes_of(s));
+    for (u64 i = 0; i < times.size(); i++) {
+      Rec r{};
+      r.len = 8, r.kind = Frame, r.t = times[i];
+      const std::string data = std::string(bytes(r)) + "contents";
+      journal += pair::stored_form(i + 1, std::string(pair::bytes_of(pair::EntryHead{1, i + 1, pair::kFirstClient, u32(data.size())})) + data);
+    }
+    node.start(*this, journal);
+  }
+  i64 now() override { return 1; }
+  void send(NodeId, std::string_view) override {}
+  void wake_at(i64) override {}
+  void append(std::string_view) override {}
+  void flush() override {}
+};
 int bad = 0;
 void expect(bool ok, const char* what) {
   printf("%s %s\n", ok ? "ok  " : "FAIL", what);
@@ -76,6 +98,24 @@ int main() try {
   shelf.reads = 2;
   shelf.keep_only({0});
   expect(f.logs() == from_to(1, 2), "without a snapshot the whole log stays");
+
+  Folder g;
+  const Started before({100, 200, 300}), same({100, 200, 300, 400}), other({100, 200, 301});
+  {
+    LogWriter log(g.dir, 'R', 1 << 16);
+    while (log.seq() < 3) pair::add_released(log, before.node);
+  }
+  auto starts_again = [&](const Started& s, u64 happened) {
+    pair::Ahead ahead(g.dir, {}, 3);
+    try {
+      for (u64 i = 0; i <= happened; i++) ahead.look(s.node, i);
+    } catch (const StartAgain&) {
+      return true;
+    }
+    return false;
+  };
+  expect(!starts_again(same, 4), "a released log that was ahead is right");
+  expect(!starts_again(other, 2) && starts_again(other, 3), "another record came in the place of one that was released");
   return bad != 0;
 } catch (const std::exception& e) {
   return printf("FAIL %s\n", e.what()), 1;

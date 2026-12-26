@@ -509,7 +509,7 @@ class Pair : public Node {
     new_part(w, m.seq);
     flush(w);
     w.keep_parts(1);
-    throw StartAgain();
+    throw StartAgain{"took a snapshot from the other machine"};
   }
 
   // ---- Forgetting. A little each time: to let go of a million records takes long.

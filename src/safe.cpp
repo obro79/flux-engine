@@ -120,8 +120,8 @@ bool lost_its_end(const std::string& dir, bool memory) {
   return lost;
 }
 
-// One life of the machine. It ends when somebody stops it, or with StartAgain when a snapshot
-// came from the other machine. Then the next one begins with what is on the disk, as always.
+// One life of the machine. It ends when somebody stops it, or with StartAgain, mostly
+// when a snapshot came from the other machine. Then the next one begins with what is on the disk, as always.
 void live(const Args& args, bool blank_ok, pair::Config config) {
   const NodeId me = NodeId(args.num("id"));
   const bool memory = args.str("store") == "memory";
@@ -137,6 +137,7 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
   const Place from = saved ? saved->at : Place{};
   pair::mend_released_log(dir, venue.pair(), file_bytes, from, saved ? saved->last : "");
   LogWriter log(dir, 'R', file_bytes, from);
+  pair::Ahead ahead(dir, from, log.seq());
   // The session this program began, for the repair service: it answers for no other.
   std::atomic<i64> mine{0};
   const size_t changes = size_t(args.num("keep-changes"));
@@ -163,6 +164,7 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
     world.door.serve(at_peers ? 0 : until(world.due), take);
     world.turn(peers, at_peers ? 50 : 0);
     mine = venue.mine();  // Before the log below has its mark.
+    ahead.look(venue.pair(), venue.applied());
     while (log.seq() < venue.applied()) pair::add_released(log, venue.pair());
     log.tidy();
     world.door.flush();
@@ -205,8 +207,8 @@ int main(int argc, char** argv) try {
   for (bool blank_ok = args.yes("new") || rejoin;; blank_ok = false, config.blank = 0) try {
       live(args, blank_ok, config);
       break;
-    } catch (const StartAgain&) {
-      fprintf(stderr, "safe %u: took a snapshot from the other machine, and starts again with it\n", me);
+    } catch (const StartAgain& s) {
+      fprintf(stderr, "safe %u: %s, and starts again\n", me, s.why);
     }
   return 0;
 } catch (const std::exception& e) {

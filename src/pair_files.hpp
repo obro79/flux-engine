@@ -162,6 +162,24 @@ inline u64 newest_released(const std::string& dir, const Pair& node) {
   }
   return newest;
 }
+// After a kill, R is ahead of the program that starts: it has records that this one does not know
+// to be released yet. They are what will be released, unless a disk has lied and that decided
+// an election. Then others may come under the same numbers, and our own readers of R would
+// go on with the old ones. So each is compared when it happens here. The next start mends R.
+class Ahead {
+  LogReader log_;
+  const u64 end_;
+
+ public:
+  Ahead(const std::string& dir, const Place& from, u64 end) : log_(dir, 'R', from), end_(end) {}
+  void look(const Pair& node, u64 happened) {
+    Rec r;
+    const char* data;
+    while (log_.seq() < std::min(happened, end_))
+      if (!log_.next(r, data) || !in_journal(node, r)) throw StartAgain{"found other records in its released log"};
+  }
+};
+
 // R must hold the journal's records and no others. Damage, files left by an older
 // pair and a replaced disk all show as a difference, and then R is written again.
 // Not in the old files, because somebody may be reading them. New ones are made

@@ -85,6 +85,7 @@ REAL = [
     ("does not mind the journal of another machine", PAIR, "if (state_.whose != me_) throw", "if (false) throw", "swapped"),
     ("no snapshot counts", PROGRAM, "    for (auto& w : finished.take()) offered.push_back(w);", "", "forget"),
     ("the journal goes on in one file for ever", PROGRAM, "config.part_bytes = size_t(args.num(\"file-mb\")) << 20;", "", "forget"),
+    ("does not notice other records in its released log", "pair_files.hpp", "|| !in_journal(node, r)) throw StartAgain", ") throw StartAgain", "shelf"),
     ("deletes nothing of the released log", SHELF, "if (bytes <= most_) return;", "return;", "shelf"),
     ("deletes what the older snapshot needs of the released log", SHELF, "n < std::min(file, reads)", "n < std::max(file, reads)", "shelf"),
     ("deletes a snapshot that the pair has not heard of", SHELF, "if (seq < newest) std::filesystem::remove", "std::filesystem::remove", "shelf"),
