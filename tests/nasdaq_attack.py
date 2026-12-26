@@ -219,7 +219,7 @@ def truth(world, seed, messages=6000):
         c.ask()
     for u, c in clients.items():
         seen[u] = len(c.messages)
-    refs, matches, kinds = {}, 0, collections.Counter()
+    refs, kinds = {}, collections.Counter()
     first_match = None
     for n in range(messages):
         who, message, want = flow.next()
