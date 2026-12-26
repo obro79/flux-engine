@@ -74,7 +74,7 @@ BUGS = [
     ("helps to replace a leader it can hear", RULES, "idle && may_lead(from, m.note)", "may_lead(from, m.note)"),
     ("what a silent copy confirmed before still counts", RULES, "lose_place();\n      if (either) write_note(w, me_);", "if (either) lose_place(), write_note(w, me_);"),
     ("says only me though it hears nobody", RULES, "      if (either && w.now() - heard_[kWitness] >= config_.quiet / 2) return;\n", ""),
-    ("does not listen again after a silence of both", RULES, "      if (heard_[other_] > before - half) heard_[other_] = std::max(heard_[other_], w.now() - half);\n", ""),
+    ("does not listen again after a silence of both", RULES, "      if (heard_[other_] > before - half) heard_[other_] = std::max(heard_[other_], now - half);\n", ""),
     ("excuses a dead copy after each silence of the witness", RULES, "if (heard_[other_] > before - half) heard_", "if (w.now() - before >= half) heard_"),
     ("releases alone while it hears nobody", RULES, "if (alone() && agreed_ && !nearly)", "if ((alone() && agreed_ && !nearly) || (!here(w) && w.now() - heard_[kWitness] >= config_.quiet / 2))"),
     ("takes any answer for a sign that a batch was lost", RULES, "answered_ = std::max(answered_, m.asked)", "answered_ = asked_"),
