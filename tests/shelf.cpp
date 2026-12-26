@@ -1,8 +1,47 @@
 // What a machine of the exchange deletes (src/safe_files.hpp), on real files: old parts of the
 // released log and old snapshots. Too little fills the disk, too much and a start is not possible.
 // And whether it notices that its released log says something else than its journal.
+// And in which order all that reaches the disk, because no test can cut the power of a real one.
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <cstdio>
 #include <set>
+#include <string>
+#include <vector>
+
+// Every sync from here on is written down: which file or folder, and how large it was.
+struct Synced {
+  std::string name;
+  long long size;
+};
+inline std::vector<Synced> synced;
+inline void note_sync(int fd) {
+  char path[1024]{};
+#if defined(__APPLE__)
+  fcntl(fd, F_GETPATH, path);
+#else
+  if (readlink(("/proc/self/fd/" + std::to_string(fd)).c_str(), path, sizeof path - 1) < 0) return;
+#endif
+  struct stat s;
+  if (fstat(fd, &s)) return;
+  const std::string all = path;
+  synced.push_back({S_ISDIR(s.st_mode) ? "folder" : all.substr(all.rfind('/') + 1), S_ISDIR(s.st_mode) ? 0 : (long long)s.st_size});
+}
+inline int noted_fsync(int fd) { return note_sync(fd), fsync(fd); }
+#define fsync noted_fsync
+#if defined(__APPLE__)
+template <class... Rest>
+int noted_fcntl(int fd, int what, Rest... rest) {
+  if (what == F_FULLFSYNC) note_sync(fd);
+  return fcntl(fd, what, rest...);
+}
+#define fcntl noted_fcntl
+#else
+inline int noted_fdatasync(int fd) { return note_sync(fd), fdatasync(fd); }
+#define fdatasync noted_fdatasync
+#endif
 
 #include "safe_files.hpp"
 using namespace flux;
@@ -168,6 +207,27 @@ int main() try {
     if (pwrite(open.fd, "?", 1, off_t(piece.size() + 20)) != 1) fail("spoil it");
   }
   expect(!opens() && std::filesystem::exists(journal + "-2") && std::filesystem::file_size(journal) == 2 * piece.size(), "a bad place before the last part of a journal is damage, and nothing is cut");
+
+  // What says that something is safe comes after it on the disk.
+  auto in_order = [](const std::vector<Synced>& want) {
+    size_t n = 0;
+    for (auto& x : synced)
+      if (n < want.size() && x.name == want[n].name && x.size == want[n].size) n++;
+    return n == want.size();
+  };
+  Folder k;
+  synced.clear();
+  Shelf(k.dir, 0).keep(500, std::string(5000, 's'));
+  const std::string unnamed = snapshot::path_of("", 'R', 500).substr(1) + ".new";
+  expect(in_order({{unnamed, 5000}, {"folder", 0}}), "a snapshot is on the disk before it has its name, and then the name");
+  {
+    pair::Journal w(k.dir + "/journal", true, true);
+    synced.clear();
+    w.add("the end of a part"), w.add_part("next");
+    expect(in_order({{"journal", 17}}) && synced.size() == 1, "the end of a part of the journal is on the disk before the next one begins");
+    w.flush();
+    expect(in_order({{"journal", 17}, {"journal-2", 4}, {"folder", 0}}), "then the next part, and its name before anything is promised");
+  }
   return bad != 0;
 } catch (const std::exception& e) {
   return printf("FAIL %s\n", e.what()), 1;

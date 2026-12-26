@@ -62,6 +62,9 @@ FORGETS = [
 ]  # fmt: skip
 PROGRAM, DOOR, SHELF = "safe.cpp", "venue_net.hpp", "safe_files.hpp"
 
+# One more is not here, because no test finds it: a file of the released log is deleted while the repair service
+# of the same program still reads it (`world.shelf.reads = ~u64(0)`). It is never that far behind in a test.
+
 # Of the exchange on one machine. sim_feed must fail. The last word is the fault without which it does not.
 ONE = [
     ("a session may get the name of one that the disk forgot", VENUE, "session_mark(new_name(w))", "session_mark(next_time(w))", "a disk that lies or goes bad"),
@@ -88,6 +91,14 @@ REAL = [
     ("does not notice other records in its released log", "pair_files.hpp", "|| !in_journal(node, r)) throw StartAgain", ") throw StartAgain", "shelf"),
     ("deletes nothing of the released log", SHELF, "if (bytes <= most_) return;", "return;", "shelf"),
     ("deletes what the older snapshot needs of the released log", SHELF, "n < std::min(file, reads)", "n < std::max(file, reads)", "shelf"),
+    ("reads the snapshot that was under that name before", SHELF, "if (open_ != seq || !from)", "if (open_ != seq)", "shelf"),
+    ("half a snapshot stays", SHELF, "for (auto& h : halves) std::filesystem::remove(h);", "", "shelf"),
+    ("every old released log stays", "pair_files.hpp", "for (u64 k : before) std::filesystem::remove_all", "for (u64 k : before) if (false) std::filesystem::remove_all", "shelf"),
+    ("cuts a journal that was spoiled in the middle", "pair_files.hpp", " || (ends.size() > 1 && whole(stored) < ends[ends.size() - 2])", "", "shelf"),
+    ("a snapshot counts before it is on the disk", SHELF, "      sync_disk(f.fd);\n", "", "shelf"),
+    ("a new part of the journal begins before the old one is on the disk", "pair_files.hpp", "  void add_part(std::string_view first) {\n    flush();", "  void add_part(std::string_view first) {\n    write_out();", "shelf"),
+    ("the name of a new part of the journal is not synced", "pair_files.hpp", "    if (std::exchange(unnamed_, false)) sync_folder();\n", "", "shelf"),
+    ("the program does not look at a released log that is ahead", PROGRAM, "    ahead.look(venue.pair(), venue.applied());\n", "", "rewritten"),
     ("deletes a snapshot that the pair has not heard of", SHELF, "if (seq < newest) std::filesystem::remove", "std::filesystem::remove", "shelf"),
     ("after a snapshot, the released log begins with nothing before it", "pair_files.hpp", "  if (from.seq) {\n    std::filesystem::create_directory(made);", "  if (false) {\n    std::filesystem::create_directory(made);", "forget"),
     ("the repair service does not begin with the snapshot", PROGRAM, "return c.t == mine; }, saved, changes);", "return c.t == mine; }, nullptr, changes);", "forget"),

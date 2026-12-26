@@ -22,8 +22,8 @@
 //
 // So that it can run all day, a thread takes snapshots as in venue.cpp, and what they cover
 // is forgotten. What stays, give or take a file or two:
-//   in memory  the orders since the last snapshot, or --behind-mb of them while the other
-//              machine lacks some. If it lacks more it gets a snapshot. --keep-reports for
+//   in memory  the orders since the last snapshot, or --behind-mb of them (at most half of
+//              --max-mb) while the other machine lacks some. If it lacks more it gets a snapshot. --keep-reports for
 //              each trader and --keep-changes.
 //   on disk    two snapshots, and the journal and R since the older one. And --keep-mb of R
 //              before that, for programs that read it from outside.

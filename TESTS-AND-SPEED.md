@@ -31,6 +31,7 @@ Each script has more tests than are listed here.
 | All three programs are killed at once | It goes on, and nothing told is lost | `safe.py together` |
 | Power is lost everywhere (imitated) | With `--store disk` it goes on, and nothing told is lost. **With `--store memory` it stays down for good**, and says so | `safe.py power` (macOS), `safe.py no_power` |
 | One machine is away for longer than the other one remembers, six times, with its disk or without | It gets a snapshot and the rest while the traders go on. The files and the memory of a machine stop growing | `safe.py forget` |
+| The same, but it is killed 24 times while it takes the snapshot and starts with it, and then the other one is killed at once | Nothing told is lost, and nothing half done stays on the disk. The machine that is alone takes every order, also with little memory | `safe.py half_way`, `build/forget` |
 | The witness is gone, and then the leader too | Trading goes on without the witness. With the second one gone it stops until one is back | `safe.py witness` |
 | Only one copy has the newest records, and it is gone | The other refuses to lead, rather than forget them | `pair.py halt`, on the shared log alone |
 | **The exchange's decisions, in the simulator** | | |

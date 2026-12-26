@@ -114,6 +114,12 @@ FORGETS = [
     ("stores a record again that it has forgotten", RULES, "if (seq < log_.begin()) return;", ";"),
     ("begins after a snapshot without the checksum of the log", RULES, "log_.begin_at(m.seq, m.seq_term, p.seal.log, clients);", "log_.begin_at(m.seq, m.seq_term, 0, clients);"),
     ("forgets the checksum of the log together with the records", LOG, "begin_sum_ = e.sum, ", ""),
+    ("holds more for a copy that is away than fits in the log", RULES, "std::min(config_.keep_bytes, config_.max_bytes / 2)", "config_.keep_bytes"),
+    ("holds on to a snapshot that was half sent", RULES, "      if (giving_.seal.seq < log_.begin()) giving_ = {};", "      "),
+    ("sends a bad snapshot again and again", RULES, "    if (!giving_.from) giving_ = {};", "    "),
+    ("begins no new part of the storage while much is waiting", RULES, "std::clamp<size_t>(part_size_ / 4, 2 * kBatch, 1 << 30)", "2 * kBatch"),
+    ("begins with the older snapshot, and says it was the newest", RULES, "log_.forget(seals_.back().seq);  // So the program", "log_.forget(seals_.front().seq);  // So the program"),
+    ("forgets the clients' numbers together with the records", LOG, ", begin_newest_[e.client] = e.n;", ";"),
 ]  # fmt: skip
 
 
@@ -193,7 +199,11 @@ def simulated(box):
 
 
 def forgets(box):
-    make(box, "sim_pair", "pair_node", "every_order")
+    make(box, "sim_pair", "pair_node", "every_order", "forget")
+    ran = subprocess.run([box / "build/forget"], capture_output=True, text=True, timeout=300)  # What stays for ever costs no record.
+    if ran.returncode:
+        said = re.search(r"^FAIL (.*)", ran.stdout, re.M)
+        return True, f"forget: {said[1] if said else 'crashed'}"
     tries = [runs_until_found(box, first, "--from", "18", "--runs", "20000", "--threads", "2") for first in FIRST[:2]]
     counts = " / ".join("never" if runs is None else f"{runs:,}" for runs, _ in tries)
     if all(runs for runs, _ in tries):
