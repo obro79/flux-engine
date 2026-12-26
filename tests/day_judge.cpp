@@ -92,7 +92,7 @@ Day make_day(u32 lines, u32 stocks, u32 traders, u64 seed, F&& trades_of) {
       l.target = may_live[at];
       const TapeLine& t = d.lines[l.target - 1];
       l.trader = t.trader, l.stock = t.stock, l.side = t.side;
-      if (l.act == Replace) l.qty = std::max<u32>(1, t.qty - std::min(t.qty, u32(r.below(5)))), l.price = r.one_in(2) ? t.price : u32(1000 + r.below(20));
+      if (l.act == Replace) l.qty = std::max<u32>(1, t.qty + 2 - std::min(t.qty + 2, u32(r.below(7)))), l.price = r.one_in(2) ? t.price : u32(1000 + r.below(20));
       else l.price = l.qty = 0;
       if (!r.one_in(10)) may_live.erase(may_live.begin() + i64(at));  // Otherwise it is meant again later, when it is gone.
     }
@@ -126,8 +126,8 @@ struct Run {
   std::vector<Logged> log, copy;
   bool two = false, many = false;
   std::vector<std::string> seen;
-  std::optional<double> speed;
-  std::optional<i64> allowed;
+  std::optional<double> speed = 1;
+  std::optional<i64> allowed = 1000 * kMs;
   std::optional<u64> same_as;
   std::vector<std::string> raw, raw_copy;  // The files, if they are not to be written from `log`.
   u64 heard_rows() const { return heard.size() / sizeof(Heard); }
@@ -479,6 +479,19 @@ void change_line(Run& r, u32 n, const std::function<void(TapeLine&)>& f) {
   mend_tape(r);
 }
 
+void change_head(Run& r, const std::function<void(TapeHead&)>& f) {
+  TapeHead h = row<TapeHead>(r.tape, 0);
+  f(h), set(r.tape, 0, h);
+}
+// Changes the sixth record of the log's second file, and mends its checksums.
+void change_record(Run& r, const std::function<void(flux::Rec&)>& f) {
+  r.raw = files_of(r.log);
+  char* at = r.raw[1].data() + 5 * 96;
+  flux::Rec rec;
+  memcpy(&rec, at, sizeof rec), f(rec);
+  rec.crc = flux::crc32(at + sizeof rec, rec.len, flux::kSeed), rec.head = flux::head_crc(rec), memcpy(at, &rec, sizeof rec);
+}
+
 int by_name(const Run& good) {
   const u64 rows = good.heard_rows(), lines = good.sent.size() / 8;
   const auto answer = [](const Heard& h) { return h.told.what < Welcome && h.told.request; };
@@ -502,6 +515,18 @@ int by_name(const Run& good) {
       {"a repeat says something else", [&](Run& r) { Heard h = row<Heard>(r.heard, some); h.told.open++, h.when = row<Heard>(r.heard, rows - 1).when, put(r.heard, h); }, Word::Broken, 3, "what is left is"},
       {"a welcome miscounts the commands", [&](Run& r) { change_row<Heard>(r.heard, find_row<Heard>(r.heard, [](auto& h) { return h.told.what == Welcome && h.told.request; }), [](Heard& h) { h.told.order++; }); }, Word::Broken, 3, "wrong count"},
       {"a welcome has forgotten reports", [&](Run& r) { change_row<Heard>(r.heard, find_row<Heard>(r.heard, [](auto& h) { return h.told.what == Welcome && h.told.request; }), [](Heard& h) { h.told.request = 0, h.told.order = 0, h.told.open = 0; }); }, Word::Broken, 3, "has forgotten"},
+      {"a welcome with a wrong session for its last report", [&](Run& r) { change_row<Heard>(r.heard, find_row<Heard>(r.heard, [](auto& h) { return h.told.what == Welcome; }), [](Heard& h) { h.told.previous++; }); }, Word::Broken, 3, "a wrong session for report"},
+      {"a welcome with a price", [&](Run& r) { change_row<Heard>(r.heard, find_row<Heard>(r.heard, [](auto& h) { return h.told.what == Welcome; }), [](Heard& h) { h.told.price = 5; }); }, Word::Broken, 3, "that no exchange says"},
+      {"a notice of no known kind", [&](Run& r) { change_row<Heard>(r.heard, find_row<Heard>(r.heard, [](auto& h) { return h.told.what == Welcome; }), [](Heard& h) { h.told.what = 9; }); }, Word::Broken, 3, "no known kind"},
+      {"a welcome from an older session than its reports", [&](Run& r) {
+         const i64 first = r.log[0].t;
+         change_row<Heard>(r.heard, find_row<Heard>(r.heard, [&](auto& w) {  // One that counts a report from a later session.
+           if (w.told.what != Welcome) return false;
+           for (u64 i = 0; i < rows; i++)
+             if (const Told t = row<Heard>(r.heard, i).told; t.what < Welcome && t.trader == w.told.trader && t.number == w.told.request) return t.session != first;
+           return false;
+         }), [&](Heard& h) { h.told.session = first; });
+       }, Word::Broken, 3, "an older session"},
       {"a welcome from another session", [&](Run& r) { change_row<Heard>(r.heard, find_row<Heard>(r.heard, [](auto& h) { return h.told.what == Welcome; }), [](Heard& h) { h.told.session--; }); }, Word::Broken, 3, "session"},
       {"a welcome from a session that never began", [&](Run& r) { change_row<Heard>(r.heard, find_row<Heard>(r.heard, [](auto& h) { return h.told.what == Welcome; }), [](Heard& h) { h.told.session += i64(1) << 50; }); }, Word::Broken, 3, "from a time that is not in the log"},
       {"the times of what was heard go back", [&](Run& r) { change_row<Heard>(r.heard, some, [](Heard& h) { h.when = 5; }); }, Word::NotKnown, 0, "go back"},
@@ -516,6 +541,7 @@ int by_name(const Run& good) {
       {"an order from another program", in_log([](Logged& c) { c.program++; }), Word::Broken, 1, "not the newest"},
       {"an order that nobody sent", [&](Run& r) { both(r, [&](auto& log) { Logged c = log.back(); c.t++, c.id++, log.push_back(c); }); }, Word::Broken, 1, "not on the tape"},
       {"an order from nobody", in_log([](Logged& c) { c.trader = 0; }), Word::Broken, 1, "from nobody"},
+      {"a mark that says something", [&](Run& r) { both(r, [](auto& log) { log[0].qty = 1; }); }, Word::Broken, 1, "from nobody"},
       {"two times in the log are the same", [&](Run& r) { both(r, [&](auto& log) { log[mid].t = log[mid - 1].t; }); }, Word::Broken, 1, "do not go up"},
       {"what the exchange answered is not in its log", [&](Run& r) { both(r, [&](auto& log) { log.resize(mid); }); }, Word::Broken, 3, ""},
       {"a login is gone", [&](Run& r) { both(r, [](auto& log) { log.erase(std::find_if(log.begin(), log.end(), [](auto& c) { return c.act == Login; })); }); }, Word::Broken, 1, "not the newest"},
@@ -529,6 +555,9 @@ int by_name(const Run& good) {
       {"the first copy lacks its end", [](Run& r) { r.log.resize(r.log.size() - 3); }, Word::Stopped, 6, "copy 1 did not get the last 3"},
       {"the second copy is empty", [](Run& r) { r.copy.clear(); }, Word::NotKnown, 0, "no record of the two copies"},
       {"a damaged record", [](Run& r) { r.raw = files_of(r.log), r.raw[1][500] ^= 4; }, Word::Broken, 1, "is damaged"},
+      {"the log jumps over a number", [](Run& r) { change_record(r, [](flux::Rec& rec) { rec.seq++; }); }, Word::Broken, 1, "jumps to record"},
+      {"a record of another length", [](Run& r) { change_record(r, [](flux::Rec& rec) { rec.len = 40; }); }, Word::Broken, 1, "not a command"},
+      {"a damaged command", [](Run& r) { r.raw = files_of(r.log), r.raw[1][5 * 96 + 48 + 36] ^= 4; }, Word::Broken, 1, "is damaged"},
       {"a damaged record in the second copy", [](Run& r) { r.raw_copy = files_of(r.copy), r.raw_copy[1][500] ^= 4; }, Word::Broken, 6, "is damaged"},
       {"a file of the log is gone", [](Run& r) { r.raw = files_of(r.log), r.raw[1].clear(); }, Word::Broken, 1, "missing"},
       {"the first file is gone", [](Run& r) { r.raw = files_of(r.log), r.raw[0].clear(); }, Word::NotKnown, 0, "how it began"},
@@ -537,12 +566,26 @@ int by_name(const Run& good) {
 
       {"a line without a note", [&](Run& r) { set(r.sent, lines / 2, i64(0)); }, Word::NotKnown, 0, "no note that it was sent"},
       {"the notes of what was sent go back", [&](Run& r) { set(r.sent, lines / 2, i64(1)); }, Word::NotKnown, 0, "was sent before line"},
+      {"sent before time began", [](Run& r) { set(r.sent, 0, i64(-5)); }, Word::NotKnown, 0, "before time began"},
       {"answered before it was sent", [&](Run& r) { for (u64 i = lines / 2; i < lines; i++) set(r.sent, i, row<i64>(r.sent, i) + 1000'000 * kMs); }, Word::NotKnown, 0, "answered before it was sent"},
       {"the notes are of another tape", [](Run& r) { r.sent.resize(r.sent.size() - 8); }, Word::NotKnown, 0, "not for this tape"},
 
       {"a bit of the tape", [](Run& r) { r.tape[200] ^= 1; }, Word::NotKnown, 0, "is damaged"},
       {"the tape is cut short", [](Run& r) { r.tape.resize(r.tape.size() - 32); }, Word::NotKnown, 0, "not a whole tape"},
+      {"the head of a tape has something where nothing should be", [](Run& r) { change_head(r, [](TapeHead& h) { h.zero = 1; }); }, Word::NotKnown, 0, "makes no sense"},
+      {"a tape in unknown money", [](Run& r) { change_head(r, [](TapeHead& h) { h.ticks = 7; }); }, Word::NotKnown, 0, "makes no sense"},
+      {"a tape that begins at another time", [](Run& r) { change_head(r, [](TapeHead& h) { h.first--; }); }, Word::NotKnown, 0, "other times than its lines"},
+      {"a tape that ends at another time", [](Run& r) { change_head(r, [](TapeHead& h) { h.last++; }); }, Word::NotKnown, 0, "other times than its lines"},
+      {"a line of the tape is no order", [](Run& r) { change_line(r, 3, [](TapeLine& l) { l.act = Login; }); }, Word::NotKnown, 0, "is not an order"},
+      {"a line of the tape expects trades from behind its end", [](Run& r) { change_line(r, 3, [](TapeLine& l) { l.want = 1u << 30, l.wants = 1; }); }, Word::NotKnown, 0, "expects trades that are not there"},
+      {"a line of the tape means an order of somebody else", [&](Run& r) {
+         u32 n = 2;
+         while (row<TapeLine>(r.tape.substr(64), n - 1).trader == row<TapeLine>(r.tape.substr(64), 0).trader) n++;
+         change_line(r, n, [](TapeLine& l) { l.act = Cancel, l.target = 1; });
+       }, Word::NotKnown, 0, "of another trader"},
       {"a tape that trades otherwise", [&](Run& r) { r.tape[r.tape.size() - 4] ^= 1, mend_tape(r); }, Word::Broken, 4, "as the tape says"},
+      {"a tape that expects one trade less", [&](Run& r) { u32 n = 1; for (bool done = false; !done; n++) change_line(r, n, [&](TapeLine& l) { if (l.wants) l.wants--, done = true; }); }, Word::Broken, 4, "as the tape says"},
+      {"a tape that expects one trade more", [&](Run& r) { change_line(r, 1, [](TapeLine& l) { l.want = 0, l.wants = 1; }); }, Word::Broken, 4, "as the tape says"},
       {"the trades and books of another run", [](Run& r) { r.same_as = 12345; }, Word::Broken, 4, "not those of the other run"},
       {"a tape that goes back in time", [&](Run& r) { change_line(r, u32(lines) - 1, [](TapeLine& l) { l.due -= 1'000'000'000; }); }, Word::NotKnown, 0, "impossible time"},
       {"a tape that means later orders", [&](Run& r) { change_line(r, 1, [](TapeLine& l) { l.act = Cancel, l.target = 5; }); }, Word::NotKnown, 0, "not there"},
@@ -554,6 +597,47 @@ int by_name(const Run& good) {
       {"a fault of no known kind", [](Run& r) { r.faults += "5 6 flood cellar bytes=7\n"; }, Word::NotKnown, 0, "nobody outside saw"},
       {"a line about a fault that says nothing", [](Run& r) { r.faults += "yesterday\n"; }, Word::NotKnown, 0, "can not be read"},
       {"an empty list of faults", [](Run& r) { r.faults = "\n"; }, Word::NotKnown, 0, "is empty"},
+      {"a kill before the day", [](Run& r) { r.faults += "5 6 kill exchange signal=9\n"; }, Word::NotKnown, 0, "no order was due or on its way during this fault: 5 6"},
+      {"a kill after the day", [&](Run& r) { const i64 t = row<Heard>(r.heard, rows - 1).when + 1; r.faults += text(t) + " " + text(t + 5) + " kill exchange signal=9\n"; }, Word::NotKnown, 0, "no order was due or on its way during this fault"},
+      {"lost prices before the day", [](Run& r) { r.faults += "5 6 lose prices packets=9\n"; }, Word::NotKnown, 0, "no order was due"},
+      {"one kill that counts twice", [](Run& r) { r.faults += r.faults.substr(0, r.faults.find('\n') + 1); }, Word::NotKnown, 0, "in the list twice"},
+      {"two copies that differ in the last field", [&](Run& r) { r.copy[mid].tail ^= 1u << 31; }, Word::Broken, 6, "differ at record"},
+      {"two copies that differ in the first field", [&](Run& r) { r.copy[mid].t++; }, Word::Broken, 6, "differ at record"},
+      {"an order that does something else", in_log([](Logged& c) { c.act = c.act == Limit ? OnlyWait : Limit; }), Word::Broken, 1, "the act is"},
+      {"an order for the other side", in_log([](Logged& c) { c.side ^= 1; }), Word::Broken, 1, "the side is"},
+      {"an order for more", in_log([](Logged& c) { c.qty++; }), Word::Broken, 1, "the quantity is"},
+      {"an order from another trader", in_log([](Logged& c) { c.trader ^= 64; }), Word::Broken, 1, "the trader is"},
+      {"an order with another number", in_log([](Logged& c) { c.id++; }), Word::Broken, 1, "the trader's number is"},
+      {"another side was told", told(some, [](Told& t) { t.side ^= 1; }), Word::Broken, 3, "the side is"},
+      {"another request was told", told(some, [](Told& t) { t.request++; }), Word::Broken, 3, "the request is"},
+      {"another order was told", told(some, [](Told& t) { t.order++; }), Word::Broken, 3, "the order is"},
+      {"another program was told", told(some, [](Told& t) { t.program++; }), Word::Broken, 3, "the program is"},
+      {"who waited is told the wrong way round", told(traded, [](Told& t) { t.maker ^= 1; }), Word::Broken, 3, "who waited is"},
+      {"a trade is told as a cancel", told(traded, [](Told& t) { t.what = Canceled; }), Word::Broken, 3, "what it is about is"},
+      {"a report with another mark", told(some, [](Told& t) { t.magic++; }), Word::Broken, 3, "the mark is"},
+      {"a refusal does not excuse a lost report", [&](Run& r) {
+         // The last report before a welcome is gone, and in place of the welcome stands a refusal that names
+         // it. Only one that says "I no longer have it" would explain that.
+         const u64 at = find_row<Heard>(r.heard, [](auto& h) { return h.told.what == Welcome && h.told.request; });
+         Heard no = row<Heard>(r.heard, at);
+         const auto lost = [&](const Heard& h) { return h.told.what < Welcome && h.told.trader == no.told.trader && h.told.number == no.told.request; };
+         no.told.what = Refused, no.told.why = AlreadyDone, no.told.qty = no.told.request;
+         no.told.previous = row<Heard>(r.heard, find_row<Heard>(r.heard, lost)).told.session;
+         set(r.heard, at, no);
+         std::string rest;
+         for (u64 i = 0; i < rows; i++)
+           if (const Heard h = row<Heard>(r.heard, i); !lost(h)) put(rest, h);
+         r.heard = rest;
+       }, Word::Broken, 3, "and never number"},
+      {"a hole just before the last record", [](Run& r) {
+         r.raw = files_of(r.log);
+         size_t file = r.raw.size() - 1;
+         while (all_zero(r.raw[file])) file--;
+         size_t end = 0;
+         while (end + 96 <= r.raw[file].size() && r.raw[file][end]) end += 96;
+         if (end < 192) throw std::runtime_error("this test needs two records in the last file");
+         std::fill_n(r.raw[file].begin() + i64(end) - 192, 96, '\0');
+       }, Word::Broken, 1, "goes on behind it"},
       {"longer than allowed", [](Run& r) { r.allowed = 200 * kMs; }, Word::Stopped, 8, "are allowed"},
   };
   if (!good.seen.empty()) {
@@ -579,10 +663,21 @@ int by_name(const Run& good) {
         // While the exchange was dead it stops calling them good. Take that row away, and nothing old was
         // called good, because there was nothing newer. So here everything comes 200 ms late instead.
         {"old prices are called good", [=](Run& r) { for (u64 i = one; i < r.seen[0].size() / sizeof(Seen); i++) change_row<Seen>(r.seen[0], i, [](Seen& s) { s.when += 200 * kMs; }); }, Word::Broken, 5, "called old prices good"},
+        {"prices that are 150 ms too old are called good", [=](Run& r) { for (u64 i = one; i < r.seen[0].size() / sizeof(Seen); i++) change_row<Seen>(r.seen[0], i, [](Seen& s) { s.when += 150 * kMs; }); }, Word::Broken, 5, "called old prices good"},
+        {"and 100 ms are not", [=](Run& r) { for (u64 i = one; i < r.seen[0].size() / sizeof(Seen); i++) change_row<Seen>(r.seen[0], i, [](Seen& s) { s.when += 100 * kMs; }); }, Word::Kept, 0, ""},
+        {"good again, long after somebody knew better, and then nothing more", [=](Run& r) {
+           const u64 whole = find_row<Seen>(r.seen[0], [](auto& s) { return s.did == Change && s.last; }, one);
+           r.seen[0].resize((whole + 1) * sizeof(Seen));
+           Seen s{};
+           s.when = row<Seen>(r.seen[0], whole).when + 1, s.number = row<Seen>(r.seen[0], whole).number, s.did = NotGood, put(r.seen[0], s);
+           s.when += 60'000 * kMs, s.did = Good, put(r.seen[0], s);
+         }, Word::Broken, 5, "called old prices good"},
         {"a first book with a wrong number of shares", [](Run& r) { change_row<Seen>(r.seen[1], 1, [](Seen& s) { s.qty++; }); }, Word::Broken, 5, "has a wrong price"},
         {"a first book without one price", [](Run& r) { drop_row<Seen>(r.seen[1], 1), change_row<Seen>(r.seen[1], 0, [](Seen& s) { s.orders--; }); }, Word::Broken, 5, "and there were"},
         {"a first book with one price twice", [](Run& r) { set(r.seen[1], 2, row<Seen>(r.seen[1], 1)); }, Word::Broken, 5, "has a wrong price"},
         {"a first book from half way", [=](Run& r) { r.seen[1] = r.seen[0].substr(half * sizeof(Seen)); change_row<Seen>(r.seen[1], 0, [](Seen& s) { s.did = Picture; }); }, Word::Broken, 5, "middle of a command"},
+        {"a first book that ends too early", [](Run& r) { r.seen[1].resize(2 * sizeof(Seen)); }, Word::Broken, 5, "ends too early"},
+        {"half a row of a follower", [](Run& r) { r.seen[0].resize(r.seen[0].size() - 7); }, Word::NotKnown, 0, "middle of a row"},
         {"a follower goes back", [=](Run& r) { Seen s = row<Seen>(r.seen[0], one); s.did = Picture, s.number -= 3, put(r.seen[0], s), change_row<Seen>(r.seen[0], r.seen[0].size() / sizeof s - 1, [&](Seen& x) { x.when = i64(1) << 60; }); }, Word::Broken, 5, "went back"},
         {"a row of no known kind", saw([](Seen& s) { s.did = 9; }), Word::Broken, 5, "no known kind"},
         {"the times of a follower go back", saw([](Seen& s) { s.when = 1; }), Word::NotKnown, 0, "go back"},
@@ -599,7 +694,7 @@ int by_name(const Run& good) {
   const auto files = files_of(good.log);
   const auto without = [&](const char* what, const std::function<void(Notes&)>& f, const char* says) {
     Notes n;
-    n.tape = good.tape, n.sent = good.sent, n.heard = good.heard, n.faults = good.faults, n.seen = std::vector<View>{}, n.logs = {{files.begin(), files.end()}};
+    n.tape = good.tape, n.sent = good.sent, n.heard = good.heard, n.faults = good.faults, n.speed = 1, n.allowed = 1000 * kMs, n.seen = std::vector<View>{}, n.logs = {{files.begin(), files.end()}};
     f(n);
     bad += !is(what, Judge<>(n).run(), *says ? Word::NotKnown : Word::Kept, 0, says);
   };
@@ -610,8 +705,13 @@ int by_name(const Run& good) {
   without("no word about faults", [](Notes& n) { n.faults.reset(); }, "nobody said which faults");
   without("no word about followers", [](Notes& n) { n.seen.reset(); }, "followers are missing");
   without("no log", [](Notes& n) { n.logs.clear(); }, "the log is missing");
+  without("no word about the speed", [](Notes& n) { n.speed.reset(); }, "nobody said the speed");
+  without("no word about how long it may stop", [](Notes& n) { n.allowed.reset(); }, "how long trading may stop");
+  without("one copy of a pair", [](Notes& n) { n.of_a_pair = true; }, "the other one is missing");
+  without("both copies of a pair", [](Notes& n) { n.of_a_pair = true, n.logs.push_back(n.logs[0]); }, "");
+  without("three copies", [](Notes& n) { n.logs.push_back(n.logs[0]), n.logs.push_back(n.logs[0]); }, "more than two copies");
   if (bad) return 1;
-  printf("ok   %zu forgeries by name, each with the right promise\n", all.size() + 6);
+  printf("ok   %zu forgeries by name, each with the right promise\n", all.size() + 10);
   return 0;
 }
 
@@ -820,6 +920,14 @@ int other_runs(u64 seed) {
     const Verdict other = judge(r);
     CHECK(is("a recorded day", other, Word::Kept, 0));
     CHECK(other.different == 1 && other.first_different && other.from_nasdaq);
+    // Every trade is another one. Lines without a trade may not make that look like a good result.
+    for (u64 i = 0; i < h.trades; i++) r.tape[64 + h.lines * 32 + i * 8] ^= 1;
+    r.tape[r.tape.size() - 4] ^= 1, mend_tape(r);
+    const Verdict none = judge(r);
+    CHECK(none.different == none.with_trades && none.with_trades > 50 && none.with_trades < none.expected / 2);
+    Notes n;
+    n.logs.resize(1);
+    CHECK(in_words(none, n).find("as the tape expects: 0 of " + text(none.with_trades)) != std::string::npos);
   }
   CHECK(shared_mistake<0>(d, "were left"));
   CHECK(shared_mistake<1>(d, "it was canceled with"));
@@ -838,11 +946,13 @@ int other_runs(u64 seed) {
   // Sent, but the exchange never came back.
   {
     Run r = good;
+    r.same_as = v.fingerprint;  // Of the whole run. This one stopped, so other books are no broken promise.
     const u64 cut = r.log.size() - 50;
     const i64 last = r.log[cut].t;
     r.log.resize(cut);
     while (row<Heard>(r.heard, r.heard_rows() - 1).when > last) r.heard.resize(r.heard.size() - sizeof(Heard));
     CHECK(is("the end was never answered", judge(r), Word::Stopped, 8, "50 lines were sent and are not in the log"));
+    CHECK(!judge(r).compared_fingerprint);
     for (u64 n = 550; n < 600; n++) set(r.sent, n, i64(0));
     CHECK(is("the end was never sent", judge(r), Word::NotKnown, 0, "50 lines were never sent"));
   }
@@ -853,6 +963,69 @@ int other_runs(u64 seed) {
     r.faults = text(first_sent) + " " + text(first_sent) + " kill exchange signal=9";
     for (u64 i = 0; i < r.heard_rows(); i++) change_row<Heard>(r.heard, i, [](Heard& h) { h.when += 11'000 * kMs; });
     CHECK(is("answered far too late", judge(r), Word::Stopped, 8, "after the last fault was over"));
+    // 8 s are allowed. And the last fault is the one that was over last, wherever it stands in the list.
+    r.allowed = 60'000 * kMs;
+    for (u64 i = 0; i < r.heard_rows(); i++) change_row<Heard>(r.heard, i, [](Heard& h) { h.when -= 3'000 * kMs; });
+    CHECK(is("answered after 8 s", judge(r), Word::Kept, 0));
+    r.faults = text(first_sent + 1) + " " + text(first_sent + 6'000 * kMs) + " freeze exchange state=T\n" + r.faults;
+    for (u64 i = 0; i < r.heard_rows(); i++) change_row<Heard>(r.heard, i, [](Heard& h) { h.when += 4'000 * kMs; });
+    CHECK(is("12 s after the first fault, and 6 s after the last", judge(r), Word::Kept, 0));
+  }
+  // What it says about a run in which one side never heard of a trade. It may not claim that the sums are right,
+  // or that the fault did no harm.
+  {
+    Run r = good;
+    while (row<Heard>(r.heard, r.heard_rows() - 1).told.what != Traded) r.heard.resize(r.heard.size() - sizeof(Heard));
+    r.heard.resize(r.heard.size() - sizeof(Heard));
+    r.faults = text(row<i64>(r.sent, 5)) + " " + text(row<i64>(r.sent, 9)) + " kill exchange signal=9";
+    Notes n;
+    n.logs.resize(1);
+    const Verdict half = judge(r), whole = judge(good);
+    CHECK(is("a trade that one side never heard of", half, Word::Stopped, 8, "never heard"));
+    const std::string says = in_words(half, n);
+    CHECK(says.find("not added up") != std::string::npos && says.find("nothing appeared") == std::string::npos);
+    CHECK(says.find("1 faults\n") != std::string::npos && says.find("broke a promise") == std::string::npos);
+    CHECK(in_words(whole, n).find("nothing appeared or vanished") != std::string::npos);
+    r = good, r.faults = text(row<i64>(r.sent, 5)) + " " + text(row<i64>(r.sent, 9)) + " kill exchange signal=9";
+    CHECK(in_words(judge(r), n).find("1 faults, 0 broke a promise. That still allows 95%") != std::string::npos);
+    // Judging ended in the middle, so nothing may sound like a result.
+    r = good, change_row<Heard>(r.heard, r.heard_rows() / 2, [](Heard& h) { h.when = 5; });
+    CHECK(in_words(judge(r), n).find("fingerprint") == std::string::npos);
+  }
+  // Told of a trade before the order that made it was sent. The clock or the notes are wrong.
+  {
+    Day two;
+    two.head.ticks = 100, two.head.last = 50 * kMs;
+    two.lines = {{0, 0, 10, 1, 0, 0, 1, 1, Limit, 0}, {50 * kMs, 0, 10, 1, 0, 0, 1, 2, Limit, 1}}, two.id = {0, 1, 1};
+    Run r = simple_run(two, {}, {5'000 * kMs, 5'050 * kMs}, {5'000 * kMs + 1000, 5'050 * kMs + 1000});
+    CHECK(is("two orders and a trade", judge(r), Word::Kept, 0));
+    swap_rows<Heard>(r.heard, 1, 2), change_row<Heard>(r.heard, 1, [](Heard& h) { h.when = 5'001 * kMs; });
+    CHECK(is("a trade before its order", judge(r), Word::NotKnown, 0, "line 2 was answered before it was sent"));
+  }
+  // A quiet day: one order, and 3 s later another one. A fault between them hit nobody.
+  {
+    Day two;
+    two.head.ticks = 100, two.head.last = 3'000 * kMs;
+    two.lines = {{0, 0, 10, 1, 0, 0, 1, 1, Limit, 0}, {3'000 * kMs, 0, 10, 1, 0, 0, 1, 2, Limit, 1}}, two.id = {0, 1, 1};
+    Run r = simple_run(two, {}, {5'000 * kMs, 8'000 * kMs}, {5'020 * kMs, 8'001 * kMs});
+    const auto with = [&](i64 from, i64 to, const char* what) { return r.faults = text(from * kMs) + " " + text(to * kMs) + what, judge(r); };
+    CHECK(is("a kill while nobody trades", with(6'000, 6'100, " kill exchange signal=9"), Word::NotKnown, 0, "no order was due or on its way"));
+    CHECK(is("a kill just before an order is due", with(7'900, 7'901, " kill exchange signal=9"), Word::Kept, 0));
+    CHECK(is("a kill with an order on its way", with(5'010, 5'011, " kill exchange signal=9"), Word::Kept, 0));
+    CHECK(is("prices are lost while nobody trades", with(6'000, 6'100, " lose prices packets=9"), Word::Kept, 0));
+  }
+  // Two runs that differ only in a price, or only in what waits at the end, have two fingerprints.
+  {
+    const auto print = [](std::vector<TapeLine> lines) {
+      Day x;
+      x.head.ticks = 100, x.head.first = x.head.last = 5, x.lines = lines, x.id = {0, 1, 1, 2};
+      return judge(simple_run(x)).fingerprint;
+    };
+    const TapeLine buy{5, 0, 10, 1, 0, 0, 1, 1, Limit, 0}, sell{5, 0, 9, 1, 0, 0, 1, 2, Limit, 1}, rest{5, 0, 5, 3, 0, 0, 1, 1, Limit, 0};
+    TapeLine dearer = buy, more = rest, cheaper = rest;
+    dearer.price++, more.qty++, cheaper.price--;
+    const std::set<u64> all{print({buy, sell, rest}), print({dearer, sell, rest}), print({buy, sell, more}), print({buy, sell, cheaper})};
+    CHECK(all.size() == 4);
   }
   // Reports that the exchange had said it no longer has.
   {
@@ -891,6 +1064,12 @@ int other_runs(u64 seed) {
     CHECK(is("at about the same time", judge(r), Word::Kept, 0));
     r.many = false;
     CHECK(is("the same with one connection", judge(r), Word::Broken, 1, "belongs"));
+    // Three, and the one that was sent last is not the one just before it.
+    Day three = two;
+    three.lines.push_back({5, 0, 10, 1, 0, 0, 1, 3, Limit, 0}), three.id.push_back(1);
+    r = simple_run(three, {2, 3, 1}, {100, 200, 90}, {150, 250, 260});
+    r.many = true;
+    CHECK(is("answered first, and two places behind in the log", judge(r), Word::Broken, 2, "answered before another one was sent"));
     // One after the other in the log, but never at a moment when it mattered.
     r = simple_run(two, {1, 2}, {100, 100}, {150, 150});
     r.many = true, r.log.pop_back();
@@ -921,8 +1100,9 @@ int stops() {
     sent.push_back(dead ? 5'400 * kMs : due + 1000), told.push_back((dead ? 5'400 * kMs : due) + 100'000);
   }
   Run r = simple_run(d, {}, sent, told);
+  r.speed.reset();
   Verdict v = judge(r);
-  CHECK(v.word == Word::Kept && v.stops.empty());  // Counted from the sending, nothing seems to have happened.
+  CHECK(is("a stop that only the speed shows", v, Word::NotKnown, 0, "nobody said the speed") && v.stops.empty());  // Counted from the sending, nothing seems to have happened.
   r.speed = 2;
   v = judge(r);
   CHECK(v.word == Word::Kept && v.stops.size() == 1 && v.late > 380 && v.late < 420);
@@ -931,6 +1111,38 @@ int stops() {
   CHECK(judge(r).word == Word::Kept);
   r.allowed = 240 * kMs;
   CHECK(is("a stop that is too long", judge(r), Word::Stopped, 8, "are allowed"));
+  {  // The player is slow at first: what is due in the first 100 ms goes out then. The others tell when it was due.
+    Run slow = r;
+    slow.allowed = 1000 * kMs;
+    for (u32 n = 0; n < 200; n++) set(slow.sent, n, 5'100 * kMs);
+    for (u64 i = 0; i < slow.heard_rows(); i++) change_row<Heard>(slow.heard, i, [](Heard& h) { h.when = std::max(h.when, 5'100 * kMs + 1000); });
+    const Verdict w = judge(slow);
+    CHECK(w.word == Word::Kept && w.late > v.late + 90 && w.late < v.late + 110);
+  }
+  {  // A long stop first and a short one later: the longest counts.
+    Run two = r;
+    two.allowed = 1000 * kMs;
+    const i64 from = 5'430 * kMs, to = 5'440 * kMs;
+    for (u64 i = 0; i < two.heard_rows(); i++) change_row<Heard>(two.heard, i, [&](Heard& h) { if (h.when > from) h.when = std::max(h.when, to + 60 * kMs); });
+    const Verdict w = judge(two);
+    CHECK(w.word == Word::Kept && w.stops.size() == 2 && w.longest >= 249 * kMs && w.longest <= 251 * kMs && w.stopped_for > 310 * kMs);
+  }
+  {  // Many connections. Nobody hears anything for a second, and the first answer after it is to an order that is
+     // only a moment old. The one that had waited is answered next.
+    Day t;
+    t.head.ticks = 100, t.head.last = 999 * kMs;
+    t.lines = {{0, 0, 10, 1, 0, 0, 1, 1, Limit, 0}, {1 * kMs, 0, 10, 1, 0, 0, 1, 1, Limit, 0}, {999 * kMs, 0, 10, 1, 0, 0, 1, 2, Limit, 1}}, t.id = {0, 1, 2, 1};
+    Run m = simple_run(t, {1, 3, 2}, {5'000 * kMs, 5'001 * kMs, 5'999 * kMs}, {5'000 * kMs + 1000, 6'000 * kMs + 1000, 6'000 * kMs});
+    m.many = true, m.allowed = 100 * kMs;
+    const Verdict w = judge(m);
+    CHECK(is("a stop that ends with the answer to a new order", w, Word::Stopped, 8, "trading stopped for 999 ms"));
+    CHECK(w.stops.size() == 1);
+    // The same, dead from the first moment on.
+    t.lines.push_back({999 * kMs, 0, 5, 1, 0, 0, 1, 3, Limit, 0}), t.id.push_back(1);
+    m = simple_run(t, {}, {5'000 * kMs, 5'001 * kMs, 5'999 * kMs, 5'999 * kMs}, {6'000 * kMs + 1000, 6'000 * kMs + 1000, 6'000 * kMs + 1000, 6'000 * kMs});
+    m.many = true, m.allowed = 100 * kMs;
+    CHECK(is("dead from the start", judge(m), Word::Stopped, 8, "trading stopped for 1000 ms"));
+  }
   CHECK(limit95(20) > 0.139 && limit95(20) < 0.1392 && limit95(1000) < 0.003 && limit95(0) == 1);
   printf("ok   a stop of 250 ms, seen from when orders were due\n");
   return 0;
@@ -963,6 +1175,24 @@ int good_runs(u64 seed, Run& kept) {
   printf("ok   %llu good runs of the real exchange code: %llu trades, %llu reports, %llu changes. Wrongly blamed: 0, so at most %s of runs like these (95%% limit)\n", (unsigned long long)runs,
          (unsigned long long)trades, (unsigned long long)reports, (unsigned long long)seen, percent(limit95(double(runs))).c_str());
   printf("     %llu kills in them, 0 broke a promise: at most %s for each kill (95%% limit)\n", (unsigned long long)kills, percent(limit95(double(kills))).c_str());
+  return 0;
+}
+
+// The notes of one follower end near the start, and the other goes on for a long day. The
+// judge forgets old changes on the way, and once looked for the first follower's among them.
+int ends_early(u64 seed) {
+  if constexpr (many_stocks()) return 0;
+  const Day d = make_day(3000, 1, 5, seed, Core{flux::Matcher(1000), {}, {}});
+  Run r = Player(d, false, seed).play(0);
+  r.speed = 1, r.seen[1] = r.seen[0], r.seen[0].resize(8 * sizeof(Seen));
+  if (!is("a follower stops early, and the other goes on", judge(r), Word::Stopped, 5, "never got the last")) return 1;
+  // And reports are forgotten too, once there were 4096 newer ones. A repeat of one that old proves nothing.
+  const Day two = make_day(9000, 1, 2, seed, Core{flux::Matcher(1 << 14), {}, {}});
+  Run late = simple_run(two);
+  Heard h = row<Heard>(late.heard, 3);
+  h.when = row<Heard>(late.heard, late.heard_rows() - 1).when, put(late.heard, h);
+  if (!is("a report is repeated very late", judge(late), Word::NotKnown, 0, "repeated so late")) return 1;
+  printf("ok   a long day: a follower whose notes end early, and a report that is repeated very late\n");
   return 0;
 }
 
@@ -1086,7 +1316,7 @@ int main(int argc, char** argv) try {
   if (args.size() == 3 && args[0] == "big") return big(args[1], u32(std::stoul(args[2]))), 0;
   const u64 times = args.empty() ? 10'000 : std::stoull(args[0]), seed = args.size() < 2 ? 1 : std::stoull(args[1]);
   Run good;
-  if (by_hand() || good_runs(seed, good) || other_runs(seed) || stops() || by_name(good) || at_random(good, times, seed)) return 1;
+  if (by_hand() || good_runs(seed, good) || other_runs(seed) || stops() || ends_early(seed) || by_name(good) || at_random(good, times, seed)) return 1;
   return 0;
 } catch (const std::exception& e) {
   fprintf(stderr, "day_judge: %s\n", e.what());

@@ -101,10 +101,30 @@ class Faults:
         self.lines.append(f"{begin} {now()} {what} {whom} {proof}\n")
 
 
+def records(folder):
+    """How many records the released log in this folder has."""
+    count = 0
+    for file in sorted(folder.glob("R-*.log")):
+        b, at = file.read_bytes(), 0
+        while at + 48 <= len(b) and (n := struct.unpack_from("<I", b, at)[0]) not in (0, 0xFFFFFFFF):
+            at, count = at + 48 + (n + 7 & ~7), count + 1
+    return count
+
+
+def both_logs_whole(rig):
+    """The follower hears a moment later than the leader that a record is on both machines, and only
+    then puts it into this log. Stopped in that moment it lacks the last ones, and the judge says so."""
+    t0 = time.monotonic()
+    while records(rig.dir / "0") != records(rig.dir / "1"):
+        assert time.monotonic() < t0 + 10, "one copy never got the end of the log"
+        time.sleep(0.01)
+    return round((time.monotonic() - t0) * 1e3)
+
+
 def judge(rig, *options, **changed):
     """Runs the judge. `changed` says which notes to take from another file."""
     files = {"tape": "tape", "sent": "notes/sent", "heard": "notes/heard", "seen": "seen", "faults": "faults", **changed}
-    command = [BUILD / "judge", "--json", rig.dir / "verdict.json", "--speed", rig.speed]
+    command = [BUILD / "judge", "--json", rig.dir / "verdict.json", "--speed", rig.speed, "--allow-ms", 10_000]
     for name, file in files.items():
         command += [f"--{name}", file if file == "none" else rig.dir / file]
     for log in rig.logs:
@@ -138,6 +158,18 @@ def judged(rig, run, result, faults, one):
     else:
         assert judge(rig)["word"] in ("BROKEN", "NOT KNOWN"), "with many connections the log can not be the tape"
     must(judge(rig, *how, "--allow-ms", 1), "STOPPED", 8)
+    if len(rig.logs) == 2:
+        one_log, twice = types.SimpleNamespace(**vars(rig)), types.SimpleNamespace(**vars(rig))
+        one_log.logs, twice.logs = rig.logs[1:], [rig.logs[0], rig.logs[0] / "../0"]
+        must(judge(one_log, *how), "NOT KNOWN", 0, "the other one is missing")
+        try:
+            judge(twice, *how)
+        except AssertionError as e:
+            assert "the same log twice" in str(e), e
+        else:
+            raise AssertionError("one log passed for two that agree")
+    (rig.dir / "bad").write_text("5 6 kill nobody signal=9\n")
+    must(judge(rig, *how, faults="bad"), "NOT KNOWN", 0, "no order was due")
     heard, seen = (rig.dir / "notes/heard").read_bytes(), (rig.dir / "seen").read_bytes()
     middle = len(heard) // 176 * 88
     while not struct.unpack_from("<Q", heard, middle + 8)[0]:
@@ -223,12 +255,14 @@ def two_machines(rnd, *options, one=True):
         run, result = player.play(rig, rnd, ports, trouble, *options, lines=30_000, seconds=20)
         rig.whole()
         follower.end(rig.dir / "seen")
+        waited = both_logs_whole(rig)
         for i in range(3):
             rig.signal(i, player.signal.SIGTERM)
         assert all(p.wait(20) == 0 for p in rig.up.values()), rig.log()
         rig.logs = [rig.dir / "0", rig.dir / "1"]
         said = judged(rig, run, result, faults, one)
         assert said["copied"] > said["lines"]
+        said["copies_equal_after_ms"] = waited
         return rig, said
     except BaseException as e:
         e.rig = rig
