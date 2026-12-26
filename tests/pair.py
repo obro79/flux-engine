@@ -61,6 +61,11 @@ def framed(message):
     return head + struct.pack("<I", zlib.crc32(head)) + message
 
 
+def hello(who, version=2):
+    """What everybody says first."""
+    return framed(struct.pack("<II", version, who))
+
+
 class Proxy(threading.Thread):
     """Carries bytes from one node to one other. `hold` keeps connections open
     but moves nothing, like a cut cable, and delivers the old bytes later.
@@ -771,8 +776,21 @@ def refusals(rig, rnd):
     """What must not be let in, and what an operator must be told."""
     words = lambda i: rig.roles()[i][1]  # noqa: E731
     with socket.create_connection(("127.0.0.1", rig.ports[0])) as s:
-        s.sendall(framed(struct.pack("<I", 7)) + framed(b"right").replace(b"right", b"wrong"))
+        s.sendall(hello(7) + framed(b"right").replace(b"right", b"wrong"))
         rig.wait("a wrong checksum to be refused", lambda: "node 7: wrong checksum" in rig.log(9999), 5)
+    # A machine that was not updated. Before there were versions it only said its number, in a shorter frame.
+    old = struct.pack("<I", 1)
+    for first, answer in (
+        (hello(1, 3), "it runs version 3, and this is version 2"),
+        (framed(old), "it did not say who it is"),
+        (struct.pack("<II", 4, zlib.crc32(old)) + old, "wrong checksum at its first word, so it may run an old version"),
+    ):
+        time.sleep(1.1)  # It says one such line a second.
+        with socket.create_connection(("127.0.0.1", rig.ports[0])) as s:
+            s.sendall(first)
+            rig.wait("another version to be refused", lambda a=answer: f"node ?: {a}. Hung up" in rig.log(9999), 5)
+            s.settimeout(5)
+            assert s.recv(1) == b"", "it let in a machine with another version"
 
     def start_another(i, *more):
         at = ["--listen", "127.0.0.1:0", "--peers", ",".join(["127.0.0.1:1"] * 3)]
@@ -881,7 +899,7 @@ def slow_reader(rig, rnd, count=1500, size=400_000):
     def ask():
         copies = [socket.create_connection(("127.0.0.1", port)) for port in rig.ports[:2]]
         for s in copies:
-            s.sendall(framed(struct.pack("<I", 9)))
+            s.sendall(hello(9))
         while not over.wait(0.05):
             for s in copies:
                 s.sendall(framed(struct.pack("<BB6x9Q", 8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0)))
@@ -987,8 +1005,7 @@ def bad_client(rig, rnd):
     for i in range(2):
         with socket.create_connection(("127.0.0.1", rig.ports[i])) as s:
             m = struct.pack("<BB6x9Q", 7, *[0] * 10) + struct.pack("<QQII", 0, 1, 0, 4) + b"oops"
-            for part in (struct.pack("<I", 7), m):
-                s.sendall(framed(part))
+            s.sendall(hello(7) + framed(m))
             time.sleep(0.5)
     load(rig, "--client", 3, "--rate", 5000, "--count", 2000)
     assert rig.log(9999).count("not made of whole log records") == 2, rig.log()

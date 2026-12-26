@@ -99,6 +99,16 @@ inline bool take_frame(std::string_view in, std::string_view& m, std::string& wr
   return true;
 }
 
+// The first message on each connection. A machine that reads a message differently, or works out other
+// results from the same records, must not be let in: the two copies would differ, and nobody would see
+// it. So the version goes up with every change to what is in this file, to what a record means, or to
+// the rules of matching. Whoever says no version, or another one, is refused.
+inline constexpr u32 kVersion = 2;
+struct Hello {
+  u32 version;
+  NodeId id;
+};
+
 // ---- Storage: only ever added to. Each piece has a head, and is one of three:
 //   record N     An EntryHead and the bytes. Replaces an earlier record N and all after it.
 //   State        Everything else a node must remember. The last one counts.
