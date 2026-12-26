@@ -125,8 +125,12 @@ class Weather(threading.Thread):
                     continue
                 if not packet:
                     continue  # macOS hands out an empty one now and then when a sender was killed.
-                # The same packet has the same fate on both lines, or nothing would ever be missing.
+                # The same packet has the same fate on both lines, or nothing would ever be missing. But all
+                # heartbeats with one number look the same, and so does each "end of session". With one fate
+                # for all of them, nobody would ever hear of the end. So each of those has its own.
                 head = packet[:20]
+                if head[18:] in (b"\0\0", b"\xff\xff"):
+                    self.seen.pop(head, None)
                 if head not in self.seen:
                     self.seen[head] = self.random.random() < self.loss
                     self.lost += self.seen[head]
@@ -158,7 +162,7 @@ def multicast(group, port):
 class Exchange:
     """The real programs: one `venue`, or two `safe` with a witness, and a nasdaq_gate beside each."""
 
-    def __init__(self, two, seed, cut=0, loss=0.0, linger=3000):
+    def __init__(self, two, seed, cut=0, loss=0.0, linger=10_000):
         self.dir = Path(tempfile.mkdtemp(prefix="flux-nasdaq-"))
         self.two, self.machines, self.linger = two, range(2 if two else 1), linger
         ports = venue.free_ports(18)
@@ -216,7 +220,20 @@ class Exchange:
         leads on, and nobody can reach it."""
         for i in self.machines:
             if self.gate[i].poll() is not None and self.up[i].poll() is None:
+                self.was_killed(self.gate, i)
                 self.start_gate(i)
+
+    def was_killed(self, table, i):
+        """By us. A program that ended in any other way must not be started again as if nothing had happened."""
+        assert table[i].poll() == -signal.SIGKILL, f"a program on machine {i} ended with {table[i].poll()}: {self.log()}"
+
+    def back(self):
+        """Starts what the last trouble killed. The machine that follows can lack its gateway, and nobody notices."""
+        for table, start in (self.up, self.start), (self.gate, self.start_gate):
+            for i, p in table.items():
+                if p.poll() is not None:
+                    self.was_killed(table, i)
+                    start(i)
 
     def alive(self):
         for table in (self.up, self.gate):
@@ -482,6 +499,7 @@ def run(name, two, seed, seconds, trouble=None, cut=0, loss=0.0):
                 added = True
                 exchange.stocks[44] = "NEWCO"
                 exchange.new_setup()
+        exchange.back()
         exchange.whole()
         settle(exchange, bots)
         exchange.alive()
@@ -504,7 +522,7 @@ def run(name, two, seed, seconds, trouble=None, cut=0, loss=0.0):
                 if not b.session.ended:
                     b.step(quiet=True)
             exchange.listener.poll(0.01)
-            assert time.monotonic() < until, f"the day does not end: {exchange.log()}"
+            assert time.monotonic() < until, f"the day does not end for {[(b.session.username, b.session.ended, b.session.next, b.why.most_common(2)) for b in bots]}, listener {exchange.listener.next} of {exchange.listener.end}: {exchange.log()}"
         assert not exchange.listener.books.orders and exchange.listener.books.event == "C", "something is left after the day"
         for b in bots:
             assert not b.alive() and not b.session.problems, f"{b.session.username} has {b.alive()[:3]}, {b.session.problems[:3]}"
@@ -535,8 +553,10 @@ def kills(exchange, rnd):
     """What is dead comes back. Then, if both machines hold everything, one of them may go."""
     for i in exchange.machines:
         if exchange.up[i].poll() is not None:
+            exchange.was_killed(exchange.up, i)
             exchange.start(i)
         if exchange.gate[i].poll() is not None:
+            exchange.was_killed(exchange.gate, i)
             exchange.start_gate(i)
             return 0
     if exchange.alone():
