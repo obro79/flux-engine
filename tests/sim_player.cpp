@@ -277,10 +277,10 @@ struct Truth {
 };
 
 struct Desk : Player {
-  Desk(Truth& t, Config c, bool quick, bool is_wrong, bool is_calm) : Player(t.tape.head, t.tape.lines, c), truth(t), told_at_once(quick), wrong(is_wrong), calm(is_calm), speed(c.speed) {}
+  Desk(Truth& t, Config c, bool quick, bool is_wrong, bool left_alone) : Player(t.tape.head, t.tape.lines, c), truth(t), told_at_once(quick), wrong(is_wrong), alone(left_alone), speed(c.speed) {}
   Truth& truth;
   const bool told_at_once;  // A program that dies hangs up. A machine that dies does not.
-  const bool wrong, calm;
+  const bool wrong, alone;  // `alone`: whatever happens to the others, nothing does to us.
   const u64 speed;
   u64 begins = 0, late_lines = 0;
   i64 day = 0;  // When it begins.
@@ -354,7 +354,7 @@ struct Desk : Player {
     truth.sim.check(!came[i] && w.now() >= plan && (i < h.standing || begins), "a line was ready twice, or before it was due");
     came[i] = w.now();
     truth.sim.check(i < h.standing || std::abs(due(i) - plan) <= 1, "the plan was moved");
-    if (calm && i >= h.standing) truth.sim.check(w.now() <= plan + kMs, "nothing went wrong, and the player was late");
+    if (alone && i >= h.standing) truth.sim.check(w.now() <= plan + kMs, "nothing happened to the player, and it was late");
   }
   void on_first_send(World& w, size_t i) override {
     truth.sim.check(!truth.sent[i], "a line was sent for the first time twice");
@@ -411,8 +411,10 @@ Scenario scenario(std::string name, const Setting set) {
     std::erase_if(f, [](const Fault& x) { return x.a == kPlayer && (x.what == Kill || x.what == Power); });
     return f;
   };
-  s.body = [set, end = s.plan.active + s.plan.calm](Sim& sim) {
+  s.body = [set, aim = s.aim, end = s.plan.active + s.plan.calm](Sim& sim) {
     const u64 seed = sim.seed();
+    const auto faults = aim(seed);
+    const bool alone = std::none_of(faults.begin(), faults.end(), [](const Fault& f) { return f.a == kPlayer && f.what >= Freeze; });
     const Tape tape = made_up(seed);
     Player::Config c;
     c.ways = set.ways == 1 ? 1 : 2 + u32(mix(seed, 0x3A) % (set.ways - 1));
@@ -427,7 +429,7 @@ Scenario scenario(std::string name, const Setting set) {
       if (i < 2 && int(mix(seed, 0xB1A + i, sim.lives(kMachine + i)) % 10) < set.blank_in_10 && sim.lives(kMachine + i)) return disks++, 0;
       return pair::whole(stored);
     };
-    sim.add("player", [&] { return std::make_unique<Desk>(truth, c, mix(seed, 0x8E) % 2, set.wrong, set.calm); });
+    sim.add("player", [&] { return std::make_unique<Desk>(truth, c, mix(seed, 0x8E) % 2, set.wrong, alone); });
     for (NodeId i : {0u, 1u}) {
       if (!set.two) {
         if (i) sim.add("nobody", [] { return std::make_unique<Nobody>(); });
