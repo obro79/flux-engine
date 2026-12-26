@@ -80,7 +80,7 @@ class Journal {
       if (unlink(journal_path(path_, parts_.front()).c_str()) && errno != ENOENT) fail("delete an old part of " + path_);
   }
   // After this the bytes survive the death of this program.
-  void write_out() { write_all(fd_, waiting_, path_), waiting_.clear(); }
+  void write_out() { write_all(fd_, waiting_, "journal"), waiting_.clear(); }
   // After this they survive a power cut. If it fails nothing may be promised, so the program ends.
   void flush() {
     write_out();

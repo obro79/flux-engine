@@ -435,7 +435,9 @@ def forget(rig, rnd, times=6):
     parts = [int(pair.newest_journal(rig.dir / str(i)).name[8:] or 1) for i in range(2)]
     assert min(parts) > 1 and max(parts) > 5, f"the journals go on in one file: parts {parts}"  # A new disk counts from 1 again.
     assert memory[-1] < memory[1] * 1.5, f"the memory of a machine grows: {memory} MB"
-    return {"times_away": times, "snapshots_taken_over": rig.snapshots_taken_over(), "disk_mb": disk, "memory_mb": memory, **rig.finish()}
+    records = min(newest(i) for i in range(2))
+    assert records * 100 > 2 * (16 << 20), f"{records} records would have fitted in memory"  # At least 100 bytes each, see --max-mb below.
+    return {"times_away": times, "records": records, "snapshots_taken_over": rig.snapshots_taken_over(), "disk_mb": disk, "memory_mb": memory, **rig.finish()}
 
 
 ALL = (kill, crowd, freeze, cut, witness, together, chaos, forget, power, no_power, synced, full, swapped)
@@ -445,7 +447,7 @@ TESTS = {test.__name__: test for test in ALL}
 STORE = dict(power="disk", swapped="disk", together="memory", no_power="memory", synced="memory", full="memory")
 MORE = {  # Options for both machines.
     "full": ["--max-mb", 2],
-    "forget": ["--file-mb", 1, "--keep-mb", 4, "--behind-mb", 2, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
+    "forget": ["--file-mb", 1, "--keep-mb", 4, "--behind-mb", 2, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
 }
 
 

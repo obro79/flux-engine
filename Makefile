@@ -47,7 +47,7 @@ tsan:
 # The failure simulator: checks itself, then the pair, then the exchange, then one on the other.
 sim: $(OUT)/sim_self $(OUT)/sim_log $(OUT)/sim_pair $(OUT)/sim_feed $(OUT)/sim_safe
 	$(OUT)/sim_self && $(OUT)/sim_log && $(OUT)/sim_pair && $(OUT)/sim_feed --runs 5000 && $(OUT)/sim_safe --runs 3000
-# Every order of events, for small cases of the pair's rules. With 4 cores and 5 GB it takes a few minutes.
+# Every order of events, for small cases of the pair's rules. With 4 cores and 5 GB it takes about 3 minutes.
 every-order: $(OUT)/every_order
 	$(OUT)/every_order
 # Breaks the simulator one line at a time. Its own test has to notice each time.
