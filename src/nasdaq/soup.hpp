@@ -165,14 +165,16 @@ class Connection {
     out_.erase(0, bytes);
     if (bytes) last_sent_ = now;
   }
+  // Only if there is room: text for people must not fill the memory when nobody reads it.
   void debug(std::string_view text) {
-    if (why_ == Closed::No) put_packet(out_, Type::Debug, text);
+    if (why_ == Closed::No && out_.size() < kAhead) put_packet(out_, Type::Debug, text);
   }
   void lost() { close(Closed::Lost, false); }  // The socket is gone.
   Closed why() const { return why_; }
   bool should_close() const { return why_ != Closed::No && out_.empty(); }
 
  protected:
+  static constexpr size_t kAhead = 1 << 16;  // Waiting for the socket. A slow reader costs no more memory than this and one message.
   Times times_;
   std::string held_;  // The start of a packet whose end has not come yet. Never more than one packet.
   std::string out_;
@@ -232,7 +234,6 @@ class Server : public Connection {
   const Seat* seat_ = nullptr;  // The one that is taken.
   i64 started_;
   u64 next_ = 0;  // The number of the next message for this client. 0: not logged in.
-  static constexpr size_t kAhead = 1 << 16;  // Waiting for the socket. A slow reader costs no more memory than this and one message.
 
   void refuse(Reject why) {
     put_packet(out_, Type::LoginRejected, {reinterpret_cast<const char*>(&why), 1});

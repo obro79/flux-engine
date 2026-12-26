@@ -55,7 +55,10 @@ class Edge {
 
   // The next record of the log. `tails` is what follows the command in it.
   void follow(const Command& c, std::string_view tails = {}) {
-    if (is_session_mark(c)) return void(exchange_ = c.t);
+    // Another exchange program begins, perhaps on the other machine, and its clock can be days ahead
+    // of the last one. So the time of the day goes on from where it was, until somebody says it again.
+    if (is_session_mark(c)) return wall_ += heard_at_ - wall_at_, exchange_ = heard_at_ = wall_at_ = c.t, void();
+    heard_at_ = c.t;
     if (c.act == Act::Login) return;
     // The exchange does what the command says, whatever is in the text. So this can not refuse
     // one either, and a text that makes no sense only leaves an answer out.
@@ -120,7 +123,7 @@ class Edge {
   std::unique_ptr<soup::Messages> itch_;
   std::string session_, out_;
   Stamp newest_{};
-  i64 exchange_ = 0, wall_ = 0, wall_at_ = 0, midnight_ = 0;
+  i64 exchange_ = 0, wall_ = 0, wall_at_ = 0, heard_at_ = 0, midnight_ = 0;  // heard_at_: the time on the last record.
   u64 time_ = 0, refs_ = 0, match_ = 0;
   bool open_ = false, over_ = false;
 
@@ -213,8 +216,11 @@ class Edge {
   }
 
   // ---- The answers.
+  // Once the session is over there are no more. A gateway ends it by its own clock, and the
+  // exchange can still have got something in time that comes out of the log only now.
   template <class M>
   void answer(Account& a, const M& m) {
+    if (a.stream->over()) return;
     out_.clear();
     ouch::write(out_, m);
     a.stream->add(out_);
@@ -227,11 +233,11 @@ class Edge {
     if (const u8 channel = u8(id >> 32)) m.options.template set<ouch::Tag::UserRefIdx>(channel);
     answer(*a, m);
   }
-  // What the message asked for, as far as the answer has a place for it.
+  // What the message asked for, as far as the answer has a place for it. Channel 0 is none.
   template <class M>
   static void echo(ouch::Options& to, const ouch::Options& from) {
     for (u8 tag = 1; tag <= ouch::kLastTag; tag++)
-      if (ouch::is_in(M::kOptions, tag)) [&]<size_t... I>(std::index_sequence<I...>) {
+      if (ouch::is_in(M::kOptions, tag) && (tag != u8(ouch::Tag::UserRefIdx) || from.value<ouch::Tag::UserRefIdx>())) [&]<size_t... I>(std::index_sequence<I...>) {
         ([&] {
           if constexpr (constexpr auto T = ouch::Tag(I); !std::is_void_v<ouch::OptionType<T>>)
             if (I == tag)
@@ -350,7 +356,7 @@ class Edge {
   void modified(const Event& e, Live& l, const ouch::Inbound& asked) {
     ouch::Modified a{time_, u32(e.order), l.side, e.open, {}};
     if (const auto* m = std::get_if<ouch::ModifyOrder>(&asked)) l.side = a.side = m->side, echo<ouch::Modified>(a.options, m->options);
-    if (Account* to = find(e.trader)) answer(*to, a);
+    answer(e.trader, e.order, a);
   }
   void rejected(const Command& c, const Event& e, const ouch::Inbound& asked) {
     if (!from_outside(c)) return;

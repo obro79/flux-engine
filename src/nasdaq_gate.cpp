@@ -179,6 +179,8 @@ int main(int argc, char** argv) try {
       if (const auto i = clients.find(id); i != clients.end()) close(i->second), clients.erase(i), gate.client_closed(id);
     for (int fd; (fd = accept(door, nullptr, nullptr)) >= 0;) {
       // Closed at once is an answer too: try the other machine.
+      if (gate.open() && clients.size() == kMost)
+        if (const auto i = clients.find(gate.to_make_room()); i != clients.end()) close(i->second), gate.client_closed(i->first), clients.erase(i);
       if (!gate.open() || clients.size() == kMost) {
         close(fd);
         continue;
