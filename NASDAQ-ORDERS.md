@@ -424,8 +424,8 @@ OUCH 5.0. The first rows are about the format, the last about what an exchange d
 | The letters of the appendices are one off. Options are called B and are in A, cancel reasons are called C and are in B, and so on | Went by the titles |
 | Lengths of options are called "Integer", which is defined as 4 bytes, but the tables give them 2 | 2, as the offsets after them only fit that |
 | Nothing says what happens to a message that is cut, too long, or has a wrong length inside | It is not a message. `read()` says which of these it was |
-| Nothing says what to do with an unknown option, or one that is not listed for its message | From the client: refused, because an order must not trade without a wish that we did not understand. From the exchange: skipped and counted, because the news is true all the same |
-| Nothing says whether an option may be there twice | Refused, both ways |
+| Nothing says what to do with an unknown option, or one that is not listed for its message | From the client: an order or a replace is refused, because it must not trade without a wish that we did not understand. Any other message is ignored. From the exchange: skipped and counted, because the news is true all the same |
+| Nothing says whether an option may be there twice | Not taken, both ways. From the client it is like an unknown option |
 | `UserRefIdx` itself has the wrong size, or is there twice | The message is ignored. The same number in another channel is another order, and a guess could cancel that one |
 | Nothing says in which order options come | Any order is read, and written again in the same order |
 | Options' length `0000` where it may be left out | Read, and written again as it came. By itself our code leaves it out |
@@ -507,4 +507,7 @@ time in force `6` without a time, handling for another cross type, options in an
 and a financial status or IPO flag on a stock that is not listed on Nasdaq, or none on one that is.
 None of these makes a message unreadable. The exchange or the day file reader decides what to do.
 
-Not done, because the documents do not hold what is needed: the compressed form of SoupBinTCP that ITCH mentions. Not done here: a sender for MoldUDP64 with a clock, for the heartbeat each second and the end of session that is repeated for a while.
+Not done, because the documents do not hold what is needed: the compressed form of SoupBinTCP that ITCH mentions.
+
+Later somebody wrote one more client from the documents, and a small exchange that says what has to come back ([`tests/nasdaq_second.py`](tests/nasdaq_second.py)). He had read the C++ before, so this is no independent reading.
+`tests/nasdaq_attack.py` sends random messages of every type to it and to the running programs, and compares each answer and the books that ITCH gives.
