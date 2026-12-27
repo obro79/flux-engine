@@ -53,6 +53,17 @@ def begun(world, a):
     return bots, flood
 
 
+def fill(world, i, commands):
+    """The log of machine i gets longer, and nobody trades: cancels of orders that never were, in the exchange's own format.
+    9,000 of them are 1 MB of log, and go in 0.1 s. Ends early if the exchange goes."""
+    with contextlib.suppress(AssertionError, OSError):
+        s, hello, _ = venue.come_back(world.native[i], 20)
+        with s:
+            for n in range(hello.order, hello.order + commands, 1000):
+                s.sendall(b"".join(venue.command(venue.CANCEL, n + k, 20) for k in range(1, 1001)))
+                venue.answers(s, 1000)
+
+
 def hole(world, i, rnd):
     """One page of the newest file of R never reached the disk, and later ones did. Everything after the last sync may go like that."""
     used = [p for p in sorted((world.dir / str(i)).glob("R-????????.log")) if p.read_bytes()[:8] != bytes(8)]
@@ -262,24 +273,38 @@ class Slow(threading.Thread):
 
 
 def slow_copy(a):
+    """While it copies, the log forgets the record that the state is about. So it has to begin again, with a newer one. What it has
+    of the messages counts, or it would never come to an end. And when it is quieter it has the day."""
     world = World(True, a.seed, options=TWO, gate_options=OFTEN)
     try:
         bots, flood = begun(world, a)
+        before = {user: raw(world, user) for user in TRADERS}
         i = 1 - world.led()
         world.new_disk(i)
         world.whole()
         size = (world.streams(1 - i) / "messages").stat().st_size
-        slow = Slow(world.gives[1 - i], size // 25)  # About 25 seconds.
+        slow = Slow(world.gives[1 - i], size // 12)  # About 12 seconds.
         real, world.gives[1 - i] = world.gives[1 - i], slow.port
         # start_gate() gives the other's port from the same table, so only this one gets the slow line.
+        said = len(world.said(i))
         world.start_gate(i)
         world.gives[1 - i] = real
-        end = time.monotonic() + 90
-        while world.gate[i].poll() is None and not world.has_the_day(i) and time.monotonic() < end:
-            flood.send(2000)
-        code = world.gate[i].poll()
-        print(f"  {size} bytes of messages, {slow.carried} came over the slow line. The gateway says: {world.said(i)[-500:]}")
-        return f"FOUND: the gateway ended by itself with code {code}" if code is not None else f"it has the day: {world.has_the_day(i)}"
+        end = time.monotonic() + 60
+        while world.gate[i].poll() is None and "It starts again" not in world.said(i)[said:] and time.monotonic() < end:
+            fill(world, 1 - i, 5000)  # The log grows, and the messages do not.
+            time.sleep(0.2)
+        assert world.gate[i].poll() is None, f"the gateway ended by itself with code {world.gate[i].poll()}: {world.said(i)[-500:]}"
+        assert "It starts again" in world.said(i)[said:], "the log did not forget faster than it copied, so this shows nothing"
+        carried = slow.carried
+        world.wait("the gateway to have the day when the log has stopped", lambda: world.has_the_day(i), 40)
+        more = slow.carried - carried
+        assert more < size / 2, f"it had all {size} bytes of messages, and copied {more} once more"
+        world.whole()
+        settle(world, bots)
+        world.kill(world.up, 1 - i)
+        world.kill(world.gate, 1 - i)
+        same_story(world, before, i)
+        return f"the log forgot faster than it could copy. It began again, needed {more} bytes more after {carried}, and has the day"
     finally:
         world.close()
 
@@ -390,17 +415,6 @@ def flood(a, clients=4, count=30_000_000, keep=64):
 def flood_as_shipped(a):
     """The same with the limits that the programs have if nobody says otherwise."""
     return flood(a, keep=1024)
-
-
-def fill(world, i, commands):
-    """The log of machine i gets longer, and nobody trades: cancels of orders that never were, in the exchange's own format.
-    9,000 of them are 1 MB of log, and go in 0.1 s. Ends early if the exchange goes."""
-    with contextlib.suppress(AssertionError, OSError):
-        s, hello, _ = venue.come_back(world.native[i], 20)
-        with s:
-            for n in range(hello.order, hello.order + commands, 1000):
-                s.sendall(b"".join(venue.command(venue.CANCEL, n + k, 20) for k in range(1, 1001)))
-                venue.answers(s, 1000)
 
 
 def one_chaos(a, seconds=60):
