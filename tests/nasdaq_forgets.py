@@ -23,6 +23,7 @@ from either machine, and it is what he was told before. The log has forgotten mo
 """
 
 import argparse
+import contextlib
 import shutil
 import socket
 import subprocess
@@ -91,6 +92,16 @@ class World(Exchange):
         """The number of the oldest file of the log that machine i still has."""
         return min(int(p.name[2:10]) for p in (self.dir / str(i)).glob("[RV]-????????.log"))
 
+    def newest_file(self, i):
+        return max(int(p.name[2:10]) for p in (self.dir / str(i)).glob("[RV]-????????.log"))
+
+    def log_mb(self, i):
+        size = 0
+        for p in (self.dir / str(i)).glob("[RV]-????????.log"):
+            with contextlib.suppress(FileNotFoundError):  # Deleted just now.
+                size += p.stat().st_size
+        return size >> 20
+
     def native_flood(self, count):
         """Trader 20 trades with trader 21 in the exchange's own format, in stock 1. The clients can meet their orders."""
         port, repair = (",".join(map(str, p[: len(self.machines)])) for p in (self.native, self.repair))  # Of whichever machine leads.
@@ -131,10 +142,18 @@ class World(Exchange):
                 return False
 
     def small(self):
-        """What a machine keeps is bounded. Two snapshots of its own, two states, and so much of the log."""
+        """What a machine keeps is bounded. Two snapshots of its own, two states, and so much of the log.
+
+        That is --keep-mb before the older snapshot, and all after it. How far that is behind depends on the disk: while a
+        slow one stores a snapshot, more files are filled. When nobody trades it stays like that, because a snapshot is only
+        taken at the end of a file. So a little is traded until the snapshots have caught up. Ten files have to be enough
+        for that. If nothing were deleted, there would only be more."""
+        end, files = time.monotonic() + 60, max(self.newest_file(i) for i in self.machines) + 10
         for i in self.machines:
-            log = sum(p.stat().st_size for p in (self.dir / str(i)).glob("[RV]-????????.log")) >> 20
-            assert log <= KEEP_MB + 14, f"{log} MB of log on machine {i}"
+            while (log := self.log_mb(i)) > KEEP_MB + 14:
+                assert time.monotonic() < end and self.newest_file(i) < files, f"{log} MB of log on machine {i}"
+                self.native_flood(3000)
+                time.sleep(0.5)
             states = len(list(self.streams(i).glob("state-*")))
             assert states <= 2, f"{states} states on machine {i}"
 
