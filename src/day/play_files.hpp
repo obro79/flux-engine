@@ -37,7 +37,7 @@ class NoteRows {
   NoteRows(const std::string& path, size_t room) : path_(path), file_(std::make_unique<File>(path, O_RDWR | O_CREAT | O_EXCL)) {
     grow(room);
     // It has a view of its own, because ours is replaced when the file grows. Then it has nothing more to do.
-    ahead_ = std::thread([this, own = Map(dup(file_->fd), room * sizeof(T), true)] { walk_ahead(own); });
+    ahead_ = std::thread(&NoteRows::walk_ahead, this, Map(dup(file_->fd), room * sizeof(T), true));  // Not a lambda that holds it: gcc 15 thinks part of that is not set.
   }
   ~NoteRows() { stop(); }
   T* at(size_t i) {

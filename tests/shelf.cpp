@@ -265,7 +265,8 @@ int main() try {
     pair::Journal w(k.dir + "/journal", true, true);
     synced.clear();
     w.add("the end of a part"), w.add_part("next");
-    expect(in_order({{"journal", 17}}) && synced.size() == 1, "the end of a part of the journal is on the disk before the next one begins");
+    const std::vector<Synced> end_of_part{{"journal", 17}};  // Has a name because gcc 15 thinks a list without one is used after its end.
+    expect(in_order(end_of_part) && synced.size() == 1, "the end of a part of the journal is on the disk before the next one begins");
     w.flush();
     expect(in_order({{"journal", 17}, {"journal-2", 4}, {"folder", 0}}), "then the next part, and its name before anything is promised");
   }
