@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py every_order: 82 of 82 bugs tried, 78 noticed, and by what.
+Written by tests/run_bugs.py every_order: 82 of 82 bugs tried. 51 found by every_order, 30 not, as expected and with the reason, 1 not as expected.
 
 votes twice in one term
     case 5, 844 states: two leaders in one term
@@ -121,7 +121,7 @@ releases alone before the witness agrees
     case 10, 50,940 states: the newest leader lacks a released record
     case 9, 58,539 states: the newest leader lacks a released record
     case 5, 91,890 states: the newest leader lacks a released record
-    case 8, 535,640 
+    case 8, 535,640
 an old agreement counts for a new note
     case 6, 108,532 states: the newest leader lacks a released record
     case 3, 177,639 states: the newest leader lacks a released record
@@ -192,7 +192,7 @@ follower calls records final that it lacks
     case 10, 15,751 states: a copy released more than it has
     case 11, 16,307 states: a copy released more than it has
     case 5, 19,249 states: a copy released more than it has
-    case 12, 28,006 states: a copy released 
+    case 12, 28,006 states: a copy released
 counts a confirmation from an old term
     case 3, 1,499,685 states: the newest leader lacks a released record
 takes a repeated record twice
@@ -296,7 +296,7 @@ old storage goes before the disk has the note of the snapshot
 takes a snapshot that is older than what it has
     not found in 0 states. The search has no end: the copy takes the same snapshot over and over.
 takes half a snapshot for all of it
-    NOT NOTICED. not found in 0 states. WHY?
+    case 8, 67,843 states: a copy cannot start from its own disk
 begins with a snapshot that has gone bad
     not found in 24,670,914 states. It needs a snapshot that has gone bad, and here none does.
 says that it has a snapshot before it is stored
@@ -342,11 +342,11 @@ begins with the older snapshot, and says it was the newest
 forgets the clients' numbers together with the records
     case 12, 5,108,038 states: a client's records came out twice, not at all or out of order
 a snapshot may replace what was released
-    NOT NOTICED. not found in 24,670,914 states. WHY?
+    not found in 24,670,914 states. It needs a disk that loses what it said it had synced. Here only a blank disk does.Otherwise no leader has a snapshot of anything else. `forget` tells the story.
 a snapshot does not say who led before it
     case 7, 21,959 states: a copy cannot start from its own disk
 two leaders of one term look the same
-    NOT NOTICED. not found in 24,670,914 states. WHY?
+    not found in 24,670,914 states. It needs a disk that loses what it said it had synced. Here only a blank disk does.Only a forgotten vote makes two leaders in one term.
 a new part of the storage does not say who led before it
     case 7, 21,959 states: a copy cannot start from its own disk
 a leader whose records were dropped still counts
