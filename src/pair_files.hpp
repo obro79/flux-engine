@@ -33,7 +33,7 @@ inline std::string journal_path(const std::string& path, u64 part) { return part
 // This node's own memory: only ever added to, except that whole old parts of it go.
 class Journal {
  public:
-  Journal(const std::string& path, bool blank_ok, bool disk) : path_(path), disk_(disk) {
+  Journal(const std::string& path, bool blank_ok, bool disk) : path_(path), disk_(disk), bin_(path + "-gone-") {
     for (u64 n : journal_parts(path)) parts_.push_back(n);
     if (parts_.empty()) parts_.push_back(1);
     open(parts_.back(), 0);  // Whoever has the newest part has all of them.
@@ -77,8 +77,7 @@ class Journal {
     add(first);
   }
   void keep_parts(size_t n) {
-    for (; parts_.size() > std::max<size_t>(n, 1); parts_.pop_front())
-      if (unlink(journal_path(path_, parts_.front()).c_str()) && errno != ENOENT) fail("delete an old part of " + path_);
+    for (; parts_.size() > std::max<size_t>(n, 1); parts_.pop_front()) bin_.take(journal_path(path_, parts_.front()));
   }
   // After this the bytes survive the death of this program.
   void write_out() { write_all(fd_, waiting_, "journal"), waiting_.clear(); }
@@ -106,6 +105,7 @@ class Journal {
   }
   const std::string path_;
   const bool disk_;
+  Bin bin_;
   int fd_ = -1;
   std::deque<u64> parts_;
   bool unnamed_ = false;  // A power cut could still take the newest part with its name.
@@ -163,24 +163,6 @@ inline u64 newest_released(const std::string& dir, const Pair& node) {
   }
   return newest;
 }
-// After a kill, R is ahead of the program that starts: it has records that this one does not know
-// to be released yet. They are what will be released, unless a disk has lied and that decided
-// an election. Then others may come under the same numbers, and our own readers of R would
-// go on with the old ones. So each is compared when it happens here. The next start mends R.
-class Ahead {
-  LogReader log_;
-  const u64 end_;
-
- public:
-  Ahead(const std::string& dir, const Place& from, u64 end) : log_(dir, 'R', from), end_(end) {}
-  void look(const Pair& node, u64 happened) {
-    Rec r;
-    const char* data;
-    while (log_.seq() < std::min(happened, end_))
-      if (!log_.next(r, data) || !in_journal(node, r)) throw StartAgain{"found other records in its released log"};
-  }
-};
-
 // R must hold the journal's records and no others. Damage, files left by an older
 // pair and a replaced disk all show as a difference, and then R is written again.
 // Not in the old files, because somebody may be reading them. New ones are made

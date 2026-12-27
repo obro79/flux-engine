@@ -12,11 +12,15 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include "common.hpp"
 
@@ -73,6 +77,59 @@ inline void put_in_place(const std::string& from, const std::string& to) {
   if (rename(from.c_str(), to.c_str())) fail("rename " + from);
   sync_disk(File(to.substr(0, to.rfind('/')), O_RDONLY).fd);
 }
+
+// Deletes files on a thread of its own. Giving back the space of ten large ones took up to 0.2 s, and an
+// exchange that is silent for so long loses the lead. The name is free at once: the file first
+// gets another one, that begins with `prefix`. What a program that was killed left of those goes at the start.
+class Bin {
+  const std::string prefix_;
+  u64 count_ = 0;
+  std::mutex m_;
+  std::condition_variable more_;
+  std::vector<std::string> full_;
+  bool over_ = false;
+  std::thread thread_;
+
+  void empty() {
+    for (std::unique_lock l(m_);;) {
+      more_.wait(l, [&] { return over_ || !full_.empty(); });
+      if (full_.empty()) return;
+      const auto some = std::exchange(full_, {});
+      l.unlock();
+      for (auto& path : some) unlink(path.c_str());  // If it stays, the next start tries again.
+      l.lock();
+    }
+  }
+
+ public:
+  explicit Bin(const std::string& prefix) : prefix_(prefix) {
+    std::vector<std::string> left;
+    for (auto& e : std::filesystem::directory_iterator(std::filesystem::path(prefix).parent_path()))
+      if (e.path().string().starts_with(prefix)) left.push_back(e.path().string());
+    for (auto& path : left) unlink(path.c_str());
+    thread_ = std::thread([this] { empty(); });
+  }
+  Bin(const Bin&) = delete;
+  ~Bin() {
+    {
+      const std::lock_guard l(m_);
+      over_ = true;
+    }
+    more_.notify_one();
+    thread_.join();
+  }
+  // Nothing happens if there is no such file.
+  void take(const std::string& path) {
+    const std::string to = prefix_ + std::to_string(++count_);
+    if (rename(path.c_str(), to.c_str())) {
+      if (errno == ENOENT || !unlink(path.c_str())) return;  // Perhaps a full disk has no room for a new name.
+      fail("delete " + path);
+    }
+    const std::lock_guard l(m_);
+    full_.push_back(to);
+    more_.notify_one();
+  }
+};
 
 // Only one program at a time may do some jobs. Holds a lock for life. The system
 // lets go of it however the program ends. Without a name it locks the folder

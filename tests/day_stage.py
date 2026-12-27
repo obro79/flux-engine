@@ -308,17 +308,27 @@ def slow():
 
 
 def bug():
-    """An exchange that answers before the other copy has the order. The double fault has to show it."""
-    name, file, right, wrong = safe_bugs.BUGS[0]
-    box = safe_bugs.plant(name, file, right, wrong, "safe")
+    """An exchange that answers before the other copy has the order. After a double fault the machine that did
+    so is asked to replace what it had told. It has to stop. And if it does not mind that either, the
+    judge has to notice."""
+    box = safe_bugs.plant(*safe_bugs.BUGS[0], "safe")
+    stops = "asked to replace a released record"
     try:
         for program in ("pair", "player", "judge", "venue_client"):
             shutil.copy(BUILD / program, box / "build")
-        for seed in range(1, 6):
-            result = runs.once(many_kills.plan("double", 6, seed), box / "build", say=lambda _: None)
-            if result["word"] == runs.BROKEN:
-                return {"seed": seed, "lost": result["lost"], "why": result["why"][0][:160]}
-        raise AssertionError(f"five days with six double faults each, and it was not found: {result['why']}")
+
+        def until(good):
+            for seed in range(1, 6):
+                result = runs.once(many_kills.plan("double", 6, seed), box / "build", say=lambda _: None)
+                if good(result):
+                    return seed, result
+            raise AssertionError(f"five days with six double faults each, and it was not found: {result['why']}")
+
+        alone, result = until(lambda r: r["word"] != runs.KEPT and stops in str(r["why"]))
+        (mind,) = [b for b in safe_bugs.REAL if b[0] == "the program does not say what it had released"]
+        safe_bugs.plant(*mind[:4], "safe", box=box)
+        seed, result = until(lambda r: r["word"] == runs.BROKEN)
+        return {"stopped_with_seed": alone, "seed": seed, "lost": result["lost"], "why": result["why"][0][:160]}
     finally:
         shutil.rmtree(box)
 

@@ -36,11 +36,12 @@ BUILD = Path(__file__).parent.parent / "build"
 COMMAND = struct.Struct("<qQQqIIHBBHH")  # t id target program price qty trader act side stock magic
 REPORT = struct.Struct("<QqQQqQqqIIHHBBBBH6x")
 CHANGE = struct.Struct("<BBBBIQIHHq")  # kind side last zero price qty orders stock zero t
-PACKET = struct.Struct("<IIQqqQqqQB3sI")  # magic count first session previous since sent asked spot kind zero crc
+PACKET = struct.Struct("<IHBxQqqQqqQII")
 Report = collections.namedtuple(
     "Report",
     "number t order request program qty session previous price open trader stock what why side maker magic",
 )
+Packet = collections.namedtuple("Packet", "magic count kind first session previous since sent asked spot crc head")
 assert (COMMAND.size, REPORT.size, CHANGE.size, PACKET.size) == (48, 88, 32, 72)
 MAGIC, PACKET_MAGIC = 0x3243, 0x32544B50
 LAST_STOCK, MOST_ORDERS = 2**14 - 1, 2**22
@@ -56,6 +57,11 @@ def command(act, number, who, price=5000, qty=1, side=0, target=0, program=0, st
     return COMMAND.pack(0, number, target, program, price, qty, who, act, side, stock, MAGIC)
 
 
+def now_ns():
+    """The clock of the exchange, which is this computer's too. See common.hpp."""
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW if sys.platform == "darwin" else time.CLOCK_BOOTTIME)
+
+
 def call(port, who=0, buffer=None):
     """A plain connection, logged in if `who` is given. Has to be used at least every five seconds.
     Every program here that gives no name is called 0, so they all count as one program."""
@@ -67,7 +73,9 @@ def call(port, who=0, buffer=None):
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     if who:
         s.sendall(command(LOGIN, 0, who))
-        assert hear(s).what == WELCOME
+        hello = hear(s)
+        assert hello.what == WELCOME
+        assert hello.session <= hello.t <= now_ns(), "the exchange says that it is later than it is"
     return s
 
 
@@ -280,6 +288,9 @@ class Trader(threading.Thread):
 
     def __init__(self, port, who, seed, count, stocks=5):
         super().__init__(daemon=True)
+        # Without a range of its own it trades mostly in a few stocks, and now and then in any other. So whatever a
+        # test breaks, it breaks with thousands of stocks in the books.
+        self.anywhere = 0 if isinstance(stocks, range) else 0.2
         self.stocks = stocks if isinstance(stocks, range) else range(LAST_STOCK - stocks + 1, LAST_STOCK + 1)
         self.stock_of = [0]  # For each command, starting at 1.
         self.ports = port if isinstance(port, list) else [port]  # More than one: tries the next after each trouble.
@@ -336,7 +347,9 @@ class Trader(threading.Thread):
         price = 0 if act == MARKET else 5000 + r.randint(0, 20) - (5 if side else 15)
         target = max(0, number - r.randint(1, 20)) if act in (CANCEL, REPLACE) else 0
         # A cancel for the wrong stock now and then. It has to do nothing.
-        stock = self.stock_of[target] if target and r.random() < 0.95 else r.choice(self.stocks)
+        stock = r.randint(1, LAST_STOCK) if r.random() < self.anywhere else r.choice(self.stocks)
+        if target and r.random() < 0.95:
+            stock = self.stock_of[target]
         self.stock_of.append(stock)
         return command(act, number, self.who, price, r.randint(0, 50), side, target, self.program, stock)
 
@@ -631,7 +644,10 @@ def stocks(rig, rnd):
         rig.kill()
         kills += 1
         rig.start()
+        rig.ready()  # Otherwise a slow computer would never get anything done between two kills.
+        assert time.time() < end, f"after five minutes and {kills} kills the traders are not done"
 
+    end = time.time() + 300
     crowd = play(rig, rnd, 80_000, during, traders=4, stocks=range(1, 10_001))
     for p in rig.watchers.values():
         p.send_signal(signal.SIGCONT)
@@ -728,19 +744,29 @@ def version_1(rig, rnd):
     while not list(log.glob("*.snapshot")) and time.time() < end:
         time.sleep(0.01)
     rig.kill()
-    records = list(reference.records(log, "V"))
-    for f in log.glob("V-*"):
-        f.unlink()
-    with open(log / "V-00000001.log", "wb") as f:
-        for r in records:
-            f.write(reference.record(old_command(r[-1]), *r[:7]))
-        f.truncate(4 << 20)  # With room to go on.
-    before = (log / "V-00000001.log").read_bytes()
-    for more in ((), ("--snapshots", "no")):
-        rig.start(*more)
-        assert rig.venue.wait(10) == 1 and "this log is from before there were stocks" in rig.log(), rig.log()
-        assert (log / "V-00000001.log").read_bytes() == before, "it changed a log that it can not read"
-    return {"records": len(records)}
+    records = [reference.record(old_command(r[-1]), *r[:7]) for r in reference.records(log, "V")]
+    bent = bytearray(b"".join(records))
+    bent[len(bent) // 2] ^= 4
+    half = len(records) // 2
+    logs = {  # Which files there are. A spare one is all zeros.
+        "whole": {1: b"".join(records), 2: b"", 3: b""},
+        "damaged": {1: bent, 2: b""},
+        "damaged in its first record": {1: b"\x01" + bent[1:]},
+        "the first file was deleted": {2: b"".join(records[half:]), 3: b""},
+    }
+    for name, files in logs.items():
+        for f in log.glob("V-*.log*"):
+            f.unlink()
+        for number, data in files.items():
+            (log / f"V-{number:08}.log").write_bytes(data + bytes((4 << 20) - len(data)))
+        everything = lambda: {f.name: f.read_bytes() for f in log.iterdir()}  # noqa: E731
+        before = everything()
+        for more in ((), ("--snapshots", "no")):
+            rig.errors.truncate(0)
+            rig.start(*more)
+            assert rig.venue.wait(10) == 1 and "this log is from before there were stocks" in rig.log(), f"{name}: {rig.log()}"
+            assert everything() == before, f"{name}: it changed a log that it can not read"
+    return {"records": len(records), "logs": list(logs)}
 
 
 def crowd(rig, rnd):
@@ -795,19 +821,31 @@ def crowd(rig, rnd):
 
 
 def question(kind, first=0, count=0, session=0, spot=0):
-    h = [PACKET_MAGIC, count, first, session, 0, 0, 1, 0, spot, kind, b"\0\0\0", 0]
-    h[-1] = zlib.crc32(PACKET.pack(*h))
-    return PACKET.pack(*h)
+    h = PACKET.pack(PACKET_MAGIC, count, kind, first, session, 0, 0, 1, 0, spot, 0, 0)[:-4]
+    return h + struct.pack("<I", zlib.crc32(h))
+
+
+def packet(m):
+    """The head of a packet and what follows it, both checked."""
+    h, body = Packet._make(PACKET.unpack_from(m)), m[PACKET.size :]
+    assert h.magic == PACKET_MAGIC and zlib.crc32(m[: PACKET.size - 4]) == h.head and zlib.crc32(body) == h.crc, "a damaged packet"
+    return h, body
+
+
+def ask(s, q):
+    """Asks a repair service, and gives its answer as bytes."""
+    s.sendall(q)
+    head = read(s, PACKET.size)
+    return head + read(s, Packet._make(PACKET.unpack(head)).count * CHANGE.size)
 
 
 def ask_snapshot(s):
     """All books, asked for in as many parts as it takes. As [stock, side, price, quantity]. And the number of parts."""
     book, spot, session, parts = [], 0, 0, 0
     while True:
-        s.sendall(question(ASK_SNAPSHOT, session=session, spot=spot))
-        _, count, _, session, _, _, _, _, begins, kind, _, _ = PACKET.unpack(read(s, PACKET.size))
-        assert kind == SNAPSHOT and begins == spot, "the answer is for another question"
-        part = [CHANGE.unpack(x) for x in batched(read(s, count * CHANGE.size), CHANGE.size)]
+        h, body = packet(ask(s, question(ASK_SNAPSHOT, session=session, spot=spot)))
+        assert h.kind == SNAPSHOT and h.spot == spot, "the answer is for another question"
+        session, part = h.session, [CHANGE.unpack(x) for x in batched(body, CHANGE.size)]
         book += [[c[7], c[1], c[4], c[5]] for c in part]
         parts += 1
         if not part or part[-1][2]:

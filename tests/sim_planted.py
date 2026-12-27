@@ -384,8 +384,8 @@ sim_faults.hpp: a bad place is always zeros
 -how == 1 ? '\0' :
 +true ? '\0' :
 sim_faults.hpp: nothing shows a lie or a bad sector
--if (now_seen) what = reveals;
-+
+-const bool now_seen = (before == Lie || before == Rot) && plan.kinds >> reveals & 1;
++const bool now_seen = false;
 sim_faults.hpp: a lie is shown by a fault that was ruled out
 -(before == Lie || before == Rot) && plan.kinds >> reveals & 1
 +(before == Lie || before == Rot)
@@ -427,8 +427,10 @@ sim.hpp: a lie takes from a killed program too
 +    if (lost) {
 sim.hpp: nobody can tell that the disk lied
 -    m.told = m.disk.size();
--    if (u32 i = suffers(Lie
-+    if (u32 i = suffers(Lie
+-    if (u32 i = suffers(Lie, self_, cur_); i != kNone) return void(m.liar = i);
+-    m.flushed = m.told;
++    if (u32 i = suffers(Lie, self_, cur_); i != kNone) return void(m.liar = i);
++    m.flushed = m.told = m.disk.size();
 sim.hpp: a lie counts though nothing was lost
 -return void(m.liar = i);
 +return void((m.liar = i, hit_[i] = true));
@@ -465,7 +467,7 @@ sim.hpp: a jump takes time
 +return cur_ += 50 * kMs, jump(self_, cur_);
 sim.hpp: a program runs wild for ever
 -faults_[i].a == id && t >= faults_[i].at && t < faults_[i].until) return i;
-+faults_[i].a == id && t >= faults_[i].at) return i;
++faults_[i].a == id && t >= faults_[i].at && (what == Wild || t < faults_[i].until)) return i;
 """
 
 

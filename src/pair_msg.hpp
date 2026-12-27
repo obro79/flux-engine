@@ -98,7 +98,7 @@ struct Seal {      // Says which snapshot is meant. Any other one, or a damaged 
   u64 size;        // Bytes.
   u32 sum;         // CRC of them.
   u32 log;         // The running checksum of the log up to there.
-  u64 clients;     // How many Newest follow, wherever that is so.
+  u32 clients, reigns;  // How many Newest and Reign follow, wherever that is so.
   bool operator==(const Seal&) const = default;
 };
 struct Newest {
@@ -106,7 +106,17 @@ struct Newest {
   NodeId client;
   u32 pad;
 };
-// A Snapshot message ends with a Seal, the Newest of each client, and bytes from this place on.
+// Who led while a record was numbered: from record `first` on, the leader of this term. Two logs
+// that part do so where one of them has a new leader. If a disk has lied there can be two in one
+// term, and then `sum`, the running checksum with `first` in it, differs. So the short list of these
+// tells if two logs are the same up to some record, also when the records are forgotten. (Not if two
+// leaders of one term begin with the same record. In the exchange that is a mark with the time.)
+struct Reign {
+  u64 term, first;
+  u32 sum, pad;
+  bool operator==(const Reign&) const = default;
+};
+// A Snapshot message ends with a Seal, the Newest of each client, the Reigns, and bytes from this place on.
 struct Piece {
   Seal seal;
   u64 from;
@@ -138,14 +148,26 @@ inline bool take_frame(std::string_view in, std::string_view& m, std::string& wr
   return true;
 }
 
+// The first message on each connection. A machine that reads a message differently, or works out other
+// results from the same records, must not be let in: the two copies would differ, and nobody would see
+// it. So the version goes up with every change to what is in this file, to what a record means, to what
+// is in a snapshot (one machine reads what the other has written), or to the rules of matching. Whoever
+// says no version, or another one, is refused. Version 2 had no snapshots, and version 3 no orders
+// from outside (Wish in match.hpp), which are in the records, the snapshots and the rules.
+inline constexpr u32 kVersion = 4;
+struct Hello {
+  u32 version;
+  NodeId id;
+};
+
 // ---- Storage: only ever added to, except that old parts of it are dropped. Each piece has a head, and is one of these:
 //   record N     An EntryHead and the bytes. Replaces an earlier record N and all after it.
 //   State        Everything else a node must remember. The last one counts.
 //   synced mark  Everything before it was on the disk when it was written.
 //   seal         A Seal. That snapshot is on this disk too, and a start may begin with it.
 //   part         The first piece of a new part. It says all that the parts before it say, but
-//                for records up to number `seq`: a Part, a Newest for each client, the Seals, and
-//                then all records after `seq`. In one piece, so that half of it never counts.
+//                for records up to number `seq`: a Part, a Newest for each client, the Reigns, the
+//                Seals, and then all records after `seq`. In one piece, so that half of it never counts.
 struct State {
   u64 term = 0;
   Note note;
@@ -161,7 +183,7 @@ inline constexpr u64 kState = 0, kSynced = ~u64(0), kPart = kSynced - 1, kSeal =
 struct Part {
   State state;
   u64 seq, term;
-  u32 log, clients, seals, pad;
+  u32 log, clients, seals, reigns;
 };
 
 inline std::string stored_form(u64 what, std::string_view body) {

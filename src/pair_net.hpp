@@ -146,7 +146,7 @@ class Outside : public World {
       p.link.fd = fd;
       p.link.id = i;
       p.link.dialed = true;
-      add_frame(p.link.out, {reinterpret_cast<const char*>(&me_), sizeof me_});
+      add_frame(p.link.out, bytes_of(Hello{kVersion, me_}));
       p.link.push();
     }
   }
@@ -174,8 +174,11 @@ class Outside : public World {
     for (std::string_view m; l.fd >= 0 && take_frame({l.in.data() + at, l.in.size() - at}, m, wrong);) {
       at += sizeof(Frame32) + m.size();
       if (l.id == kNobody) {
-        if (m.size() != sizeof l.id) return refuse("it did not say who it is");
-        memcpy(&l.id, m.data(), sizeof l.id);
+        Hello hello;
+        if (m.size() != sizeof hello) return refuse("it did not say who it is");
+        memcpy(&hello, m.data(), sizeof hello);
+        if (hello.version != kVersion) return refuse("it runs version " + std::to_string(hello.version) + ", and this is version " + std::to_string(kVersion));
+        l.id = hello.id;
         // A peer that dials again has restarted. Our old connection to it may
         // lead nowhere, and the first message to find out would be lost.
         if (l.id < 3 && now() - peer_[l.id].dialed > 500'000'000) peer_[l.id].link.hang_up();
@@ -184,7 +187,7 @@ class Outside : public World {
         node.receive(*this, l.id, m);
       }
     }
-    if (!wrong.empty()) return refuse(wrong);
+    if (!wrong.empty()) return refuse(l.id == kNobody ? wrong + " at its first word, so it may run an old version" : wrong);
     if (gone || l.fd < 0) return l.hang_up();
     l.in.erase(l.in.begin(), l.in.begin() + i64(at));
     // A copy with a blank disk says nothing by itself until all of it is here. An empty

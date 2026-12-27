@@ -35,7 +35,8 @@ Each script has more tests than are listed here.
 | The witness is gone, and then the leader too | Trading goes on without the witness. With the second one gone it stops until one is back | `safe.py witness` |
 | A made-up day is played into the exchange over one connection for all traders, while it is killed and frozen | The log is the day, order by order, so every trade is the one of a day without faults. With 40 connections that holds for each trader, and no order goes ahead of one that was answered before it was sent. The player's notes and printed delays agree with the times in the log, also when the player itself stands still | `player.py`, and `sim_player.cpp` in the pretend world |
 | A made-up day is played with kills and freezes, and `build/judge` works out from the log, the notes and the tape whether every promise was kept. It shares no rule with the exchange | It says KEPT, and something else as soon as a note is changed. Thousands of notes are forged. One of the days is cut from a made-up Nasdaq file, with 200 stocks | `day_judge.py`, `build/day_judge` |
-| The runner of such a day is fooled: a kill that hits nobody, a player that sleeps, an exchange that answers too early | Its verdict is not KEPT, and the page is not green | `day_stage.py` |
+| The runner of such a day is fooled: a kill that hits nobody, a player that sleeps, an exchange that answers too early | Its verdict is not KEPT, and the page is not green. An exchange that answers before the other copy has the order stops by itself after a double fault, and without that check the judge says BROKEN | `day_stage.py` |
+| The same day is played in Nasdaq's formats, while machines, or only their gateways, are killed and frozen and prices are lost. `build/nasdaq_judge` works out every message of OUCH and ITCH once more, by the offsets in the documents. It judges twice: with both logs, and from outside, where it has only what the accounts and the public got | Both say KEPT, and the trades and books are those of the day in our own format. Then every byte of one message of each type is changed, and messages are taken away, doubled and swapped. Both ways notice each, but for the time in a notice that no other message repeats | `nasdaq_day.py`. More days, each with other stocks and faults: `day/many_days.py` |
 | Only one copy has the newest records, and it is gone | The other refuses to lead, rather than forget them | `pair.py halt`, on the shared log alone |
 | **A Nasdaq day, made up** | | |
 | Executions that skip the first order in line are hidden in 8 days, 228 of them | `day check` finds those and no others, and every message is counted once | `day.py` |
@@ -49,22 +50,22 @@ Each script has more tests than are listed here.
 
 ## Every kind of fault
 
-"Simulator" is the pretend world of `make sim`. There the exchange and the two copies meet all of these faults mixed, each from a seed. The other names are tests on the real programs.
+"Simulator" is the pretend world of `make sim`. There the exchange and the two copies meet all of these faults mixed, each from a seed. The other names are tests on the real programs. Wherever orders are sent, about one in five is in any of the 16,383 stocks, and the others are in a few, so that they meet.
 "All" means that no promise may break: each order is done once, no report that was told becomes untrue, both copies agree, and old prices are not called good.
 
 | Fault | Where it is made | What must hold |
 |---|---|---|
 | A message is lost, late, repeated or out of order. A line is cut, one way or both | Simulator, `venue.py lose`, `pair.py cut split`, `safe.py cut` | All |
-| A message is altered: bits flipped, or its end cut off | Simulator, `pair.py altered`, `break_it.py header` | All. Between the machines and in prices, a checksum finds it, and it counts as lost. For orders that is left to TCP |
+| A message is altered: bits flipped, or its end cut off | Simulator, `pair.py altered` | All. Between the machines and in prices, a checksum finds it, and it counts as lost. Orders have none: they stay inside one computer, and we trust its memory |
 | A program is killed, a machine freezes or is slow | Simulator, `safe.py kill freeze`, `venue.py kill` | All |
 | A machine loses power | Simulator, `safe.py power`, `venue.py power` | Two copies: all, if they wait for the disk. One exchange: the newest orders can be gone, and whoever knows more is told |
 | A disk is replaced by an empty one | Simulator, `pair.py blank` | All, or the exchange stops and says why |
-| A disk said "saved", and after a power cut it was not | Simulator | One such disk of the three: all, until the machine that forgot decides an election. After that, and with one exchange: orders can be gone, but nobody goes on with something wrong |
+| A disk said "saved", and after a power cut it was not | Simulator, `safe.py lied rewritten`, `pair.py lied` | One such disk of the three: all, until the machine that forgot decides an election. After that, and with one exchange: orders can be gone, but nobody goes on with something wrong |
 | A saved piece goes bad later | Simulator, `pair.py torn`, `build/crashes` | It is found at the next start. Two copies: that machine refuses to start, the other goes on. If it was the last piece saved, it looks like the row above. One exchange: the log is cut there, which it says |
 | A disk is full | Simulator, `safe.py disk_full`, `full_disk.py` | All. The program stops and says why, the other copy takes over, and it comes back once there is room |
 | A clock runs fast or slow | Simulator | All |
-| A clock jumps, forwards or back | Simulator | All but the age of prices. That rests on a clock which the system promises never to set |
-| One trader's program runs wild and floods the exchange | Simulator, `safe.py wild`, `venue.py flood spam` | All, and the others wait less than a second. There is no limit for each trader, so a flood does fill the log |
+| A clock jumps, forwards or back | Simulator | All but the age of prices. And after a jump back the exchange can stand still for as long as the clock went back. Both rest on a clock which the system promises never to set |
+| One trader's program runs wild and floods the exchange | Simulator, `safe.py wild` | All, and the others wait less than a second. There is no limit for each trader, so a flood does fill the log. `venue.py spam` and `flood` are hundreds of clients that send or ask without a pause: orders are answered, but no time is promised |
 | Everybody comes back at once after a takeover | `safe.py crowd`, 200 traders | All are let in within 3 seconds |
 
 The checks on 500 busy connections allow an honest order a median of 20 ms, not microseconds.
@@ -75,6 +76,8 @@ CI runs these tests on Linux (Intel and ARM) and macOS, except those marked "by 
 
 One Apple M4 laptop, December 24, 2026, load 3 to 7 on 10 cores. **Both copies and the witness were on this laptop with one disk**, so the time on a cable is missing.
 "Half" and "99%" mean that half, or 99 in 100, were at least that fast. The raw output was not kept, so these numbers can be measured again, but not checked. They were measured on commit `371f7aa` in the afternoon, or shortly before it. The code has changed since, and the matching core was replaced by one for many stocks, which these numbers do not show. In the evening that commit and `1711783` ran in turns, five times each, on battery: matching, replay, one exchange's order to report and its full speed showed no slowdown. The rows with two copies, the takeover and the live delays were not compared again.
+On December 26 `609cdd7`, the last commit with one stock, and `c90a28d` ran in turns, five times each, on battery and with other programs at work. Matching in one stock, one exchange's order to report (half in 59 µs before, 60 µs after) and its full speed are level.
+One command that trades with 1,000 orders takes longer: half are done in 28 µs, before it was 20. With 8,000 stocks the core does 8.1 million commands a second (`build/book_speed b`).
 
 | What | Result | Conditions |
 |---|---|---|
