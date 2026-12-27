@@ -75,7 +75,7 @@ make live                             # the engine and the exchange at work, on 
 
 These commands listen on 127.0.0.1 only. The tests are timed, so a very busy machine can fail them. Do not run them as root: a few checks need file permissions to count.
 CI runs all of them down to `nasdaq_day.py` on Linux (Intel and ARM) and macOS, but `make fuzz` and `make every-order` only on Linux, and `day_stage.py` in a short form. Some of the imitated power cuts are skipped on Linux.
-It does not run the pages, the scripts that plant bugs, or those that measure speed.
+It does not run the pages, the scripts that plant bugs, or those that measure speed ([how](TESTS-AND-SPEED.md#speed)).
 
 ## What it does not do
 

@@ -1,7 +1,7 @@
 """What do Nasdaq's formats cost? One tape, played in our own format and through nasdaq_gate, in turns.
 
-    python3 tests/nasdaq_cost.py                           three turns of each, about eight minutes
-    python3 tests/nasdaq_cost.py --what chain most         only these two, one and a half minutes
+    python3 tests/nasdaq_cost.py                           three turns of each, about seven minutes
+    python3 tests/nasdaq_cost.py --what chain most         only these two, half a minute
     python3 tests/nasdaq_cost.py --against other/build     and the gateway of another build, in turns with this one
 
 Best on a computer that does nothing else. Two copies in memory and the witness in both, and nobody follows the prices.
