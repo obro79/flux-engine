@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py judge: 4 of 182 bugs tried, 4 noticed, and by what.
+Written by tests/run_bugs.py judge: 45 of 182 bugs tried, 45 noticed, and by what.
 
 the tape's checksum
     FAIL a bit of the tape
@@ -8,3 +8,85 @@ the tape's head
     FAIL the head of a tape has something where nothing should be
 the tape's times
     FAIL a tape that goes back in time
+the tape's first and last time
+    FAIL a tape that begins at another time
+a line that is no order
+    FAIL a line of the tape is no order
+trades from behind the tape
+    FAIL a line of the tape expects trades from behind its end
+an order of somebody else
+    FAIL a line of the tape means an order of somebody else
+an order that the tape means
+    FAIL a tape that means later orders
+an empty tape
+    FAIL an empty tape
+no word about faults
+    FAIL no word about faults
+a line about a fault
+    FAIL a line about a fault that says nothing
+the proof of a fault
+    FAIL a kill that hit nothing
+the proof of a kill
+    FAIL a kill with a kind word for proof
+the proof of a freeze
+    FAIL a freeze that is a kill
+a cut that cut nothing
+    FAIL a cut that let everything through
+an unknown kind of fault
+    FAIL a fault of no known kind
+an empty list of faults
+    FAIL an empty list of faults
+missing notes
+    FAIL no notes of what was sent
+notes of another tape
+    FAIL the notes are of another tape
+sent out of order
+    FAIL the notes of what was sent go back
+sent before time began
+    FAIL sent before time began
+half a row of a follower
+    FAIL half a row of a follower
+more than two copies
+    FAIL three copies
+half a row
+    FAIL half a row
+no word about followers
+    FAIL no word about followers
+ready notes of another tape
+    FAIL notes of another tape
+sent before the player came to it
+    FAIL sent, and the player never came to it
+a log that begins with a snapshot
+    FAIL a log that was made from a snapshot
+a log without its beginning
+    FAIL the first file is gone
+a missing file of the log
+    FAIL a file of the log is gone
+a hole in the log
+    FAIL a hole in the log
+a log that goes on in a later file
+    FAIL the end of a file is gone
+a hole just before the end
+    FAIL a hole just before the last record
+the checksum of a record
+    FAIL a damaged command
+a number that is left out
+    FAIL the log jumps over a number
+the length of a record
+    FAIL a record of another length
+times in the log
+    FAIL two times in the log are the same
+two formats
+    FAIL two formats
+a log that is no log
+    FAIL two formats
+a mark for a stock
+    FAIL a mark for a stock
+an order from nobody
+    FAIL an order from nobody
+a mark that says something
+    FAIL a mark that says something
+a login with a wrong report
+    FAIL a login names a report that never was
+more orders than the tape has
+    FAIL an order that nobody sent
