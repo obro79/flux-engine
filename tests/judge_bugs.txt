@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py judge: 116 of 182 bugs tried, 116 noticed, and by what.
+Written by tests/run_bugs.py judge: 138 of 182 bugs tried, 138 noticed, and by what.
 
 the tape's checksum
     FAIL a bit of the tape
@@ -232,3 +232,47 @@ more changes than there were
     FAIL more changes than there were
 a follower without the end
     FAIL a follower stops early, and the other goes on
+a follower that saw nothing
+    FAIL a follower saw nothing
+prices that were never good
+    FAIL a follower never trusts its prices
+the times of a follower
+    FAIL the times of a follower go back
+a follower whose notes end early
+    ended with -11
+copies that differ
+    FAIL the two copies differ
+copies compared but for their end
+    FAIL two copies that differ in the last field
+copies compared but for their time
+    FAIL two copies that differ in the first field
+one copy of two
+    FAIL one copy of a pair
+a copy without the end
+    FAIL the second copy lacks its end
+an empty copy
+    FAIL the second copy is empty
+an order that begins twice or not whole
+    FAIL a wrong rule in both, kind 5
+the sum of a trade
+    FAIL a wrong rule in both, kind 0
+the sum of a cancel
+    FAIL a wrong rule in both, kind 1
+the sum of a replace
+    FAIL a wrong rule in both, kind 3
+bought and sold
+    FAIL a wrong rule in both, kind 2
+what is open at the end
+    FAIL a wrong rule in both, kind 6
+how many are open at the end
+    FAIL a wrong rule in both, kind 4
+lines without an answer
+    FAIL the end was never answered
+reports that nobody heard
+    FAIL a trade that one side never heard of
+lines that were never sent
+    FAIL the end was never sent
+longer than allowed
+    FAIL a stop that is too long
+nobody said the speed
+    FAIL a stop that only the speed shows
