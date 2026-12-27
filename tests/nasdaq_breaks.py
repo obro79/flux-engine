@@ -9,10 +9,14 @@ and the exit code is 1 if one line begins with FOUND.
     dark_later as dark, but the gateways start when the exchanges have mended the released log. Then nothing that is
                older than the newest snapshot is left in it, and what the gateways saved is older
     busy_disk  the copy of a dead gateway that saves needs seven seconds more, and the next gateway starts meanwhile
+    real_dark  as dark, with a real disk that loses its power while pages are written. Linux needs root for it
+    full       the disk is full for a while. Needs a disk of its own too
+    one_chaos  one exchange that forgets dies at each step of saving, and its gateway too
     slow_copy  a gateway with an empty disk gets the day over a slow line, and meanwhile the log moves on
     beside     only the exchange program of a machine is away, for longer than the other one remembers. Its gateway lives on
     frozen     a gateway is frozen (SIGSTOP) for longer than the log keeps, and wakes up
     flood      traders in the exchange's own format send as fast as they can, on one exchange
+    flood_as_shipped  the same with the limits that the programs have if nobody says otherwise
 """
 
 import argparse
