@@ -391,17 +391,18 @@ def raw(exchange, user, on=None):
                 with socket.create_connection(("127.0.0.1", port), 2) as s:
                     s.sendall(encode("soup", "Login Request Packet", dict(username=user, password=USERS[user][1], requested_session="", requested_sequence_number=1)))
                     s.settimeout(0.7)
-                    data, out = b"", []
+                    data, out = bytearray(), []
                     try:
                         while more := s.recv(1 << 16):
                             data += more
                     except TimeoutError:
                         pass
-                    while len(data) >= 2:
-                        n = struct.unpack(">H", data[:2])[0]
-                        if data[2:3] == b"S":
-                            out.append(data[3 : 2 + n])
-                        data = data[2 + n :]
+                    at, data = 0, bytes(data)
+                    while len(data) - at >= 2:  # To cut off the front each time took 20 s for 100,000 messages, and the session was over.
+                        n = struct.unpack(">H", data[at : at + 2])[0]
+                        if data[at + 2 : at + 3] == b"S":
+                            out.append(data[at + 3 : at + 2 + n])
+                        at += 2 + n
                     if out:
                         return out
             except OSError:
