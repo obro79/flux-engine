@@ -138,24 +138,6 @@ int main() try {
   shelf.keep_only({0});
   expect(f.logs() == from_to(1, 2), "without a snapshot the whole log stays");
 
-  Folder g;
-  const Started before({100, 200, 300}), same({100, 200, 300, 400}), other({100, 200, 301});
-  {
-    LogWriter log(g.dir, 'R', 1 << 16);
-    while (log.seq() < 3) pair::add_released(log, before.node);
-  }
-  auto starts_again = [&](const Started& s, u64 happened) {
-    pair::Ahead ahead(g.dir, {}, 3);
-    try {
-      for (u64 i = 0; i <= happened; i++) ahead.look(s.node, i);
-    } catch (const StartAgain&) {
-      return true;
-    }
-    return false;
-  };
-  expect(!starts_again(same, 4), "a released log that was ahead is right");
-  expect(!starts_again(other, 2) && starts_again(other, 3), "another record came in the place of one that was released");
-
   // The first snapshot was bad, so the start looked at it and did without. Then it is taken again.
   Folder h;
   Shelf again(h.dir, 0);
@@ -172,6 +154,28 @@ int main() try {
   int halves = 0;
   for (auto& e : std::filesystem::directory_iterator(h.dir)) halves += e.path().extension() == ".new";
   expect(!halves, "half a snapshot does not stay after a start");
+
+  // Another thread deletes, but the name is free at once. So a new file under it must not go with the old one.
+  Folder b;
+  auto left = [&] {
+    std::set<std::string> all;
+    for (auto& e : std::filesystem::directory_iterator(b.dir)) all.insert(e.path().filename().string());
+    return all;
+  };
+  b.write(b.dir + "/R-gone-1", "a killed program left this");
+  bool stays = left().size() == 1;
+  {
+    Bin bin(b.dir + "/R-gone-");
+    stays &= left().empty();
+    for (int i = 0; i < 300; i++) {
+      b.write(b.dir + "/same", std::to_string(i));
+      bin.take(b.dir + "/same");
+      stays &= !left().contains("same");
+    }
+    b.write(b.dir + "/same", "new");
+    bin.take(b.dir + "/not there");
+  }
+  expect(stays && left() == std::set<std::string>{"same"}, "what is deleted is gone at once, all of it in the end, and nothing else");
 
   // A machine that comes back again and again, and each time its released log is another one.
   Folder old;

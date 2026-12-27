@@ -12,6 +12,7 @@ Bad, or is written down in `problems` where one bad message should not stop the 
 """
 
 import argparse
+import collections
 import random
 import select
 import socket
@@ -964,7 +965,10 @@ def test_prices(seed):
 
 
 def test_bad_prices(seed):
-    """Noise, wrong counts and impossible orders. Nothing of it may stop the listener or get into the books."""
+    """Noise, wrong counts and impossible orders. Nothing of it may stop the listener or get into the books.
+
+    UDP may lose a packet, also inside one computer, and macOS hands out an empty one now and then. So a packet that
+    did not come is sent again, and the listener has to have noticed exactly what really reached it."""
     rng = random.Random(seed)
     listener = ItchListener(0)
     out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -972,30 +976,43 @@ def test_bad_prices(seed):
     add = b"A" + head + struct.pack(">QcI8sI", 1, b"B", 100, b"AAPL    ", 50_000)
     listener.session = "SESSION001"
 
-    def send(first, *messages, session=b"SESSION001"):
-        blocks = b"".join(struct.pack(">H", len(m)) + m for m in messages)
-        packet = session + struct.pack(">QH", first, len(messages)) + blocks
-        out.sendto(packet, ("127.0.0.1", listener.port))
-        return packet
+    costs, came, due = {}, collections.Counter(), 0
+    hear = listener._packet
 
-    def wait(number, problems):
-        end = time.monotonic() + 5
-        while (listener.next, listener.problems.count) != (number, problems):
-            listener.poll(0.002)
-            assert time.monotonic() < end, (listener.next, listener.problems.count, listener.problems[-3:])
+    def heard(packet, found):
+        nonlocal due
+        if packet in costs:  # Otherwise it is not from here.
+            due += costs[packet][came[packet] > 0]
+            came[packet] += 1
+            hear(packet, found)
 
-    whole = send(1, add)
-    wait(2, 0)
+    listener._packet = heard
+
+    def send(packet, number, problems, again=0):
+        """`problems`: how many it is to bring, and `again` if it comes once more. `number`: the next one after it."""
+        costs[packet] = problems, again
+        before = came[packet]
+        for _ in range(5):
+            out.sendto(packet, ("127.0.0.1", listener.port))
+            end = time.monotonic() + 1
+            while came[packet] == before and time.monotonic() < end:
+                listener.poll(0.002)
+            if came[packet] > before:
+                break
+        assert came[packet] > before, f"sent five times, and it never came: {packet.hex()}"
+        got = listener.next, listener.problems.count
+        assert got == (number, due), (got, (number, due), listener.problems[-3:])
+
+    def packed(first, *messages, session=b"SESSION001"):
+        return session + struct.pack(">QH", first, len(messages)) + b"".join(struct.pack(">H", len(m)) + m for m in messages)
+
+    whole = packed(1, add)
+    send(whole, 2, 0)
     for i in range(1, len(whole)):  # Every cut of a good packet.
-        out.sendto(whole[:i], ("127.0.0.1", listener.port))
-        wait(2, i)
-    count = len(whole) - 1
-    for i in range(300):
-        out.sendto(rng.randbytes(rng.randrange(1, 300)), ("127.0.0.1", listener.port))
-        wait(2, count + i + 1)
-    count += 300
-    send(2, add, session=b"SESSION002")
-    wait(2, count + 1)
+        send(whole[:i], 2, 1, again=1)
+    for _ in range(300):
+        send(rng.randbytes(rng.randrange(1, 300)), 2, 1, again=1)
+    send(packed(2, add, session=b"SESSION002"), 2, 1, again=1)
     wrong = [
         add,  # The number is taken.
         b"",
@@ -1005,23 +1022,22 @@ def test_bad_prices(seed):
         b"E" + head + struct.pack(">QIQ", 1, 0, 1),  # Nothing executed.
         b"U" + head + struct.pack(">QQII", 7, 8, 100, 1),
     ]
-    send(2, *wrong)
-    wait(2 + len(wrong), count + 1 + len(wrong))
+    send(packed(2, *wrong), 2 + len(wrong), len(wrong))
     assert listener.books.levels("AAPL", "B") == [(50_000, 100)]
-    send(2 + len(wrong), b"E" + head + struct.pack(">QIQ", 1, 101, 1))  # More than there is: the order is gone.
-    wait(3 + len(wrong), count + 2 + len(wrong))
+    # More than there is: the order is gone.
+    send(packed(2 + len(wrong), b"E" + head + struct.pack(">QIQ", 1, 101, 1)), 3 + len(wrong), 1)
     assert not listener.books.orders
     # So many messages from the future that no more fit. The next one still gets in.
     here = listener.next
     listener.HOLD = 5
-    send(here + 100, *[b""] * 9)
-    send(here, add, add)
-    wait(here + 2, count + 3 + len(wrong))  # The second one has a number that is taken.
+    send(packed(here + 100, *[b""] * 9), here, 0)
+    send(packed(here, add, add), here + 2, 1)  # The second one has a number that is taken.
     assert len(listener.early) == 5
     listener.early.clear()
+    assert due >= len(whole) - 1 + 300 + 1 + len(wrong) + 2
     # A heartbeat from far ahead, and no server that could help. It keeps asking, and holds no memory for it.
     listener.servers = [("127.0.0.1", 9)]
-    send(2**64 - 1)
+    send(packed(2**64 - 1), here + 2, 0)
     listener.poll(0.3)
     assert listener.end == 2**64 - 1 and listener.asked and not listener.early
     listener.close()

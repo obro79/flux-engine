@@ -266,6 +266,7 @@ struct Host : Machine {
   void pump(World& w) {
     if (venue.take_lost_lead()) broken = true, to_venue.clear();
     write_log(), full += !venue.take_refusal().empty();
+    venue.tell_gate(out.to(venue_world(w)));
     story.look<Host>();  // Now, because it can be killed right after it has told somebody.
     follow_to(venue.applied());
     // What no start of the exchange needs goes, but for the last part of it.
@@ -338,7 +339,8 @@ struct Host : Machine {
       if (venue.take_lost_lead()) broken = true, to_venue.clear();
     }
     if (!to_gate.empty() && roll(3)) g.exchange_said(now, std::exchange(to_gate, {}));
-    g.tick(now, now, [](i64 wall) { return wall - 10 * kHours; }, [&](std::string_view p) {
+    g.tick(now, now, [](i64 wall) { return wall - 10 * kHours; });
+    g.publish(now, [&](std::string_view p) {
       if (!rough() || roll(8)) w.send(kLineA, p);  // One in 64 is lost on both.
       if (!rough() || roll(8)) w.send(kLineB, p);
     });
@@ -552,7 +554,7 @@ Scenario scenario(std::string name, const Setting set) {
     Story story(sim);
     if (set.ends) story.ends = set.ends + i64(mix(sim.seed(), 0xE2D) % kSec);
     u64 disks = 0;
-    const bool forgot = false;  // No disk breaks its word here.
+    const bool lied = false;  // No disk breaks its word here.
     bool restarted[kNodes]{};
     Beside beside[2];
     sim.before_loss = [&](NodeId id) {
@@ -595,13 +597,13 @@ Scenario scenario(std::string name, const Setting set) {
         }
         if (set.forgets) c.keep_bytes = some(1, 2) * some(2, 8000), c.part_bytes = 1000 + some(3, 6000), c.piece = 1500 + some(4, 20'000);
         if (set.full) c.max_bytes = 9500 + some(1, 4000), c.part_bytes = 1000 + some(3, 1500);  // There is room for a few snapshots' worth of orders.
-        auto h = std::make_unique<Host>(i, c, !set.memory, forgot, set.forgets ? 8 + some(5, set.full ? 5 : 30) : 0, story, mix(sim.seed(), 0x605 + i, sim.lives(kExchange + i)), b);
+        auto h = std::make_unique<Host>(i, c, !set.memory, lied, set.forgets ? 8 + some(5, set.full ? 5 : 30) : 0, story, mix(sim.seed(), 0x605 + i, sim.lives(kExchange + i)), b);
         h->log_keeps = some(6, 120), h->saves_each = 5 + some(7, 40);
         if (set.rots && !i) h->rots = true;
         if (set.forgets) h->released = [&] { story.look<Host>(); };
         return h;
       }, [&, i](std::string_view stored) { return mend(i, stored); });
-    sim.add("witness", [&] { return std::make_unique<Witness>(forgot); }, [&](std::string_view stored) { return mend(2, stored); });
+    sim.add("witness", [&] { return std::make_unique<Witness>(lied); }, [&](std::string_view stored) { return mend(2, stored); });
     sim.add("listener", [&] { return std::make_unique<Listener>(story); });
     for (u32 i = 0; i < 4; i++) sim.add("client " + std::string(1, char('A' + i)), [&, i] { return std::make_unique<Customer>(story, i, mix(sim.seed(), 0xC05 + i), set.repeats); });
     std::set<i64> leads;

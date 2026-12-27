@@ -106,7 +106,7 @@ class Gate {
     i64 linger = 10'000'000'000;    // From the end of the day to the end of the session, to come back for what one missed.
     soup::Times soup;
   };
-  static constexpr u64 kOnTheWay = 1000;  // Commands that are not in the log yet. With more, nobody is listened to.
+  static constexpr u64 kOnTheWay = 4000;  // Commands that are not in the log yet. With more, nobody is listened to.
   static constexpr u64 kAgain = 1000;     // Messages that a new leader sends once more on the lines.
   static constexpr size_t kLongest = 512;  // Bytes. No message of OUCH with every option once is that long.
   using Send = std::function<void(std::string_view packet)>;  // On lines A and B.
@@ -216,7 +216,7 @@ class Gate {
   // ---- Often: after everything above, and some times in each ping.
   // `midnight` gives the one before a time, in New York. Both in nanoseconds since 1970.
   template <class Midnight>
-  void tick(i64 now, i64 wall, Midnight midnight, const Send& send) {
+  void tick(i64 now, i64 wall, Midnight midnight) {
     now_ = now;
     if (connected_ && (now - heard_ > times_.give_up || (welcome_ && now - sure_ > times_.give_up) || (said_ > logged_ && now - moved_ > times_.give_up))) exchange_lost();
     if (connected_ && now - pinged_ >= times_.ping) ping(now);
@@ -229,6 +229,9 @@ class Gate {
       for (auto& [trader, a] : edge_.accounts()) a.stream->end();
     }
     for (auto& [id, c] : clients_) c->tick(now);
+  }
+  // The prices, right after tick(). Orders and answers go first: those are one send, and this is two for each packet.
+  void publish(i64 now, const Send& send) {
     if (ready_ && edge_.begun()) lines(now, send);
   }
   // Anybody may ask, and either machine answers. True if there is an answer.

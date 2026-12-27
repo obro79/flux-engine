@@ -68,7 +68,7 @@ class Asker:
         self.session = exchange.session(user, direct=True)
         nasdaq_trade.log_in(exchange, self.session)
         self.session.problems.clear()  # Nobody listened yet when it first tried.
-        self.ref, self.later = 0, []
+        self.ref, self.rest = 0, []  # `rest`: came right behind the last answer, so it belongs to the next call.
         while self.session.poll(0.3):
             pass  # After a second login the old answers come again.
         self.hear()
@@ -85,11 +85,10 @@ class Asker:
         self.send(b"Q")
         out, end = [], time.monotonic() + 10
         while True:
-            new, self.later = self.later + self.session.poll(0 if self.later else 0.1), []
-            for i, (_, name, f) in enumerate(new):
+            came, self.rest = self.rest or self.session.poll(0.1), []
+            for i, (_, name, f) in enumerate(came):
                 if name == "Account Query Response" and not f.get("appendage"):
-                    self.free = f["next_user_ref_num"]
-                    self.later = new[i + 1 :]  # The end of the day can come right behind it.
+                    self.free, self.rest = f["next_user_ref_num"], came[i + 1 :]
                     note(out)
                     return out
                 out.append((name, f))
@@ -128,9 +127,12 @@ def names(messages):
 
 def public(exchange):
     """What the public heard since the last call, without the times."""
-    out, quiet = [], 0
-    while quiet < 3:
-        new = exchange.listener.poll(0.05)
+    out, quiet, listener, end = [], 0, exchange.listener, time.monotonic() + 15
+    # Who has heard nothing yet, or knows of something that is missing, waits longer. The first packets went out before
+    # there was a listener, and on a busy machine it takes a while to hear of them.
+    while quiet < 3 or listener.end == 1 or listener.next < listener.end:
+        assert time.monotonic() < end, "the prices do not come"
+        new = listener.poll(0.05)
         out += [(n, {k: v for k, v in f.items() if k not in ("timestamp", "tracking_number", "stock_locate")}) for _, n, f in new]
         quiet = 0 if new else quiet + 1
     return out

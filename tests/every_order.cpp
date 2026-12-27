@@ -265,12 +265,12 @@ struct Checker {
             records.erase(records.lower_bound(what), records.end()), records[what] = w.pieces[k];
           } else {
             Part p = take<Part>(body);
-            const std::string_view clients = body.substr(0, p.clients * sizeof(Newest));
-            body.remove_prefix(clients.size());
+            const std::string_view lists = body.substr(0, p.clients * sizeof(Newest) + p.reigns * sizeof(Reign));
+            body.remove_prefix(lists.size());
             for (; p.seals; p.seals--) seal(take<Seal>(body));
             state = stored_form(kState, bytes_of(p.state));
             p.state = State{};
-            first = stored_form(kPart, std::string(bytes_of(p)).append(clients));
+            first = stored_form(kPart, std::string(bytes_of(p)).append(lists));
             u64 seq = p.seq;
             each_entry(body, [&](const EntryHead& h, std::string_view) { seq++, records[seq] = stored_form(seq, bytes_of(h)); });
           }
@@ -314,7 +314,7 @@ struct Checker {
     };
     auto text = [&](const std::string& s) { add(s.size()), key += s; };
     for (u32 c = 0; c < 2; c++) add(log.begin_newest_.contains(kFirstClient + c) ? log.begin_newest_.at(kFirstClient + c) : 0);
-    list(seals), list(parts), list(giving.clients), list(disk.parts), add(coming.seal, giving.seal, giving.from, giving.asked), text(coming.bytes), text(past);
+    list(seals), list(parts), list(giving.clients), list(giving.reigns), list(log.reigns_), list(disk.parts), add(coming.seal, giving.seal, giving.from, giving.asked), text(coming.bytes), text(past);
     for (auto& [n, bytes] : disk.shelf) add(n), text(bytes);
     for (auto& piece : disk.pieces) text(piece);
     if (!readers.empty() || !refused.empty()) throw std::logic_error("nobody reads here, and no record is too big");

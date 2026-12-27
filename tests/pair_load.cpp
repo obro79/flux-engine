@@ -144,7 +144,7 @@ int main(int argc, char** argv) try {
         close(c.fd), c.fd = -1;
         continue;
       }
-      frame(c, {reinterpret_cast<const char*>(&me), sizeof me});
+      frame(c, pair::bytes_of(pair::Hello{pair::kVersion, me}));
     }
     // Make what is due.
     u64 before = made;

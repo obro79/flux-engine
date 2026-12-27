@@ -166,7 +166,7 @@ void get(const char* from, T& v) {
 }
 
 enum class Tag : u8 {
-  SecondaryOrdRefNum = 1, Firm = 2, MinQty = 3, CustomerType = 4, MaxFloor = 5, PriceType = 6, PegOffset = 7, DiscretionPrice = 9, DiscretionPriceType = 10,
+  SecondaryOrdRefNum = 1, FirmName = 2, MinQty = 3, CustomerType = 4, MaxFloor = 5, PriceType = 6, PegOffset = 7, DiscretionPrice = 9, DiscretionPriceType = 10,
   DiscretionPegOffset = 11, PostOnly = 12, RandomReserves = 13, Route = 14, ExpireTime = 15, TradeNow = 16, HandleInst = 17, BboWeight = 18, DisplayQuantity = 22,
   DisplayPrice = 23, GroupId = 24, SharesLocated = 25, LocateBroker = 26, Side = 27, UserRefIdx = 28, AiqStrategy = 29, AiqGroupId = 30
 };
@@ -182,7 +182,7 @@ struct HasDefault { using type = T; static constexpr T missing = T(Default); };
 template <class T>
 struct HasSpaces { using type = T; static constexpr T missing{}; };
 template <> struct OptionOf<Tag::SecondaryOrdRefNum> : Has<u64> {};
-template <> struct OptionOf<Tag::Firm> : HasSpaces<Firm> {};  // The account's own firm.
+template <> struct OptionOf<Tag::FirmName> : HasSpaces<Firm> {};  // The account's own firm.
 template <> struct OptionOf<Tag::MinQty> : HasDefault<u32, 0> {};
 template <> struct OptionOf<Tag::CustomerType> : HasDefault<CustomerType, CustomerType::PortDefault> {};
 template <> struct OptionOf<Tag::MaxFloor> : HasDefault<u32, 0> {};
@@ -333,7 +333,7 @@ enum class Appendage : u8 { None, Always, MayBeLeftOut };
 struct EnterOrder {
   static constexpr char kType = 'O';
   static constexpr Appendage kAppendage = Appendage::Always;
-  static constexpr u32 kOptions = tags(Tag::Firm, Tag::MinQty, Tag::CustomerType, Tag::MaxFloor, Tag::PriceType, Tag::PegOffset, Tag::DiscretionPrice, Tag::DiscretionPriceType,
+  static constexpr u32 kOptions = tags(Tag::FirmName, Tag::MinQty, Tag::CustomerType, Tag::MaxFloor, Tag::PriceType, Tag::PegOffset, Tag::DiscretionPrice, Tag::DiscretionPriceType,
                                        Tag::DiscretionPegOffset, Tag::PostOnly, Tag::RandomReserves, Tag::ExpireTime, Tag::TradeNow, Tag::HandleInst, Tag::GroupId,
                                        Tag::SharesLocated, Tag::LocateBroker, Tag::UserRefIdx, Tag::AiqStrategy, Tag::AiqGroupId);
   u32 user_ref_num = 0;  // From 1, always higher than the last. A lower one is taken for a repeat and ignored.
@@ -448,7 +448,7 @@ struct SystemEvent {
 struct Accepted {
   static constexpr char kType = 'A';
   static constexpr Appendage kAppendage = Appendage::Always;
-  static constexpr u32 kOptions = tags(Tag::Firm, Tag::MinQty, Tag::CustomerType, Tag::MaxFloor, Tag::PriceType, Tag::PegOffset, Tag::DiscretionPrice, Tag::DiscretionPriceType,
+  static constexpr u32 kOptions = tags(Tag::FirmName, Tag::MinQty, Tag::CustomerType, Tag::MaxFloor, Tag::PriceType, Tag::PegOffset, Tag::DiscretionPrice, Tag::DiscretionPriceType,
                                        Tag::DiscretionPegOffset, Tag::PostOnly, Tag::RandomReserves, Tag::Route, Tag::ExpireTime, Tag::TradeNow, Tag::HandleInst, Tag::BboWeight,
                                        Tag::GroupId, Tag::SharesLocated, Tag::UserRefIdx, Tag::AiqStrategy, Tag::AiqGroupId);
   u64 timestamp = 0;
@@ -475,7 +475,7 @@ struct Accepted {
 struct Replaced {
   static constexpr char kType = 'U';
   static constexpr Appendage kAppendage = Appendage::Always;
-  static constexpr u32 kOptions = tags(Tag::Firm, Tag::MinQty, Tag::MaxFloor, Tag::PriceType, Tag::PostOnly, Tag::ExpireTime, Tag::TradeNow, Tag::HandleInst, Tag::BboWeight,
+  static constexpr u32 kOptions = tags(Tag::FirmName, Tag::MinQty, Tag::MaxFloor, Tag::PriceType, Tag::PostOnly, Tag::ExpireTime, Tag::TradeNow, Tag::HandleInst, Tag::BboWeight,
                                        Tag::UserRefIdx, Tag::AiqStrategy, Tag::AiqGroupId);
   u64 timestamp = 0;
   u32 orig_user_ref_num = 0, user_ref_num = 0;
@@ -731,7 +731,7 @@ inline const char* unlisted(const Options& o) {
   auto listed = [](auto c) { return known(c); };
   auto text = [](const auto& t) { return tidy(t); };
   auto price = [](u64 p) { return p <= kMaxPrice; };
-  if (!fine(o.get<Tag::Firm>(), known_firm)) return "Firm";
+  if (!fine(o.get<Tag::FirmName>(), known_firm)) return "Firm";
   if (!fine(o.get<Tag::CustomerType>(), listed)) return "CustomerType";
   if (!fine(o.get<Tag::PriceType>(), listed)) return "PriceType";
   if (!fine(o.get<Tag::DiscretionPrice>(), price)) return "DiscretionPrice";

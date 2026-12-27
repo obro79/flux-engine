@@ -75,7 +75,7 @@ void doors() {
     w.out.clear(), g.exchange_said(now, back);
   };
   std::vector<std::string> sent;
-  auto tick = [&](nasdaq::Gate& g) { g.tick(now, 1, [](i64) { return i64(0); }, [&](std::string_view m) { sent.emplace_back(m); }); };
+  auto tick = [&](nasdaq::Gate& g) { g.tick(now, 1, [](i64) { return i64(0); }), g.publish(now, [&](std::string_view m) { sent.emplace_back(m); }); };
   const auto setup = nasdaq::Setup::read("stock 1 AAPL\naccount A a 1 FIRM\n");
 
   auto v = std::make_unique<VenueNode>(100);
@@ -176,7 +176,7 @@ struct Room {
   }
   void turn(i64 pass = 1'000'000) {
     w.clock += pass;
-    gate->tick(w.clock, w.clock, [](i64) { return i64(0); }, [](std::string_view) {});
+    gate->tick(w.clock, w.clock, [](i64) { return i64(0); }), gate->publish(w.clock, [](std::string_view) {});
     std::string& all = gate->to_exchange();
     for (Command c; !all.empty(); all.erase(0, whole_size(c))) memcpy(&c, all.data(), sizeof c), venue.receive(w, 20, all.substr(0, whole_size(c)));
     std::string back;

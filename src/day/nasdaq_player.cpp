@@ -83,7 +83,7 @@ void write_setup(const std::string& path, const Tape& tape) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  Args args(argc, argv, {{"tape", ""}, {"notes", ""}, {"setup", ""}, {"port", "7131"}, {"speed", "1"}, {"most", "4096"}, {"quiet-ms", "100"}, {"pause-ms", "100"}, {"give-up-ms", "60000"}});
+  Args args(argc, argv, {{"tape", ""}, {"notes", ""}, {"setup", ""}, {"port", "7131"}, {"speed", "1"}, {"most", "4096"}, {"quiet-ms", "100"}, {"pause-ms", "100"}, {"give-up-ms", "60000"}, {"wait", "yes"}});
   stop_on_signals();
   if (args.str("tape").empty() || args.str("notes").empty() == args.str("setup").empty()) throw std::runtime_error("--tape and --notes are needed, or --tape and --setup");
   const Tape tape(args.str("tape"));
@@ -100,7 +100,7 @@ int main(int argc, char** argv) try {
   const double speed = std::stod(args.str("speed"));
   config.speed = u64(speed * 1000 + 0.5);
   if (!(speed >= 0 && speed <= 1e6) || (speed > 0 && !config.speed)) throw std::runtime_error("--speed is 0, or from 0.001 to a million");
-  config.machines = u32(ports.size()), config.most = u64(args.num("most"));
+  config.machines = u32(ports.size()), config.most = u64(args.num("most")), config.wait = args.yes("wait");
   config.quiet = args.num("quiet-ms") * 1'000'000, config.pause = args.num("pause-ms") * 1'000'000;
   if (config.quiet <= 0 || config.pause < 0) throw std::runtime_error("--quiet-ms is more than 0, --pause-ms at least 0");
   const i64 give_up = args.num("give-up-ms") * 1'000'000;
