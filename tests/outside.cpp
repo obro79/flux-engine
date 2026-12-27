@@ -696,11 +696,86 @@ void said_to_the_operator() {
   CHECK(said.size() == 1 && said[0].find("the day in this log is over") == 0);
   printf("ok   an operator hears of a clock that is ahead, and that the next day needs new folders\n");
 }
+// What an order keeps when it is replaced or modified, and what it does not. OUCH and ITCH have to say the same of it.
+void what_an_order_keeps() {
+  using ouch::Side, ouch::Tag, ouch::Display;
+  Teller a;
+  a.begin(), a.put(Act::Account, 2, 0, "TWO   FIR2");
+  auto answer = [&](u16 trader) {
+    ouch::Outbound x;
+    auto& stream = *a.edge.find(trader)->stream;
+    CHECK(ouch::read(stream.at(stream.next() - 1), x) == ouch::Read::Ok);
+    return x;
+  };
+  auto next = [&] { return a.edge.prices().next(); };
+  auto replace = [](u32 old, u32 number, Display shown) { return ouch::ReplaceOrder{old, number, 5, 1000, ouch::TimeInForce::Day, shown, ouch::YesNo::No, "", {}}; };
+  // The name is that of whose order it is. A replace says anew whether it is shown. The public hears that as another order.
+  auto m = Teller::order(1, Side::SellShort, 1000);
+  m.capacity = ouch::Capacity::Agency, m.options.set<Tag::GroupId>(7);
+  a.send(2, m);
+  CHECK(a.newest()[0] == 'F' && a.shown().mpid.text() == "FIR2");
+  a.send(2, replace(1, 2, Display::Attributable));
+  CHECK(a.newest()[0] == 'U');
+  u64 before = next();
+  a.send(2, replace(2, 3, Display::Visible));
+  CHECK(next() == before + 2 && a.newest()[0] == 'A');
+  a.send(2, replace(3, 4, Display::Visible));
+  CHECK(a.newest()[0] == 'U');
+  before = next();
+  a.send(2, replace(4, 5, Display::Attributable));
+  CHECK(next() == before + 2 && a.newest()[0] == 'F' && a.shown().mpid.text() == "FIR2");
+  // For whom it is and its kind of sale stay, until something else is asked for.
+  auto r = std::get<ouch::Replaced>(answer(2));
+  CHECK(r.side == Side::SellShort && r.capacity == ouch::Capacity::Agency);
+  a.send(2, ouch::ModifyOrder{5, Side::Sell, 5, {}}), a.send(2, replace(5, 6, Display::Visible));
+  CHECK(std::get<ouch::Replaced>(answer(2)).side == Side::Sell);
+  auto exempt = replace(6, 7, Display::Visible);
+  exempt.options.set<Tag::Side>(Side::SellShortExempt), a.send(2, exempt), a.send(2, replace(7, 8, Display::Visible));
+  r = std::get<ouch::Replaced>(answer(2));
+  CHECK(r.side == Side::SellShortExempt && r.capacity == ouch::Capacity::Agency);
+  // The group is that of the first order. A mass cancel for another one, for none, or for another kind of sale leaves it.
+  auto cancel = [&](u32 number, u16 group, Side side) {
+    ouch::MassCancelRequest c{number, "", "", {}};
+    c.options.set<Tag::GroupId>(group), c.options.set<Tag::Side>(side), a.send(2, c);
+    return a.edge.book().waiting(2) == 0;
+  };
+  CHECK(!cancel(9, 0, Side::SellShortExempt) && !cancel(10, 6, Side::SellShortExempt) && !cancel(11, 7, Side::SellShort) && !cancel(12, 7, Side::Sell) && cancel(13, 7, Side::SellShortExempt));
+  printf("ok   a replaced order keeps its group, its side and for whom it is, and only its own firm is named\n");
+}
+// Option 25 is Y or N. With anything else an order is refused, a replace takes the old one away, and a modify is ignored.
+void located() {
+  using ouch::Tag;
+  auto translate = [](auto m, char located) {
+    m.options.template set<Tag::SharesLocated>(ouch::YesNo(located));
+    std::string text;
+    ouch::write(text, ouch::Inbound(m));
+    return nasdaq::to_command(text, 1, "FIRM", [](const ouch::Symbol&) { return u16(1); });
+  };
+  const ouch::ReplaceOrder other{1, 2, 5, 1000, ouch::TimeInForce::Day, ouch::Display::Visible, ouch::YesNo::No, "", {}};
+  for (int c = 0; c < 256; c++) {
+    const bool fine = c == 'Y' || c == 'N';
+    const auto enter = translate(Teller::order(1, ouch::Side::SellShort, 1000), char(c)), swap = translate(other, char(c)), modify = translate(ouch::ModifyOrder{1, ouch::Side::SellShort, 5, {}}, char(c));
+    CHECK(fine ? enter.c.act == Act::Enter : enter.c.act == Act::Refuse && wish(enter.c).code == 0x0F);
+    CHECK(!swap.ignored && swap.c.act == Act::Swap && !wish(swap.c).bad == fine && !modify.ignored == fine);
+  }
+  // What is taken is repeated.
+  Teller a;
+  a.begin();
+  auto m = Teller::order(1, ouch::Side::Sell, 1000);
+  m.options.set<Tag::SharesLocated>(ouch::YesNo::Yes), a.send(1, m);
+  ouch::Outbound x;
+  auto& stream = *a.edge.find(1)->stream;
+  CHECK(ouch::read(stream.at(stream.next() - 1), x) == ouch::Read::Ok && std::get<ouch::Accepted>(x).options.get<Tag::SharesLocated>() == ouch::YesNo::Yes);
+  ouch::ModifyOrder change{1, ouch::Side::SellShort, 5, {}};
+  change.options.set<Tag::SharesLocated>(ouch::YesNo::No), change.options.set<Tag::LocateBroker>("BRKR"), a.send(1, change);
+  CHECK(ouch::read(stream.at(stream.next() - 1), x) == ouch::Read::Ok && std::get<ouch::Modified>(x).options.get<Tag::SharesLocated>() == ouch::YesNo::No && std::get<ouch::Modified>(x).options.get<Tag::LocateBroker>() == ouch::Text<4>("BRKR"));
+  printf("ok   shares are located or not, and nothing else is taken\n");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc > 3 && std::string(argv[1]) == "trace") return trace(strtoull(argv[2], nullptr, 10), strtoull(argv[3], nullptr, 10)), 0;
   text(), setup(), one_gate(), doors(), snapshots(), limits(), turns(), after_the_end(), never_reads(), other_clock(), clocks();
-  no_record_stops_it(), text_and_command(), one_account_for_a_firm(), said_to_the_operator();
+  no_record_stops_it(), text_and_command(), one_account_for_a_firm(), said_to_the_operator(), what_an_order_keeps(), located();
   return 0;
 }
