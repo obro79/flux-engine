@@ -266,6 +266,7 @@ struct Host : Machine {
   void pump(World& w) {
     if (venue.take_lost_lead()) broken = true, to_venue.clear();
     write_log(), full += !venue.take_refusal().empty();
+    venue.tell_gate(out.to(venue_world(w)));
     story.look<Host>();  // Now, because it can be killed right after it has told somebody.
     follow_to(venue.applied());
     // What no start of the exchange needs goes, but for the last part of it.
