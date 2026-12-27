@@ -149,6 +149,23 @@ void a_full_log_forgets() {
   t.trade(1000), t.go(500);
   expect(!t.m[0].pair->alone() && t.m[1].pair->released() == t.made, "and the other one gets a snapshot and the rest");
 }
+// How many records are held for a copy that is away, before some that it lacks are let go.
+u64 held_for_it(const pair::Config& c) {
+  Town t(c);
+  t.trade(200);
+  const u64 has = t.m[1].pair->released();
+  t.kill(1), t.go(500);
+  while (t.m[0].pair->begin() <= has && t.made < 100'000) t.trade(50);
+  return t.made - has;
+}
+// Most of the memory is used for that, not half. After a snapshot the other copy needs all that came meanwhile.
+void a_full_log_holds_much() {
+  auto roomy = small(), tight = small();
+  roomy.keep_bytes = 400'000, tight.keep_bytes = 1 << 30, tight.max_bytes = 400'000;
+  const u64 all = held_for_it(roomy), most = held_for_it(tight);
+  printf("     %llu of %llu records\n", (unsigned long long)most, (unsigned long long)all);
+  expect(most * 4 > all * 3 && most < all, "a full log holds on to more than three quarters of what fits, for a copy that is away");
+}
 // The other copy dies in the middle of a snapshot and does not come back. That snapshot, and the
 // files that go with it, must not stay for the rest of the day.
 void half_a_snapshot_is_let_go() {
@@ -291,6 +308,7 @@ void an_older_journal_is_refused() {
 
 int main() try {
   a_full_log_forgets();
+  a_full_log_holds_much();
   half_a_snapshot_is_let_go();
   a_bad_snapshot_is_not_sent_for_ever();
   an_old_snapshot_comes_again();

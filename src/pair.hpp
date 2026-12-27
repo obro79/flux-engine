@@ -110,6 +110,9 @@ class Pair : public Node {
     if (seq <= begin()) throw std::logic_error("record " + std::to_string(seq) + " was asked for, and it is forgotten");
     return log_.at(seq);
   }
+  size_t uncovered() const {  // Bytes of memory that no snapshot can free yet, because it is of records after the newest one.
+    return log_.bytes(seals_.empty() ? begin() : std::clamp(seals_.back().seq, begin(), last()), last());
+  }
   const Note& note() const { return state_.note; }
   bool blank() const { return state_.blank != 0; }
   bool alone() const { return role_ == Leader && state_.note.only == me_; }  // Only one machine surely has the newest records.
@@ -531,7 +534,9 @@ class Pair : public Node {
     if (!seals_.empty()) {
       u64 end = seals_.back().seq;
       // Never so much that it fills the log. Then no order would be taken until the other copy is back.
-      if (role_ == Leader && log_.bytes() <= std::min(config_.keep_bytes, config_.max_bytes / 2)) end = std::min(end, std::max(match_, giving_.seal.seq));
+      // But not much less: with half of it under a flood of orders, a copy that got a snapshot found the
+      // records after it gone again, each time.
+      if (role_ == Leader && log_.bytes() <= std::min(config_.keep_bytes, config_.max_bytes - config_.max_bytes / 8)) end = std::min(end, std::max(match_, giving_.seal.seq));
       log_.forget(std::min(end, log_.begin() + 10'000));
       probe_ = std::max(probe_, log_.begin());
       if (giving_.seal.seq < log_.begin()) giving_ = {};  // No use any more. If its receiver is dead, it would hold on to old files for ever.

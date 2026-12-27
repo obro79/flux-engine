@@ -214,6 +214,22 @@ def full(rig, rnd):
     return {"takeovers_when_full": 2}
 
 
+def narrow(rig, rnd):
+    """The memory for the log is full long before a file of the log is. The exchange once stood still for good
+    then: no room without a snapshot, no snapshot before the file is full, no full file without orders."""
+    rig.trade(rnd)
+    count = lambda: sum(len(t.told) for t in rig.crowd)  # noqa: E731
+    for _ in range(10):
+        before = count()
+        rig.rest(1)
+        assert count() > before, "nobody got an answer for a second"
+    newest = [max((int(p.stem[2:]) for p in (rig.dir / str(i)).glob("R-*.snapshot")), default=0) for i in range(2)]
+    assert min(newest) > 0, "a machine took no snapshot"
+    rig.signal(rig.led_agreed(), KILL)  # And both can start with what they have.
+    rig.rest(1)
+    return rig.finish()
+
+
 def disk_full(rig, rnd):
     """The disk of the leading machine is full while everybody trades. It stops and says so, the other
     one goes on, and once there is room it comes back."""
@@ -661,12 +677,13 @@ def rewritten(rig, rnd):
 
 
 ALL = (kill, stocks, version_1, crowd, freeze, cut, witness, together, chaos, forget, half_way, rewritten, power, no_power, synced, full, swapped)
-ALL += (disk_full, wild, lied)
+ALL += (narrow, disk_full, wild, lied)
 TESTS = {test.__name__: test for test in ALL}
 # The others are run either way. A kill of all three at once is the harder test without syncs.
 STORE = dict(power="disk", swapped="disk", rewritten="disk", together="memory", no_power="memory", synced="memory", full="memory")
 MORE = {  # Options for both machines.
-    "full": ["--max-mb", 2],
+    "full": ["--max-mb", 2, "--snapshot-ms", 3_600_000],  # One snapshot, and then it stays full.
+    "narrow": ["--file-mb", 64, "--max-mb", 32],
     "half_way": ["--file-mb", 1, "--keep-mb", 4, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
     "forget": ["--file-mb", 1, "--keep-mb", 4, "--behind-mb", 2, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
 }
