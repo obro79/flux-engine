@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py judge: 45 of 182 bugs tried, 45 noticed, and by what.
+Written by tests/run_bugs.py judge: 116 of 182 bugs tried, 116 noticed, and by what.
 
 the tape's checksum
     FAIL a bit of the tape
@@ -90,3 +90,145 @@ a login with a wrong report
     FAIL a login names a report that never was
 more orders than the tape has
     FAIL an order that nobody sent
+a log without stocks
+    FAIL a log that can not say which stock
+a line that is another one
+    FAIL many connections judged as one
+of an order: the trader
+    FAIL an order from another trader
+of an order: the trader's number
+    FAIL an order with another number
+of an order: the act
+    FAIL an order that does something else
+of an order: the side
+    FAIL an order for the other side
+of an order: the price
+    FAIL an order is for another price
+of an order: the quantity
+    FAIL an order for more
+of an order: the stock
+    FAIL another stock
+of an order: the order it means
+    FAIL an order means another one
+a program that was replaced
+    FAIL an order from another program
+a line without a note
+    FAIL a line without a note
+the order between traders
+    FAIL answered first, and behind in the log
+the order between traders, further apart
+    FAIL answered first, and two places behind in the log
+the times of what was heard
+    tests/day_judge.cpp:1003: in_words(judge(r), n).find("fingerprint") == std::string::npos
+a report without a number
+    FAIL a report without a number
+a report that was left out
+    FAIL a report is dropped
+forgotten reports
+    FAIL reports were forgotten, and it was said
+what a report says
+    FAIL one share more was told
+of a report: the stock
+    FAIL another stock was told
+of a report: the reason
+    FAIL another reason was told
+of a report: the order
+    FAIL another order was told
+of a report: the request
+    FAIL another request was told
+of a report: the price
+    FAIL another price was told
+of a report: the side
+    FAIL another side was told
+of a report: who waited
+    FAIL who waited is told the wrong way round
+of a report: the program
+    FAIL another program was told
+of a report: the session
+    FAIL another session was told
+of a report: the mark
+    FAIL a report with another mark
+a field that nobody named
+    FAIL who waited is told the wrong way round
+what a repeat says
+    FAIL a repeat says something else
+reports that the log does not give
+    FAIL a report that the log does not give
+a welcome that no exchange says
+    FAIL a welcome with a price
+a welcome with a stock
+    FAIL a welcome with a stock
+a welcome with something where nothing should be
+    FAIL a welcome with something where nothing should be
+a notice of no known kind
+    FAIL a notice of no known kind
+a report that is repeated too late
+    FAIL a report is repeated very late
+a welcome that is older than its reports
+    FAIL a welcome from an older session than its reports
+a welcome that forgot
+    FAIL a welcome has forgotten reports
+a welcome from no session
+    FAIL a welcome from another session
+the session of a report in a welcome
+    FAIL a welcome with a wrong session for its last report
+the counts in a welcome
+    FAIL a welcome miscounts the commands
+answered before it was sent
+    FAIL a trade before its order
+a trade before its order was sent
+    FAIL a trade before its order
+a refusal that excuses a lost report
+    FAIL a refusal does not excuse a lost report
+the tape's own trades
+    tests/day_judge.cpp:932: other.different == 1 && other.first_different && other.from_nasdaq
+the number of trades
+    FAIL a tape that expects one trade less
+a made-up day that trades otherwise
+    FAIL a tape that trades otherwise
+the fingerprint of another run
+    FAIL the trades and books of another run
+a fingerprint with many connections
+    FAIL a fingerprint with many connections
+a run that stopped is not another run
+    FAIL the end was never answered
+a price in the fingerprint
+    tests/day_judge.cpp:1044: all.size() == 4
+the books in the fingerprint
+    tests/day_judge.cpp:1044: all.size() == 4
+lines without a trade count as good ones
+    tests/day_judge.cpp:937: none.different == none.with_trades && none.with_trades > 50 && none.with_trades < none.expected / 2
+a price change that was left out
+    FAIL a price change is dropped
+what a price change says
+    FAIL a price change says another price
+a follower that goes back
+    FAIL a follower goes back
+a row of no known kind
+    FAIL a row of no known kind
+a first book that ends too early
+    FAIL a first book that ends too early
+a book from half a command
+    FAIL a first book from half way
+half a command is good
+    FAIL half a command is called good
+good at another change
+    FAIL good at another change
+a wrong first book
+    FAIL a first book with a wrong number of shares
+a price twice in a first book
+    FAIL a first book with one price twice
+a first book that lacks a price
+    FAIL a first book without one price
+old prices
+    FAIL old prices are called good
+prices that are a little too old
+    FAIL prices that are 150 ms too old are called good
+prices that are not too old
+    FAIL and 100 ms are not
+good again and too old
+    FAIL good again, long after somebody knew better, and then nothing more
+more changes than there were
+    FAIL more changes than there were
+a follower without the end
+    FAIL a follower stops early, and the other goes on
