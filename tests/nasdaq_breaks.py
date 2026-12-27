@@ -28,6 +28,7 @@ from collections import Counter
 from pathlib import Path
 
 import nasdaq_trade
+import venue
 from nasdaq_forgets import OFTEN, ONE, SMALL, TRADERS, TWO, Flood, World, first_record, same_story, trade  # noqa: F401
 from nasdaq_trade import Bot, compare, raw, settle
 
@@ -391,29 +392,56 @@ def flood_as_shipped(a):
     return flood(a, keep=1024)
 
 
+def fill(world, i, commands):
+    """The log of machine i gets longer, and nobody trades: cancels of orders that never were, in the exchange's own format.
+    9,000 of them are 1 MB of log, and go in 0.1 s. Ends early if the exchange goes."""
+    with contextlib.suppress(AssertionError, OSError):
+        s, hello, _ = venue.come_back(world.native[i], 20)
+        with s:
+            for n in range(hello.order, hello.order + commands, 1000):
+                s.sendall(b"".join(venue.command(venue.CANCEL, n + k, 20) for k in range(1, 1001)))
+                venue.answers(s, 1000)
+
+
 def one_chaos(a, seconds=60):
     """One exchange that forgets. It and its gateway are killed at any moment, and at each step of saving a snapshot, of deleting
     old files and of saving the gateway's state."""
-    floods, count = [], Counter()
+    floods, count, least, forgotten = [], Counter(), [99], []
     steps = ["log-saved", "written", "saved", "named", "snapshot-deleted", "log-deleted"], ["messages-saved", "written", "saved", "named", "dropped"]
 
+    def room(world):
+        """So many files of the log are older than the one with the record of the newest state. A gateway that dies before
+        its state has a name, again and again, is away as far as --keep-mb goes. When it is that far behind, the day is lost
+        by design, and this would find the limit and not a bug. `late` is about the limit."""
+        states = list(world.streams(0).glob("state-*"))
+        return world.file_of_state(0) - world.log_begins(0) if states else 0
+
     def trouble(world, rnd):
-        if not floods:
-            floods.append(Flood(world, "FLOOD", a.seed))
         for table, start in (world.up, world.start), (world.gate, world.start_gate):
             if table[0].poll() is not None:
                 world.was_killed(table, 0)
                 start(0)
+        if not floods:  # First it has to forget something, or this would be about an exchange that keeps all.
+            end = time.monotonic() + 60
+            while world.log_begins(0) < 3:
+                assert time.monotonic() < end, "the log forgets nothing"
+                fill(world, 0, 5000)
+                time.sleep(0.1)
+            floods.append(Flood(world, "FLOOD", a.seed))
+        least[0] = min(least[0], room(world))
+        if room(world) >= 4:
+            fill(world, 0, rnd.randrange(15_000))
         if rnd.random() < 0.8:
             try:
-                floods[0].send(rnd.randrange(4000))
+                floods[0].send(rnd.randrange(800))
             except AssertionError:
                 if world.up[0].poll() is None and world.gate[0].poll() is None:
                     raise
         roll = rnd.random()
         for table, less in (world.up, 0.35), (world.gate, 0.65):
-            if (roll < less if table is world.up else roll > 0.3) and table[0].poll() is None:
-                world.kill(table, 0)
+            if roll < less if table is world.up else roll > 0.3:
+                table[0].kill()  # It can have died by itself just now. was_killed() looks at how.
+                table[0].wait()
         return 1
 
     # The flood waits for somebody who starts the exchange again too.
@@ -421,7 +449,7 @@ def one_chaos(a, seconds=60):
 
     class Both(World):
         def dies(self, points):
-            if not floods or luck.random() < 0.3:
+            if not floods or luck.random() < 0.3 or points is steps[1] and room(self) < 4:
                 return ()
             die = luck.choice(points)
             count[die] += 1
@@ -431,8 +459,9 @@ def one_chaos(a, seconds=60):
             """The end is near: from here on nothing dies by itself."""
             floods.clear()
             for table, start in (self.up, self.start), (self.gate, self.start_gate):
-                if table[0].poll() is None:
-                    self.kill(table, 0)
+                table[0].kill()
+                table[0].wait()
+                self.was_killed(table, 0)
                 start(0)
 
         def start(self, i, *options):
@@ -447,12 +476,17 @@ def one_chaos(a, seconds=60):
                 self.was_killed(self.up, 0)
                 self.start(0)
 
+        def close(self, keep=False):
+            forgotten.append(self.log_begins(0) - 1)
+            super().close(keep)
+
     nasdaq_trade.Exchange, was = Both, nasdaq_trade.Exchange
     try:
         nasdaq_trade.run("one exchange that forgets", False, a.seed, seconds, trouble, cut=20_000, loss=0.05, users=TRADERS, options=ONE, gate_options=OFTEN)
     finally:
         nasdaq_trade.Exchange = was
-    return f"steps to die at: {dict(count)}"
+    assert forgotten[0] >= 5, f"only {forgotten[0]} files of the log were forgotten"
+    return f"steps to die at: {dict(count)}. {forgotten[0]} files of the log are forgotten, and the newest state was at least {least[0]} files away from that"
 
 
 def full(a):
