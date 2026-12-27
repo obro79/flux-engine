@@ -417,7 +417,11 @@ class Run:
 
     def prepare(self):
         try:
-            if self.plan.seed is not None:
+            if self.plan.stocks > 1:
+                if not (self.build / "day").exists():
+                    raise Refused("run make first, day not built")
+                self.tape = tapes.many_stocks(self.dir / "tape", self.build, self.plan.seed, self.plan.stocks)
+            elif self.plan.seed is not None:
                 self.tape = tapes.made_up(self.dir / "tape", self.plan.seed, self.plan.seconds)
             else:
                 self.tape = tapes.read(self.plan.tape)

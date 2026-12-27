@@ -478,12 +478,15 @@ class Judge {
       f.met = true, not_met_.erase(not_met_.begin() + i64(i));
     }
   }
-  void read_sent() {
+  // Lines of one row had to be sent in the tape's order. row(n) is below 65536.
+  void read_sent(auto&& row) {
     if (!notes_.sent || !notes_.heard) throw CannotJudge{"the player's notes are missing"};
     if (notes_.sent->size() != head_.lines * 8) throw CannotJudge{"the notes of what was sent are not for this tape"};
     if (notes_.ready && notes_.ready->size() != head_.lines * 8) throw CannotJudge{"the notes of when the player came to each line are not for this tape"};
-    for (u32 n = 1, before = 0; n <= head_.lines; n++) {
+    std::vector<u32> last(65536);
+    for (u32 n = 1; n <= head_.lines; n++) {
       if (!sent(n)) continue;
+      u32& before = last[row(n)];
       if (notes_.ready && (ready(n) <= 0 || ready(n) > sent(n))) throw CannotJudge{"line " + text(n) + " was sent before the player came to it"};
       if (sent(n) < 0) throw CannotJudge{"line " + text(n) + " was sent before time began"};
       if (!notes_.many && before && sent(n) < sent(before)) throw CannotJudge{"the notes say that line " + text(n) + " was sent before line " + text(before)};
@@ -502,7 +505,7 @@ class Judge {
     if (notes_.logs.size() == 1 && notes_.of_a_pair) unknown("this is the log of one of two copies, and the other one is missing");
   }
   void read_notes() {
-    read_sent();
+    read_sent([](u32) { return 0; });
     const View h = *notes_.heard;
     heard_rows_ = h.size() / sizeof(Heard);
     if (h.size() % sizeof(Heard) && !all_zero(h.substr(heard_rows_ * sizeof(Heard)))) throw CannotJudge{"the notes of what was heard end in the middle of a row"};

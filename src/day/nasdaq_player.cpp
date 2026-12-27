@@ -87,7 +87,12 @@ int main(int argc, char** argv) try {
   stop_on_signals();
   if (args.str("tape").empty() || args.str("notes").empty() == args.str("setup").empty()) throw std::runtime_error("--tape and --notes are needed, or --tape and --setup");
   const Tape tape(args.str("tape"));
-  if (!args.str("setup").empty()) return write_setup(args.str("setup"), tape), 0;
+  if (!args.str("setup").empty()) {
+    struct Looks final : NasdaqPlayer {
+      using NasdaqPlayer::NasdaqPlayer;
+    } looks(tape.head, tape.lines, {});  // It refuses a tape that can not be said in OUCH, before anything runs.
+    return write_setup(args.str("setup"), tape), 0;
+  }
   std::vector<int> ports;
   std::stringstream list(args.str("port"));
   for (std::string p; std::getline(list, p, ',');) ports.push_back(std::stoi(p));

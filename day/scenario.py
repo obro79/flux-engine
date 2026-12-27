@@ -3,6 +3,7 @@
     python3 day/scenario.py day/scenarios/two-kills.txt       prints it with "random" written out
 
     tape     made-up, seed 7                # a made-up day of 90 s. Another length: made-up, seed 7, 180 s
+                                            # Many stocks, from 9:30 to 16:00: made-up, seed 7, 300 stocks
                                             # Or one from a file: file /path/of/a.tape
     setup    two copies, memory             # or disk. Then, if wanted: silence 100 ms
     speed    1                              # market time runs this many times as fast
@@ -75,6 +76,7 @@ class Fault:
 class Scenario:
     seed: int | None = 7  # Of the made-up day, or None if a file is played.
     seconds: int = 90
+    stocks: int = 1  # More than one: the other kind of made-up day, a whole one with everything that Nasdaq's file has.
     tape: str = ""
     store: str = "memory"
     silence: int | None = None  # How long a copy hears nothing before it wants to lead. None: as the exchange has it.
@@ -85,7 +87,7 @@ class Scenario:
 
     def text(self):
         silence = f", silence {length(self.silence)}" if self.silence else ""
-        day = f"made-up, seed {self.seed}" + (f", {self.seconds} s" if self.seconds != 90 else "")
+        day = f"made-up, seed {self.seed}" + (f", {self.stocks} stocks" if self.stocks > 1 else f", {self.seconds} s" if self.seconds != 90 else "")
         head = [
             f"tape     {day if self.seed is not None else f'file {self.tape}'}",
             f"setup    two copies, {self.store}{silence}",
@@ -220,6 +222,10 @@ def head(scenario, word, rest):
             if not 12 <= int(m[2] or 90) <= 3600:
                 raise Wrong("a made-up day has 12 to 3600 seconds")
             return replace(scenario, seed=int(m[1]), seconds=int(m[2] or 90), tape="")
+        if m := re.fullmatch(r"made-up, seed (\d{1,9}), (\d{1,4}) stocks", rest):
+            if not 4 <= int(m[2]) <= 5000:
+                raise Wrong("a made-up day of many stocks has 4 to 5000")
+            return replace(scenario, seed=int(m[1]), stocks=int(m[2]), tape="")
         if m := re.fullmatch(r"file (\S.*)", rest):
             return replace(scenario, seed=None, tape=m[1])
         raise Wrong(f'the tape is "made-up, seed 7" or "file" and its path, not "{rest}"')

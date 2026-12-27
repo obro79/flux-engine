@@ -56,9 +56,6 @@ class Machines(runs.Machines):
         if i in self.gate:  # Not the first time, when it still has no folder.
             self.start_gate(i)
 
-    def alive(self, i):
-        return super().alive(i) and (i not in self.gate or self.gate[i].poll() is None)
-
     def hit(self, i, sign):
         if i in self.gate:
             self.gate[i].send_signal(sign)
@@ -179,6 +176,9 @@ class Run(runs.Run):
 
     def look_for_answers(self):
         """Has the first line that waited its answer now?"""
+        for i, p in self.machines.gate.items():
+            if p.poll() not in (None, -KILL):
+                raise Cannot(f"gateway {i} ended by itself: {self.last_words(3)}")
         with open(self.dir / self.HEARD, "rb") as f:
             f.seek(8 * self.first_open)
             while data := f.read(1 << 18):
