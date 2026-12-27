@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py pair: 10 of 105 bugs tried, 10 noticed, and by what.
+Written by tests/run_bugs.py pair: 26 of 105 bugs tried, 25 noticed, and by what.
 
 votes twice in one term
     sim_pair, runs: 25 / 31 / 19. pair, witness killed between two votes: two leaders in one term
@@ -30,3 +30,51 @@ follower does not store the note
 leader does not store the note
     sim_pair, runs: 2 / 2 / 2. pair, an old note arrives late: a new leader lacks released records
     pair_node: seed 18: a new leader lacks released record 167
+new leader starts at either
+    sim_pair, runs: 50 / 46 / 130. pair, a new leader dies at once: a new leader lacks released records
+    pair_node: not found
+says either without the old leader's records
+    NOT NOTICED. sim_pair, runs: never. NOT FOUND
+    pair_node: not found
+says either at once
+    sim_pair, runs: 50 / 46 / 102. pair, a new leader dies at once: a new leader lacks released records
+    pair_node: seed 202: a new leader lacks released record 188
+releases alone before the witness agrees
+    sim_pair, runs: 19,227 / 3,311 / 7,718. pair, witness restarted then lost: a new leader lacks released records
+    pair_node: seed 182: a new leader lacks released record 75
+an old agreement counts for a new note
+    sim_pair, runs: 5 / 35 / 5. pair, an agreement to an old note arrives late: a new leader lacks released records
+    pair_node: not found
+releases before the partner confirms
+    sim_pair, runs: 966 / 2,616 / 450. pair, witness restarted then lost: a new leader lacks released records
+    pair_node: seed 6: a new leader lacks released record 63
+leader calls its records stored before the sync
+    sim_pair, runs: 1 / 1 / 1. pair, a confirmation from an old term arrives late: a new leader lacks released records
+    pair_node: seed 2: a new leader lacks released record 4
+confirms records before storing them
+    sim_pair, runs: 11 / 1 / 3. pair, the leader hears nobody and then dies: a new leader lacks released records
+    pair_node: seed 6: a new leader lacks released record 170
+copies onto a different past
+    sim_pair, runs: 722 / 408 / 126. pair, a confirmation from an old term arrives late: a node threw: two leaders in one term. A disk has forgotten a vote that it had confirmed, and the two logs may differ
+    pair_node: shares a node: two leaders in one term. A disk has forgotten a vote that it had confirmed, and the two logs may differ
+keeps its own record where the leader has another
+    sim_pair, runs: 966 / 511 / 183. pair, witness restarted then lost: a node threw: two leaders in one term. A disk has forgotten a vote that it had confirmed, and the two logs may differ
+    pair_node: seed 59: two machines released different records as number 287
+follower calls records final that it lacks
+    sim_pair, runs: 1 / 1 / 1. crashed
+    pair_node: seed 1: two machines released different records as number 1
+counts a confirmation from an old term
+    sim_pair, runs: 51 / 837 / 512. pair, a confirmation from an old term arrives late: a released record was replaced
+    pair_node: not found
+takes a repeated record twice
+    sim_pair, runs: 1 / 1 / 1. pair, witness restarted then lost: a client's writes were lost, repeated or out of order
+    pair_node: seed 1: a client's record is missing, doubled or out of order
+takes a record after a lost one
+    sim_pair, runs: 2 / 1 / 1. pair, witness restarted then lost: a client's writes were lost, repeated or out of order
+    pair_node: seed 1: a client's record is missing, doubled or out of order
+does not sync at restart
+    sim_pair, runs: 11 / 1 / 31. pair, witness restarted then lost: a new leader lacks released records
+    pair_node: seed 8: a new leader lacks released record 1
+synced mark written before the sync
+    sim_pair, runs: 43 / 14 / 191. pair, a confirmation from an old term arrives late: a power cut was mistaken for damage
+    pair_node: not found
