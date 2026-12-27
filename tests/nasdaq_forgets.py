@@ -1,6 +1,6 @@
 """The gateway beside an exchange that forgets the start of its log: the real programs.
 
-    python3 tests/nasdaq_forgets.py              everything below, about four minutes
+    python3 tests/nasdaq_forgets.py              everything below, about five minutes
     python3 tests/nasdaq_forgets.py steps away   only these
     python3 tests/nasdaq_forgets.py --seed 7 --seconds 60 chaos
 
@@ -10,6 +10,8 @@
     away      two machines. A gateway that was away for too long gets the day from the other one, and
               then its machine has to lead
     new_disk  the same with a machine whose disk is new. Once so early that the log still has its first file
+    newer     the same, but the newest state of the other gateway is too old for the log of the new disk, and it
+              has to make another one
     damaged   a byte of the messages changes on the disk of one gateway, and a client wants just those
     no_sense  the newest state on the disk has a right checksum and makes no sense. The gateway goes on from
               the one before it, and does not die of the same one at every start
@@ -308,6 +310,42 @@ def new_disk(a):
     return two_ways(a, "new_disk")
 
 
+def newer(a):
+    """A machine gets a new disk, and its log then begins after the newest state of the other gateway. Nobody trades,
+    so that one saves another state only because it is asked."""
+    world, fine = World(True, a.seed, options=TWO, gate_options=OFTEN), False
+    try:
+        bots, flood = [Bot(world, user, a.seed) for user in TRADERS], Flood(world, "FLOOD", a.seed)
+        trade(world, bots, 60)
+        settle(world, bots)
+        gives = world.led()
+        i = 1 - gives
+        world.kill(world.gate, gives)
+        world.start_gate(gives, "--save-ms", 5000)  # It rests for so long after each save.
+        end = time.monotonic() + 60
+        while True:
+            flood.send(500)
+            state = world.newest_state(gives)
+            snapshot = max((int(p.name[2:22]) for p in (world.dir / str(gives)).glob("R-*.snapshot")), default=0)
+            if 0 < state < snapshot:
+                break
+            assert time.monotonic() < end, f"the newest state is never older than the newest snapshot: {state}, {snapshot}"
+        settle(world, bots)
+        before = {user: raw(world, user) for user in TRADERS}
+        world.new_disk(i)
+        assert world.newest_state(gives) == state, "it saved another one meanwhile, so nothing is shown"
+        world.start_gate(i)
+        world.wait("the gateway to have the day", lambda: world.has_the_day(i), 60)
+        assert world.newest_state(gives) > snapshot > state
+        world.whole()
+        world.kill(world.up, gives), world.kill(world.gate, gives)  # Now that machine alone.
+        same_story(world, before, i)
+        fine = True
+        return "a gateway saves its state when the other one has no use for an older one"
+    finally:
+        world.close(keep=not fine)
+
+
 def damaged(a):
     world, fine = World(True, a.seed, options=TWO, gate_options=OFTEN), False
     try:
@@ -407,7 +445,7 @@ def chaos(a):
     return f"{count['kill']} kills, {count['away']} gateways away for some seconds, {count['disk']} new disks"
 
 
-TESTS = {t.__name__: t for t in (steps, late, away, new_disk, damaged, no_sense, chaos)}
+TESTS = {t.__name__: t for t in (steps, late, away, new_disk, newer, damaged, no_sense, chaos)}
 
 
 def main():

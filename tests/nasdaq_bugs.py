@@ -150,7 +150,7 @@ def plant(programs, name, file, right, wrong):
 
 def found(box):
     if (box / "build/nasdaq_gate").exists():
-        test = ["nasdaq_forgets.py", "steps", "away", "new_disk", "damaged"] if (box / "build/safe").exists() else ["nasdaq_attack.py", "--seed", "3", "truth", "edges", "logins", "crowd"]
+        test = ["nasdaq_forgets.py", "steps", "newer", "away", "new_disk", "damaged"] if (box / "build/safe").exists() else ["nasdaq_attack.py", "--seed", "3", "truth", "edges", "logins", "crowd"]
         env = {**os.environ, "TMPDIR": str(box)}  # What a failed test leaves goes with it.
         ran = subprocess.run([sys.executable, "-B", box / "tests" / test[0], *test[1:]], capture_output=True, text=True, env=env)
         said = [x.strip() for x in ran.stderr.splitlines() if re.match(r"\w+(Error|Exception)\b", x) or x.lstrip().startswith("assert ")]
