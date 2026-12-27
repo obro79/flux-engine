@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py every_order: 76 of 82 bugs tried, 75 noticed, and by what.
+Written by tests/run_bugs.py every_order: 82 of 82 bugs tried, 78 noticed, and by what.
 
 votes twice in one term
     case 5, 844 states: two leaders in one term
@@ -341,3 +341,15 @@ begins with the older snapshot, and says it was the newest
     not found in 24,901,750 states. It needs a snapshot that has gone bad, and here none does. The older one is as good as the newer, and the log still goes on from it.
 forgets the clients' numbers together with the records
     case 12, 5,108,038 states: a client's records came out twice, not at all or out of order
+a snapshot may replace what was released
+    NOT NOTICED. not found in 24,670,914 states. WHY?
+a snapshot does not say who led before it
+    case 7, 21,959 states: a copy cannot start from its own disk
+two leaders of one term look the same
+    NOT NOTICED. not found in 24,670,914 states. WHY?
+a new part of the storage does not say who led before it
+    case 7, 21,959 states: a copy cannot start from its own disk
+a leader whose records were dropped still counts
+    case 9, 181,576 states: a copy was asked to replace a released record
+does not say that other records are in the place of forgotten ones
+    NOT NOTICED. not found in 24,670,914 states. WHY?

@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py pair: 82 of 105 bugs tried, 82 noticed, and by what.
+Written by tests/run_bugs.py pair: 105 of 105 bugs tried, 105 noticed, and by what.
 
 votes twice in one term
     sim_pair, runs: 25 / 31 / 19. pair, witness killed between two votes: two leaders in one term
@@ -213,3 +213,49 @@ a leader whose records were dropped still counts
     sim_pair, runs: 16,775 / 3,769. pair, records are forgotten: a node threw: asked to replace a released record. A disk has forgotten something that it had confirmed, and the other copy went on without it. Nobody can say which of the two logs should count
 does not say that other records are in the place of forgotten ones
     forget: also when it has forgotten those records itself
+starts on a journal with damaged synced bytes
+    power_linux.py torn: AssertionError: timed out waiting for the copy with damage to synced bytes to refuse: s. Either the disk had n
+calls every bad place in the journal damage
+    power_linux.py torn: AssertionError: pair_load: WRONG: nothing came back for too long
+does not sync at restart (2)
+    power_linux.py unsynced: AssertionError: the other copy leads without the records A released alone
+does not say that the witness is gone
+    pair.py witness: AssertionError: timed out waiting for the leader to miss the witness: pair 0: term 0 starts pair 0: started in
+forgets that the disk is blank
+    pair.py blank: AssertionError: 8 new disks had the names {0}
+does not check R at the start
+    pair.py holes: AssertionError: timed out waiting for the damage to be reported: pair 0: term 0 starts pair 0: started in term
+checks R only against itself
+    pair.py old_files: AssertionError: machine 0 differs at record 1
+keeps nothing of an old R
+    pair.py old_files: AssertionError: the old pair's records were not kept
+throws a damaged R away instead of writing it again
+    pair.py readers: AssertionError: the reader before should have 'read 100000 records, checksum 901654167\n' and said 'stopped af
+a message that is still arriving is no sign of life
+    pair.py slow_line: AssertionError: the record is sent again and again: pair 0: term 0 starts pair 0: started in term 0 with 0 rec
+does not say that a message is arriving
+    pair.py slow_line: AssertionError: timed out waiting for the new disk to be filled: pair 0: term 0 starts pair 0: started in term
+uses a message with a wrong checksum
+    pair.py refusals: AssertionError: timed out waiting for a wrong checksum to be refused: pair 0: term 0 starts pair 0: started in
+waits for as much as a wrong length says
+    pair.py altered: AssertionError: timed out waiting for wrong bit 20 to be noticed: pair 0: term 0 starts pair 0: started in ter
+two programs may own one journal
+    pair.py refusals: AssertionError: a second program took the same journal: pair: another recorder owns this log
+a witness that lost its votes may vote again
+    pair.py refusals: AssertionError: a witness without its votes was let in: it runs: pair 2: started in term 0 with 0 records pair
+does not say that a disk is blank
+    pair.py refusals: AssertionError: timed out waiting for the word BLANK DISK: 0: refused a message from node ?: it runs version 4
+does not say that nothing is released
+    pair.py refusals: AssertionError: timed out waiting for the words RELEASING NOTHING: this is version 3. Hung up pair 0: refused
+one name for the new disks of all starts
+    pair.py blank: AssertionError: 8 new disks had the names {1}
+refuses without a word
+    pair.py big: AssertionError: a record was refused without a word: pair 0: term 0 starts pair 0: started in term 0 with 0 re
+says every time that it refused something
+    pair.py big: AssertionError: in 4 s it said 17 times that it refused something
+forgets at a restart what it had released
+    pair.py lied: TimeoutExpired: Command build/pair'),
+does not look at the version
+    pair.py refusals: AssertionError: timed out waiting for another version to be refused: pair 0: term 0 starts pair 0: started in
+no message over 4 MB
+    pair.py big: TimeoutExpired: Command build/pair_lo

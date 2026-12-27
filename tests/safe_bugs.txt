@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py safe: 55 of 76 bugs tried, 55 noticed, and by what.
+Written by tests/run_bugs.py safe: 66 of 76 bugs tried, 66 noticed, and by what.
 
 tells what is not released yet
     safe, an old leader goes on talking, run 1: a released record was replaced
@@ -82,6 +82,30 @@ keeps what only a later part of a snapshot had, though the log lost it
     feed, the log loses its end while a snapshot is on its way, run 189: a follower's book is wrong
 goes on when a command could not be stored
     feed, run 6: a receiver heard of a change that is not in the log
+answers before the disk has it
+    power_linux.py power: AssertionError: timed out waiting for an answer from a new leader: pair 0: term 0 starts
+    safe 0: started with 0 records, 0 of them
+after a restart, uses a journal that was not synced
+    safe.py no_power: AssertionError: timed out waiting for both to say that they are blank:  yet, or what it stored last was damaged since
+    pair: the re
+answers about prices for any session
+    safe.py cut: AssertionError: the machine that follows answered a question about prices: b'PKT2\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\
+hangs up on a trader whose login is on its way
+    safe.py cut: AssertionError: the exchange hung up
+hangs up without saying why
+    safe.py cut: AssertionError: the exchange hung up
+prices carry the time now, for real
+    safe.py cut: AssertionError: an old leader called its prices fresh after another one won
+the released log starts again from nothing
+    safe.py cut: AssertionError: the leader does not answer about prices
+keeps a connection that is not logged in
+    safe.py cut: TimeoutError: timed out
+prices on one line only
+    safe.py cut: ValueError: not enough values to unpack (expected 2, got 1)
+a synced journal still counts as not synced
+    safe.py synced: AssertionError: timed out waiting for an answer from a new leader: wrong: record 1 is not the one in the journal. Wrote it again f
+a second start changes the folder before it is refused
+    safe.py synced: AssertionError: timed out waiting for an answer from a new leader: wrong: record 1 is not the one in the journal. Wrote it again f
 deletes nothing of the released log
     shelf: the log goes up to where the older snapshot needs it
 deletes what the older snapshot needs of the released log
