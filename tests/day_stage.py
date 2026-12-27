@@ -295,16 +295,18 @@ def slow():
     healed, asked, patience = runs.HEALED, 1000, 1  # A scenario can not ask for more than 1000.
     try:
         runs.HEALED = 0  # So a second of patience is left.
-        for length in (600, 1800, 3600):
+        for length in (600, 1800, 3600, 7200):
             result, said = play("", head=HEAD.replace("14 s", f"{length} s").replace("speed 1", f"speed {asked}"))
-            speed, used = result["speed"], result["used"]
-            if result["why"] or speed["seconds"] > length / asked + patience:
+            speed, used, enough = result["speed"], result["used"], length / asked + patience
+            # The runner may have more to say, such as that its own player was late with some orders. That is no reason to
+            # stop here: the day was then still too short to show anything.
+            assert "still waits" not in " ".join(result["why"]) and result["answered"] == result["judge"]["lines"], result["why"]
+            assert result["lost"] == 0 and result["judge"]["word"] in (runs.KEPT, runs.STOPPED), result["judge"]
+            if speed["seconds"] > enough:
                 break
     finally:
         runs.HEALED = healed
-    assert "still waits" not in " ".join(result["why"]) and result["answered"] == result["judge"]["lines"], result["why"]
-    assert result["lost"] == 0 and result["judge"]["word"] in (runs.KEPT, runs.STOPPED), result["judge"]
-    assert speed["asked"] == asked and speed["seconds"] > length / asked + patience, speed
+    assert speed["asked"] == asked and speed["seconds"] > enough, (length, speed, result["why"])
     assert abs(speed["reached"] - length / speed["seconds"]) < 0.1 * speed["reached"], speed  # It says how fast the day really went.
     need = float(said.split("may need ")[1].split()[0]) * 1000
     assert "reached" in said and need / 4 < used["disk_mb"] < need, f"{used['disk_mb']} MB, and {need} were worked out"
