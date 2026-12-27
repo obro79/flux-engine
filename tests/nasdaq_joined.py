@@ -355,9 +355,12 @@ def file_of(state):
 
 def first_number(w, i):
     """Of the first record that the log of machine i has."""
-    first = min((w.dir / str(i)).glob("[VR]-????????.log"))
-    with first.open("rb") as f:
-        return int.from_bytes(f.read(16)[8:], "little")
+    while True:
+        try:
+            with min((w.dir / str(i)).glob("[VR]-????????.log")).open("rb") as f:
+                return int.from_bytes(f.read(16)[8:], "little")
+        except FileNotFoundError:  # It was deleted while we looked, so another one is the first now.
+            pass
 
 
 def bounds(w, i):

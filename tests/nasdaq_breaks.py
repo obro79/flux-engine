@@ -363,6 +363,16 @@ def slow_copy(a):
         world.close()
 
 
+def newest_written(folder):
+    """The number of the file of the log that is written now. Those made ahead are all zeros, and an old one can go while we look."""
+    newest = 0
+    for p in folder.glob("V-????????.log"):
+        with contextlib.suppress(FileNotFoundError), p.open("rb") as f:
+            if f.read(8) not in (b"", bytes(8)):
+                newest = max(newest, int(p.name[2:10]))
+    return newest
+
+
 def beside(a):
     world = World(True, a.seed, options=TWO, gate_options=OFTEN)
     try:
@@ -452,7 +462,7 @@ def flood(a, clients=4, count=30_000_000, keep=64):
         began, worst = time.monotonic(), 0
         try:
             while any(p.poll() is None for p in load) and time.monotonic() - began < 150:
-                last = max(int(p.name[2:10]) for p in (world.dir / "0").glob("V-????????.log") if p.stat().st_size and p.open("rb").read(8) != bytes(8))
+                last = newest_written(world.dir / "0")
                 open_ = subprocess.run(["lsof", "-p", str(world.gate[0].pid), "-Fn"], capture_output=True, text=True).stdout
                 reads = [int(x.rsplit("V-", 1)[1][:8]) for x in open_.splitlines() if "/V-" in x and x.endswith(".log")]
                 behind = last - min(reads, default=last)

@@ -224,9 +224,12 @@ def too_far_behind(world, flood, i):
 
 
 def first_record(world, i):
-    files = sorted((world.dir / str(i)).glob("R-????????.log"))
-    with files[0].open("rb") as f:
-        return int.from_bytes(f.read(16)[8:], "little")
+    while True:
+        try:
+            with min((world.dir / str(i)).glob("R-????????.log")).open("rb") as f:
+                return int.from_bytes(f.read(16)[8:], "little")
+        except FileNotFoundError:  # It was deleted while we looked, so another one is the first now.
+            pass
 
 
 def two_ways(a, name):

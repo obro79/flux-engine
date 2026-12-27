@@ -69,6 +69,14 @@ class Machines(World):
     def files(self, i):
         return sorted(p for p in (self.dir / str(i)).glob("R-????????.log"))
 
+    def megabytes(self, i):
+        """Of the log. An old file can be deleted while we look, and then it counts no more."""
+        size = 0
+        for p in self.files(i):
+            with contextlib.suppress(FileNotFoundError):
+                size += p.stat().st_size
+        return size >> 20
+
     def newest_file(self, i):
         """The number of the one that is written now. Three more are made ahead, and are all zeros."""
         for p in reversed(self.files(i)):
@@ -465,7 +473,7 @@ def many(a, enough=20):
             trade(world, t.bots, 5)
             for i in (0, 1):
                 world.wait(f"the gateway of machine {i} to keep up", lambda i=i: world.newest_file(i) - world.reads(i) <= 3, 60)
-                log = sum(p.stat().st_size for p in world.files(i)) >> 20
+                log = world.megabytes(i)
                 assert log <= 12 + 14, f"{log} MB of log on machine {i}"
                 assert len(list(world.streams(i).glob("state-*"))) <= 3, f"machine {i} keeps old states"
         for p in senders:
