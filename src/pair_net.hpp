@@ -100,6 +100,7 @@ class Outside : public World {
     for (auto& a : accepted_) add(*a);
     i64 wait = std::clamp<i64>((due_ - now() + 999'999) / 1'000'000, 0, most);
     if (poll(fds.data(), nfds_t(fds.size()), int(wait)) < 0 && errno != EINTR) fail("poll");
+    look_at_the_clock(std::max(seen_, due_));  // Waiting until then was meant.
     for (size_t i = 1; i < fds.size(); i++) {
       if (fds[i].revents & POLLOUT) links[i]->push();
       if (fds[i].revents & ~POLLOUT) read(*links[i], node);
@@ -109,6 +110,7 @@ class Outside : public World {
     // Timers come after every waiting message, so a burst becomes one batch.
     if (now() >= due_) due_ = INT64_MAX, node.wake(*this);
     journal_.write_out();
+    look_at_the_clock(seen_);
   }
   // Says that something was refused. The sender tries again and again, so at most
   // one line a second, whoever it is about.
@@ -124,6 +126,12 @@ class Outside : public World {
     Link link;
     i64 dialed = 0, heard = 0;
   };
+  // The disk above says it for itself, but a write can wait for the disk too, or the machine gave us
+  // no time. From outside all of that looks like a slow pair.
+  void look_at_the_clock(i64 since) {
+    seen_ = now();
+    if (i64 late = seen_ - since; late > 100'000'000) fprintf(stderr, "pair %u: stood still for %lld ms\n", me_, (long long)(late / 1'000'000));
+  }
   void dial() {
     i64 t = now();
     for (NodeId i = 0; i < 3; i++) {
@@ -214,7 +222,7 @@ class Outside : public World {
   int listener_;
   Peer peer_[3];
   std::vector<std::unique_ptr<Link>> accepted_;
-  i64 due_ = INT64_MAX;
+  i64 due_ = INT64_MAX, seen_ = now_ns();
   i64 complained_ = 0;
   u64 unsaid_ = 0;
 };
