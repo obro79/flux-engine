@@ -159,6 +159,12 @@ class Sim : World {
     for (size_t i = 0; i < hit_.size(); i++) c.faults[faults_[i].what] += hit_[i];
     return c;
   }
+  // How far clocks were set back so far, all together. An alarm can wait for that much longer.
+  i64 set_back() const {
+    i64 sum = 0;
+    for (size_t i = 0; i < hit_.size(); i++) sum += hit_[i] && faults_[i].what == Jump ? std::max<i64>(0, -faults_[i].amount) : 0;
+    return sum;
+  }
   u64 most_events = 2'000'000;
   std::function<void(NodeId)> before_loss;  // A last look at the storage of a machine about to lose some.
   std::function<std::string(std::string_view)> describe;  // Turns a message into words for the trace.
