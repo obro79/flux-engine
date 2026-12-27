@@ -1,0 +1,118 @@
+Written by tests/run_bugs.py snapshot: 58 of 69 bugs tried, 58 noticed, and by what.
+
+orders at a price are written newest first
+    snapshot: tests/snapshot.cpp:39: jumped->state() == state (seed 1)
+forgets how much of an order has traded
+    snapshot: tests/snapshot.cpp:39: jumped->state() == state (seed 1)
+forgets which orders are post-only
+    snapshot: tests/snapshot.cpp:39: jumped->state() == state (seed 1)
+the newest time is left out
+    snapshot: tests/snapshot.cpp:87: w1.out == w2.out && w1.log == w2.log (seed 2)
+the number of the next change is left out
+    snapshot: tests/snapshot.cpp:35: jumped->state() == state && snapshot::state_of(*live) == snapshot::state_of(whole.venue) (seed 1)
+who may trade is left out
+    snapshot: tests/snapshot.cpp:35: jumped->state() == state && snapshot::state_of(*live) == snapshot::state_of(whole.venue) (seed 1)
+who was replaced is left out
+    snapshot: tests/snapshot.cpp:87: w1.out == w2.out && w1.log == w2.log (seed 2)
+the count of forgotten reports is left out
+    snapshot: tests/snapshot.cpp:35: jumped->state() == state && snapshot::state_of(*live) == snapshot::state_of(whole.venue) (seed 1)
+the session of the last forgotten report is not known
+    snapshot: tests/snapshot.cpp:55: some.session_of(some.forgotten()) == every.session_of(some.forgotten()) (seed 1)
+keeps one report too few
+    snapshot: tests/snapshot.cpp:53: some.size() == every.size() && some.forgotten() == every.size() - std::min<u64>(every.size(), choice.reports) (seed 1)
+lets a trader in whose next report is gone
+    feed: tests/feed.cpp:960: heard.size() == 1 && heard[0].what == What::Refused && heard[0].why == Why::UnknownReport (seed 1)
+steps over reports that are gone
+    feed: tests/feed.cpp:1077: heard.size() == 2 && heard[1].what == What::Refused && heard[1].why == Why::UnknownReport && heard[1].qty == 257 (seed 1)
+a trader far behind gets only slices
+    feed: tests/feed.cpp:1069: more(400).size() == 400 && more(600).size() == 600 (seed 1)
+which changes are held is left out
+    snapshot:   what():  a snapshot is shorter than it should be
+answers with a change it no longer has
+    snapshot: tests/snapshot.cpp:90: range && last >= std::bit_ceil(choice.changes) && first <= last - std::bit_ceil(choice.changes) ? w1.out.back().second[offsetof
+the log is not on the disk before the snapshot
+    snapshot_files: tests/snapshot_files.cpp:116: from ? good != there.rend() && from->at.seq == *good : good == there.rend() (seed 2)
+the snapshot is not on the disk before its name
+    snapshot_files: seed 1: log V: file 1 is missing or cannot be read (record 0)
+written under its real name
+    snapshot_files: tests/snapshot_files.cpp:271: snapshot::all(m.dir, 'V').empty() (seed 1)
+only the newest is kept
+    snapshot_files: tests/snapshot_files.cpp:328: (snapshot::all(m.dir, 'V') == Numbers{3 * kFile, 4 * kFile}) && log_files(m.dir, 'V').front() == 3 (seed 1)
+deletes what the older one needs
+    snapshot_files: tests/snapshot_files.cpp:274: snapshot::all(m.dir, 'V').size() == 1 && log_files(m.dir, 'V').front() == 1 (seed 1)
+deletes what the repair service reads
+    snapshot_files: tests/snapshot_files.cpp:162: log_files(dir, 'V').front() <= std::max(first, repair) (seed 1)
+deletes while another program reads
+    snapshot_files: tests/snapshot_files.cpp:323: snapshot::all(m.dir, 'V').size() == 4 && log_files(m.dir, 'V').front() == 1 (seed 1)
+deletes log files unasked
+    snapshot_files: tests/snapshot_files.cpp:159: choice.delete_logs || !log_deleted (seed 2)
+no check for damage
+    snapshot_files: tests/snapshot_files.cpp:116: from ? good != there.rend() && from->at.seq == *good : good == there.rend() (seed 1)
+no check that it belongs to the log
+    snapshot_files: seed 1: log V: was cut or replaced. The last record read is gone (record 1364)
+its place is one record too far
+    snapshot_files: tests/snapshot_files.cpp:394: snapshot::newest(m.dir, 'V') (seed 1)
+the same one again counts as two
+    snapshot_files: seed 1: log V: file 1 is missing or cannot be read (record 0)
+gives up after a bad one
+    snapshot_files: seed 1: log V: file 1 is missing or cannot be read (record 0)
+only the first 64 traders
+    snapshot: tests/snapshot.cpp:128: w1.out == w2.out && jumped.venue.logged_in(16, c) == (name != kName) (seed 25)
+program names are cut to 32 bits
+    snapshot: tests/snapshot.cpp:129: w1.log.empty() && w2.log.empty() (seed 25)
+prices are cut to 16 bits
+    snapshot: tests/snapshot.cpp:123: whole.state() == jumped.state() (seed 25)
+only the low byte of what has traded
+    snapshot: tests/snapshot.cpp:123: whole.state() == jumped.state() (seed 25)
+repair answers under an old name
+    snapshot: tests/snapshot.cpp:116: w2.out.empty() (seed 25)
+keeps what an earlier run was told to keep
+    snapshot: tests/snapshot.cpp:68: read_back.state() == replayed.state() (seed 1)
+a failed snapshot counts
+    snapshot_files: tests/snapshot_files.cpp:342: snapshot::all(m.dir, 'V') == left && log_files(m.dir, 'V').front() == first && !fs::exists(snapshot::path_of(m.dir, 'V',
+a failed snapshot keeps its room
+    snapshot_files: tests/snapshot_files.cpp:342: snapshot::all(m.dir, 'V') == left && log_files(m.dir, 'V').front() == first && !fs::exists(snapshot::path_of(m.dir, 'V',
+reads what another version wrote
+    snapshot_files: tests/snapshot_files.cpp:401: !snapshot::newest(m.dir, 'V') (seed 1)
+the new name is not on the disk
+    snapshot_files: seed 1: log V: file 1 is missing or cannot be read (record 0)
+no pause between two snapshots
+    snapshot_files: tests/snapshot_files.cpp:361: saves && saves <= most (seed 1)
+falls behind if saving is slow
+    snapshot_files: tests/snapshot_files.cpp:361: saves && saves <= most (seed 1)
+old files only go after a new snapshot
+    snapshot_files: tests/snapshot_files.cpp:328: (snapshot::all(m.dir, 'V') == Numbers{3 * kFile, 4 * kFile}) && log_files(m.dir, 'V').front() == 3 (seed 1)
+after a restart old files only go after a new snapshot
+    snapshot_files: tests/snapshot_files.cpp:328: (snapshot::all(m.dir, 'V') == Numbers{3 * kFile, 4 * kFile}) && log_files(m.dir, 'V').front() == 3 (seed 1)
+a hole far back is not found
+    snapshot_files: tests/snapshot_files.cpp:307: known->at.seq == snapshots * kFile && log.seq() == left && log.damage().empty() == (left == m.truth.size()) (seed 1)
+damage before the snapshot cuts the log
+    snapshot_files: tests/snapshot_files.cpp:307: known->at.seq == snapshots * kFile && log.seq() == left && log.damage().empty() == (left == m.truth.size()) (seed 1)
+goes on without reports unasked
+    feed: tests/feed.cpp:985: why == "the exchange no longer keeps reports 1 to 500 of this trader" && !stops.ready() (seed 1)
+a program that has traded goes on without reports
+    feed: tests/feed.cpp:93: first == seen() + 1 && last >= first && !ready() (seed 14)
+forgets which stock an order is for
+    snapshot: tests/snapshot.cpp:39: jumped->state() == state (seed 1)
+goes on from the last part and not from the first
+    feed: tests/feed.cpp:728: books_of(feed) == books_of(venue.book()) (seed 1)
+calls the books good before they have caught up with the last part
+    feed: tests/feed.cpp:791: h.kind == Pack::AskRange && h.first == 51 (seed 1)
+forgets how many orders wait at a price
+    feed: tests/feed.cpp:728: books_of(feed) == books_of(venue.book()) (seed 1)
+takes a part that it did not ask for
+    feed: tests/feed.cpp:727: snapshots == 1 + gone && parts.size() == 5 && venue.book().levels() > 4 * kMaxAsk (seed 1)
+the first part is called the last
+    feed: tests/feed.cpp:727: snapshots == 1 + gone && parts.size() == 5 && venue.book().levels() > 4 * kMaxAsk (seed 1)
+each part begins with the last price of the one before
+    feed: tests/feed.cpp:750: feed.next() == 11 && feed.best(2, 0) == 500 && !feed.good() (seed 1)
+a part has no end
+    feed: tests/feed.cpp:718: h.count <= kMaxAsk (seed 1)
+reads a log from before there were stocks
+    feed: tests/feed.cpp:879: refuses([&] { command_in(r, reinterpret_cast<const char*>(&old)); }).find("before there were stocks") != std::string::npos (seed 1
+keeps what only a later part of the snapshot had
+    feed: tests/feed.cpp:754: !feed.good() && !c.out.empty() (seed 1)
+a book counts as whole before the changes up to its newest part are in it
+    feed: tests/feed.cpp:857: books_of(feed) == at->second (seed 1)
+room for each order only once
+    snapshot_files: seed 15: log V: file 1 is missing or cannot be read (record 0)

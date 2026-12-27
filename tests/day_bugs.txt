@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py day: 3 of 35 bugs tried, 3 noticed, and by what.
+Written by tests/run_bugs.py day: 35 of 35 bugs tried, 35 noticed, and by what.
 
 the newest order trades first
     day_rules: day_rules.cpp:91: day.count(Ours) == 0 && day.count(MovedWrong) == 0 && day.not_done == 0
@@ -6,3 +6,67 @@ the core gives a smaller order a new place
     day_rules: day_rules.cpp:90: day.compare() == ""
 a replaced order keeps its place
     day_rules: day_rules.cpp:90: day.compare() == ""
+what traded already is forgotten
+    day_rules: day_rules.cpp:91: day.count(Ours) == 0 && day.count(MovedWrong) == 0 && day.not_done == 0
+orders are not held back in a halt
+    day_rules: day_rules.cpp:223: s.day.resting() == 3
+an order out of line keeps its shares
+    day_rules: day_rules.cpp:90: day.compare() == ""
+an order out of line is left out
+    day_rules: day_rules.cpp:183: s.day.count(Different) == 2 && s.day.count(Same) == 3
+an older order at the same price is no reason
+    day_rules: day_rules.cpp:91: day.count(Ours) == 0 && day.count(MovedWrong) == 0 && day.not_done == 0
+the limit is that of the best price
+    day_rules: day_rules.cpp:90: day.compare() == ""
+an order of another stock is taken
+    day_rules: day_rules.cpp:418: refused([&](Small& s) { two(s), s.trade(1, 1); })
+the name of the stock is not looked at
+    day_rules: day_rules.cpp:426: refused([&](Small& s) { two(s); auto a = itch::make<itch::AddOrder>(1, s.now); a.order = 2, a.side = 'B', a.shares = 100, a.stock = "DEF", a.price = kDollar; s.give(a); })
+an unknown stock is passed over
+    day_rules: day_rules.cpp:432: refused([](Small& s) { s.stock = 0, s.trade(1, 1); })
+one order takes from two stocks
+    wild 1: day check says 1: day: at 09:03:00.000177138 AAAA: our book has 50 orders and Nasdaq's 50, or they are not the same ones
+one order buys and sells
+    day_rules: day_rules.cpp:90: day.compare() == ""
+one order trades twice with the same one
+    day_rules: day_rules.cpp:91: day.count(Ours) == 0 && day.count(MovedWrong) == 0 && day.not_done == 0
+two times are one order
+    day_rules: day_rules.cpp:159: s.day.count(Same) == 3 && s.found.empty() && t.lines.size() == 8
+the books are never different
+    day_rules: day_rules.cpp:346: s.day.compare() != ""
+an order that our core lacks is passed over
+    day_rules: day_rules.cpp:380: s.day.resting() == 0 && s.day.compare() != ""
+the core's order is not looked at
+    day_rules: day_rules.cpp:348: s.day.count(Same) == 0 && s.day.count(Different) == 2 && s.day.count(Ours) == 2 && s.found[0].cause == Ours
+the core's shares are not looked at
+    day_rules: day_rules.cpp:355: s.day.count(Same) == 0 && s.day.count(Ours) == 1
+a refused order is no fault
+    day_rules: day_rules.cpp:370: s.day.count(MovedWrong, 'A') == 1 && s.day.compare() != ""
+first in line, but held back, is called out of line
+    day_rules: day_rules.cpp:246: s.found.size() == 2 && s.found[0].cause == Crossed && s.found[1].cause == Older && s.day.count(Same) == 2
+the core's fault makes Nasdaq right
+    day_rules: day_rules.cpp:361: s.found.size() == 1 && s.found[0].cause == Older && s.day.count(Ours) == 0 && s.day.not_done == 1
+a halt of this market is passed over
+    day_rules: day_rules.cpp:270: s.day.count(Same) == 1 && s.day.count(HeldHalt) == 1 && s.day.count(WhileHalted) == 1 && s.day.resting() == 1
+the wait does not end with a trade
+    wild 1: (program, model) {'the same, at a price with parts of a cent': (225, 226), 'DIFFERENT': (205, 204), 'our book did the same': (1725, 1743), 'the same, at a price with parts of a cent ': (552, 559), 'held back: bids met asks': (119, 94)}
+the wait does not end with a replacement
+    day_rules: day_rules.cpp:284: s.day.resting() == s.day.waiting()
+broken trades are called hidden ones
+    day_rules: day_rules.cpp:320: s.day.count(Hidden, 'P') == 1 && s.day.count(CrossTotal, 'Q') == 2 && s.day.count(Broken, 'B') == 1
+a trade in a cross is judged
+    day_rules: day_rules.cpp:226: s.day.count(HeldHalt) == 4 && s.day.count(InCross) == 2 && s.day.count(Same) == 3 && s.found.empty()
+a tape goes back in time
+    day_rules: day_rules.cpp:109: l.due >= due && l.want == want
+a cut starts one message late
+    the cut has [(0, 0, 50000, 100, 0, 0, 1, 1, 3, 1), (0, 0, 50000, 100, 0, 0, 1, 1, 3, 1), (36059999999999, 0, 50000, 100, 0, 0, 1, 1, 3, 1)]
+a cut with nothing in it is written
+    an empty tape: ['--from', '09:10']
+the first sentence is always 100%
+    it says [('2787', '100.00')], and it is 2751 of 2787
+the second sentence is always 100%
+    it says [('2751', '100.00')], and it is 539 of 2751
+a fault of our core is a success
+    a wrong core is not told
+a check of nothing is a success
+    a day without trades is no success:
