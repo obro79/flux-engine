@@ -492,6 +492,7 @@ class Rig:
                 p.kill()
                 p.wait()
         self.follower.over = self.archive.over = True
+        self.archive.join()  # It works in the folder that goes away below.
         for t in self.crowd:
             t.count = 0
         for p in self.proxy.values():

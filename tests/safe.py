@@ -229,6 +229,17 @@ def narrow(rig, rnd):
     assert min(newest) > 0, "a machine took no snapshot"
     rig.signal(rig.led_agreed(), KILL)  # And both can start with what they have.
     rig.rest(1)
+    before = count()
+    rig.heal()
+    rig.wait("an answer while the other machine comes back", lambda: count() > before)
+    # The leader holds at most 28 MB for the other one, and our three traders alone fill that in some seconds. A
+    # computer that takes as long to read a snapshot needs the next one then, again and again (DESIGN.md, weak
+    # places). That is not the question here, so now everybody comes to an end.
+    while rig.loads:
+        rig.loads[-1].kill()
+        rig.loads.pop().wait()
+    for t in rig.crowd:
+        t.count = len(t.asked) + 200
     return rig.finish()
 
 
