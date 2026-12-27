@@ -9,6 +9,8 @@
     asked     the other gateway needs a newer state than there is. It is made once, and has all of the log
     spoiled   a byte of the messages changes on the disk of the only gateway. It makes them again from the log, and tells the right ones
     gap       the gateway stands still until the log has lost what it reads next. It says so and begins again, and does not end
+    hole      two machines. A gateway is away, and a record that it has not read yet is damaged in its log. Its own state only leads
+              there, again and again. So it has to get a newer one from the other gateway
     another   the log is taken away and another one is there, that begins later. The gateway goes on with that one
     rested    nobody trades for a while after a state was saved, and then the log grows by more than --keep-mb. The gateway has to
               save meanwhile: whether it may does not depend on how long it was quiet before. Then it is killed, and must go on
@@ -273,6 +275,35 @@ def gap(a):
         return f"it was in file {file}, and the log began with {w.log_begins(0)}. It began again, and said why it stays closed"
 
 
+def hole(a):
+    with world(True, a.seed, options=TWO, gate_options=OFTEN) as w:
+        bots = [Bot(w, user, a.seed) for user in TRADERS]
+        trade(w, bots, 40)
+        w.whole()
+        i = 1 - w.led()  # The clients need the gateway of the other one meanwhile.
+        within(60, "no state", lambda: w.newest_state(i) or w.native_flood(FILE // 2))
+        w.away[i] = float("inf")  # Nobody starts it again before we do.
+        w.kill(w.gate, i)
+        file = w.file_of_state(i) + 1  # Its state goes on from there or from just before it.
+        within(60, "the other gateway has no state from after that file", lambda: w.file_of_state(1 - i) > file or w.native_flood(FILE // 2))
+        w.whole()
+        trade(w, bots, 40)  # The load is in a stock that is not in ITCH here. So these are the messages from after the bad record.
+        settle(w, bots)
+        assert w.log_begins(i) < file, "the log has forgotten where its state goes on, so this test looks at nothing"
+        with (w.dir / str(i) / f"R-{file:08}.log").open("r+b") as f:
+            f.seek(1 << 18)
+            some = f.read(1000)
+            f.seek(1 << 18)
+            f.write(bytes(b ^ 1 for b in some))
+        w.start_gate(i)
+        name, count = w.listener.session, w.listener.next - 1
+        within(20, "it comes to the same bad record again and again:", lambda: w.has_the_day(i, count), lambda: f"{w.said(i).count('It starts again')} times")
+        assert "the log can not be read on from here. It starts again" in w.said(i), "it never came to the bad record, so this test looked at nothing"
+        settle(w, bots)
+        assert ask_all(w, i, name, count) == ask_all(w, 1 - i, name, count), "the two machines tell the public different things"
+        return f"file {file} is damaged, and the gateway went on after it with a state of the other one"
+
+
 def another(a):
     """Two machines with one exchange each. The log of the second begins as that of the first and is longer. Then the first gets it."""
     with world(False, a.seed, options=ONE, gate_options=OFTEN) as w:
@@ -406,7 +437,7 @@ def room_two(a):
         return keeps_so_much(w)
 
 
-TESTS = {t.__name__: t for t in (saves, unsaved, asked, spoiled, gap, another, rested, room, room_two)}
+TESTS = {t.__name__: t for t in (saves, unsaved, asked, spoiled, gap, hole, another, rested, room, room_two)}
 
 
 def main():

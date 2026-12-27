@@ -118,15 +118,15 @@ class World(Exchange):
     def newest_state(self, i):
         return max((int(p.name[6:]) for p in self.streams(i).glob("state-*")), default=0)
 
-    def has_the_day(self, i):
-        """Whether the gateway of machine i answers questions about the first message."""
+    def has_the_day(self, i, number=1):
+        """Whether the gateway of machine i answers questions about the first message, or about this one."""
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.bind(("127.0.0.1", 0))
             s.settimeout(0.2)
-            ask = dict(session=self.listener.session, sequence_number=1, requested_message_count=1)
+            ask = dict(session=self.listener.session, sequence_number=number, requested_message_count=1)
             s.sendto(encode("mold", "Request Packet", ask), ("127.0.0.1", self.asks[i]))
             try:
-                return decode("mold", s.recv(65536), "Downstream Packet")[1]["sequence_number"] == 1
+                return decode("mold", s.recv(65536), "Downstream Packet")[1]["sequence_number"] == number
             except TimeoutError:
                 return False
 

@@ -67,7 +67,7 @@ LIVE = [
     ("unsaved", "forces the new log file onto the disk and not the full one", MAIN, "save(before, before.file);", "save(before, log.place().file);"),
     ("asked", "saves again and again after the other gateway asked once", MAIN, "sockets), giver.save = false;", "sockets);"),
     ("asked", "a state for the other gateway waits for the end of a log file", MAIN, "if (giver.save) save(log.place(), 0);", ""),
-    ("spoiled", "goes back to its own state after it was of no use", MAIN, "for (bool again = false;; again = true) try {", "for (bool again = false;;) try {"),
+    ("hole", "goes back to its own state after it was of no use", MAIN, "for (bool again = false;; again = true) try {", "for (bool again = false;;) try {"),
     ("room", "one file more of the log stays than was asked for", SNAP, "    if (bytes <= keep) return;\n", "    if (bytes <= keep + size) return;\n"),
     ("room", "a single exchange takes the megabytes for kilobytes", VENUE_MAIN, 'u64(args.num("keep-mb")) << 20', 'u64(args.num("keep-mb")) << 10'),
     ("room_two", "a machine of two takes the megabytes for kilobytes", SAFE_MAIN, 'u64(a.num("keep-mb")) << 20', 'u64(a.num("keep-mb")) << 10'),
