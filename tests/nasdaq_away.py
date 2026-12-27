@@ -28,6 +28,7 @@ import random
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import threading
 import time
@@ -581,10 +582,15 @@ def damaged(a):
         name, count = world.listener.session, world.listener.next - 1
         day = ask_all(world, 0, name, count)
         assert day == ask_all(world, 1, name, count)
-        size, apart = min((world.streams(i) / "messages").stat().st_size for i in (0, 1)), 30_000  # No block is so large.
+        # Every block that the newest state of both names is bad on one of them. After the head of 44 bytes a state has their
+        # number, and for each its place, size and checksum.
+        states = [max(world.streams(i).glob("state-*")).read_bytes() for i in (0, 1)]
+        blocks = min((list(struct.iter_unpack("<QII", s[52 : 52 + 16 * int.from_bytes(s[44:52], "little")])) for s in states), key=len)
+        assert len(blocks) > 20
         for i in (0, 1):
             with (world.streams(i) / "messages").open("r+b") as f:
-                for at in range(1000 + i * apart, size, 2 * apart):
+                for at, size, _ in blocks[i::2]:
+                    at += t.rnd.randrange(size)
                     f.seek(at)
                     byte = f.read(1)
                     f.seek(at)
@@ -614,7 +620,7 @@ def damaged(a):
         world.whole()
         t.leads_alone(world.led(), before)
         t.all_the_same()
-        return f"{size // apart} bad places on two disks, and nobody was told one"
+        return f"{len(blocks)} blocks, each bad on one of two disks, and nobody was told a bad one"
 
 
 TESTS = {t.__name__: t for t in (limit, quiet, giver, dies, expired, empty, many, gates, lost, file, damaged)}
