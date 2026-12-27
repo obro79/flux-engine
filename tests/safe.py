@@ -63,13 +63,13 @@ def manners(rig):
     s = venue.call(rig.ports[i])
     s.sendall(venue.command(venue.LOGIN, 0, 77, program=5))
     assert venue.hear(s).what == venue.WELCOME
-    assert rig.follower.asked_of(rig.repair[i]), "the leader does not answer about prices"
+    assert rig.follower.asked_of([rig.repair[i]]), "the leader does not answer about prices"
     i = 1 - i
     s = venue.call(rig.ports[i])
     s.settimeout(2)  # It closes silent connections after five.
     s.sendall(venue.command(venue.LOGIN, 0, 77))
     assert venue.hear(s).why == venue.NOT_LOGGED_IN and venue.gone(s)
-    before = rig.follower.asked_of(rig.repair[i])
+    before = rig.follower.asked_of([rig.repair[i]])
     assert before is None, f"the machine that follows answered a question about prices: {before}"
 
 

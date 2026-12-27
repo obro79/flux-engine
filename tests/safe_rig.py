@@ -160,18 +160,24 @@ class Follower(threading.Thread):
                 self.next += 1
 
     def ask(self):
-        """Asks both machines at once for the first hole. Only the one that leads answers. One after the other, it
-        waited 0.1 s for the wrong one, and after a takeover under full load the right one had by then forgotten."""
+        """Asks both machines for the first hole. Only the one that leads answers."""
         self.asked += 1
         count = 1
         while count < 4096 and self.next + count <= self.newest and self.next + count not in self.changes:
             count += 1
+        if answer := self.asked_of(self.repair_ports, self.next, count):
+            self.take(answer, False)
+
+    def asked_of(self, ports, first=1, count=1):
+        """What the first of these machines to answer says when asked for some changes, or None. All at once: one
+        after the other, we waited 0.1 s for the wrong one, and after a takeover under full load the right one had
+        by then forgotten."""
         asked, answer, end = [], None, time.monotonic() + 0.1
         try:
-            for port in self.repair_ports:
+            for port in ports:
                 with contextlib.suppress(OSError):
                     asked.append(s := socket.create_connection(("127.0.0.1", port), 0.05))
-                    s.sendall(venue.question(ASK_RANGE, self.next, count, self.session))
+                    s.sendall(venue.question(ASK_RANGE, first, count, self.session))
             while asked and not answer and time.monotonic() < end:
                 for s in select.select(asked, [], [], 0.01)[0]:
                     asked.remove(s)
@@ -181,17 +187,7 @@ class Follower(threading.Thread):
         finally:
             for s in asked:
                 s.close()
-        if answer:
-            self.take(answer, False)
-
-    def asked_of(self, port, first=1, count=1):
-        """What one machine answers when asked for some changes, or None."""
-        try:
-            with socket.create_connection(("127.0.0.1", port), 0.05) as s:
-                s.settimeout(0.1)
-                return venue.ask(s, venue.question(ASK_RANGE, first, count, self.session))
-        except (OSError, AssertionError):
-            return None
+        return answer
 
 
 class Archive(threading.Thread):
