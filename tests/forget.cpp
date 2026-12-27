@@ -306,7 +306,20 @@ void an_older_journal_is_refused() {
 }
 }  // namespace
 
+// Two leaders in a row each wrote something that nobody else has, and all of it is dropped at once. The
+// simulator hardly ever gets there. The log then has to be as if neither of them had been.
+void leaders_nobody_heard_of() {
+  const auto add = [](pair::MemoryLog& log, u64 term) { log.add({term, log.newest_from(3) + 1, 3, 4}, "abcd"); };
+  pair::MemoryLog log, plain;
+  for (u64 term : {1, 1, 2, 3, 3}) add(log, term);
+  log.cut(3);
+  add(log, 4);
+  for (u64 term : {1, 1, 4}) add(plain, term);
+  expect(log.same_to(3, plain.reigns_to(3)) && log.reigns_to(3).size() == 2, "of leaders whose records were all dropped at once, none is remembered");
+}
+
 int main() try {
+  leaders_nobody_heard_of();
   a_full_log_forgets();
   a_full_log_holds_much();
   half_a_snapshot_is_let_go();
