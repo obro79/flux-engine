@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py pair: 3 of 105 bugs tried, 3 noticed, and by what.
+Written by tests/run_bugs.py pair: 10 of 105 bugs tried, 10 noticed, and by what.
 
 votes twice in one term
     sim_pair, runs: 25 / 31 / 19. pair, witness killed between two votes: two leaders in one term
@@ -6,6 +6,27 @@ votes twice in one term
 vote not stored
     sim_pair, runs: 234 / 500 / 215. pair, witness killed between two votes: two leaders in one term
     pair_node: vote survives: it forgot its vote
+counts a vote from an old term
+    sim_pair, runs: 176 / 129 / 124. pair, a vote from an old term arrives late: two leaders in one term
+    pair_node: not found
 votes against the note
     sim_pair, runs: 1 / 1 / 1. pair, witness restarted then lost: a new leader lacks released records
     pair_node: seed 3: a new leader lacks released record 727
+believes an older note that is shown
+    sim_pair, runs: 1 / 1 / 1. pair, witness restarted then lost: a new leader lacks released records
+    pair_node: seed 3: a new leader lacks released record 727
+does not look at a newer note that is shown
+    sim_pair, runs: 1,320 / 4,337 / 373. pair, a blank disk is replaced while it is filled: it healed but some writes never finished
+    pair_node: seed 26: stuck: 1315 of 1982 came out after everything healed
+notes compared without their term
+    sim_pair, runs: 1 / 4 / 3. pair, an old leader finds a blank disk: a released record was replaced
+    pair_node: two good copies go on: two healthy copies did not go on without the witness
+an older note replaces a newer one
+    sim_pair, runs: 1 / 1 / 2. pair, an old note arrives late: a new leader lacks released records
+    pair_node: seed 201: a new leader lacks released record 330
+follower does not store the note
+    sim_pair, runs: 1 / 1 / 1. pair, witness restarted then lost: a new leader lacks released records
+    pair_node: seed 17: a new leader lacks released record 78
+leader does not store the note
+    sim_pair, runs: 2 / 2 / 2. pair, an old note arrives late: a new leader lacks released records
+    pair_node: seed 18: a new leader lacks released record 167
