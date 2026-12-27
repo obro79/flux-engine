@@ -27,6 +27,7 @@ from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ENGINE / "day"), str(ENGINE / "tests")]
+import busy_open  # noqa: E402
 import many_kills  # noqa: E402
 import notes  # noqa: E402
 import run as runs  # noqa: E402
@@ -112,6 +113,24 @@ def day():
                 tapes.read(Path(folder) / "bad")
                 raise AssertionError("half a tape was taken for a whole one")
         return {"lines": a.lines, "trades": a.trades, "longest_gap_ms": round(longest / runs.MS, 1)}
+
+
+def crowded():
+    """The made-up open of many stocks: the same bytes for the same seed, with orders that more than one waiting
+    order fills. And what it says of each trade is what the exchange does, with a leader that dies in the first second."""
+    size = {"to": 14, "stocks": 300, "standing": 6000, "scale": 0.02}
+    with tempfile.TemporaryDirectory() as folder:
+        a, b, c = (busy_open.busy_open(Path(folder) / str(i), seed, **size) for i, seed in enumerate((3, 3, 4)))
+        assert a.path.read_bytes() == b.path.read_bytes() != c.path.read_bytes()
+        rows = list(a.rows())
+        stocks, most = len({row[6] for row in rows}), max(row[5] for row in rows)
+        assert stocks == 300 and most > 1 and a.standing == 6000, (stocks, most, a)
+        due = [row[0] for row in rows[a.standing :]]
+        assert due == sorted(due), "the orders are not in the order of their times"
+        result, _ = play("09:30:00 kill the leader, back after 1 s\n", head=HEAD.replace("made-up, seed 3, 14 s", f"file {a.path}"))
+    expect(runs.KEPT, result)
+    assert result["lost"] == 0 and result["judge"]["lines"] == a.lines
+    return {"lines": a.lines, "trades": a.trades, "most_met": most}
 
 
 def misfit():
@@ -626,8 +645,8 @@ def looked_twice():
         assert bool(look.broken) == shown, said
 
 
-TESTS = {t.__name__: t for t in (words, tells, day, misfit, wide, twice, mixed, nothing, asleep, stopped, stuck, slow, bug, disk, leaves, page, fails, nobody)}
-SHORT = ("words", "tells", "day", "misfit", "wide", "nothing", "slow", "bug", "twice", "mixed", "page", "fails")
+TESTS = {t.__name__: t for t in (words, tells, day, crowded, misfit, wide, twice, mixed, nothing, asleep, stopped, stuck, slow, bug, disk, leaves, page, fails, nobody)}
+SHORT = ("words", "tells", "day", "crowded", "misfit", "wide", "nothing", "slow", "bug", "twice", "mixed", "page", "fails")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
