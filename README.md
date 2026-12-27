@@ -58,6 +58,8 @@ python3 tests/nasdaq_trade.py         # the same through Nasdaq's formats
 python3 tests/nasdaq_deaths.py        # and deaths at every point of one short story, a login for each number
 python3 tests/nasdaq_forgets.py       # and a log that forgets, while gateways and disks are lost
 python3 tests/nasdaq_attack.py        # and random orders and bytes, against another reading of the documents
+python3 tests/nasdaq_bytes.py         # and every byte of a day with kills, held against the documents once more
+python3 tests/nasdaq_found.py         # and what was once found in it, like a record that stopped both gateways for good
 make sim                              # thousands of random faults, repeatable from a seed
 make every-order                      # every order of events, for small cases of the failover rules. 3 minutes, 4 cores
 make fuzz                             # any bytes at all, wherever bytes come in from outside
@@ -72,8 +74,8 @@ make live                             # the engine and the exchange at work, on 
 ```
 
 These commands listen on 127.0.0.1 only. The tests are timed, so a very busy machine can fail them. Do not run them as root: a few checks need file permissions to count.
-CI runs all but the demo on Linux (Intel and ARM) and macOS. Some of the imitated power cuts are skipped on Linux.
-It does not run the scripts that plant bugs.
+CI runs all of them down to `nasdaq_day.py` on Linux (Intel and ARM) and macOS, but `make fuzz` and `make every-order` only on Linux, and `day_stage.py` in a short form. Some of the imitated power cuts are skipped on Linux.
+It does not run the pages, the scripts that plant bugs, or those that measure speed.
 
 ## What it does not do
 
@@ -85,8 +87,8 @@ It does not run the scripts that plant bugs.
 - **No code can keep every promise when a disk lies.** If a disk says it saved something and a power cut takes it, orders that were confirmed can be gone, also with two copies if the machine that forgot decides who leads next.
   Then a trader who was told more is stopped or let in nowhere, a price follower calls no old price good, and two logs that differ stop a program. That is checked in the simulator, and for two logs also on the real programs (`safe.py lied rewritten`).
 - Orders and answers have no checksum. They stay inside one computer, where not even TCP checks them, so we trust its memory. Over a real network each would need one.
-- The exchange has no passwords and no encryption. Whoever can connect can claim to be any trader. One program carries up to 16,383 stocks, and nothing stops one trader from using up the room for waiting orders that they share.
-- The exchange restarts from a snapshot and forgets what is older, on one machine and as two copies. So a trader can ask for its newest 100,000 reports, not older ones (`--keep-reports`).
+- The exchange has no encryption, and in its own format no passwords: whoever can connect can claim to be any trader. An account that uses Nasdaq's formats has a password, which the program beside the exchange checks. It stands in the setup file and travels as plain text. One program carries up to 16,383 stocks, and nothing stops one trader from using up the room for waiting orders that they share.
+- The exchange restarts from a snapshot and forgets what is older, on one machine and as two copies. So a trader who uses our own format can ask for its newest 100,000 reports, not older ones (`--keep-reports`). In Nasdaq's formats every message of the day can be asked for until its session ends. The next day needs new folders.
 - The cost of a whole order counts one fee for each exchange, as a share of the money (`--fees-ppm`, zero if not given). Best prices are shown before fees. Fixed fees and volume discounts are left out.
 - It uses ordinary sockets, not network cards that skip the operating system.
 

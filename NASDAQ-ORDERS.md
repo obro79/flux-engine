@@ -284,7 +284,7 @@ There is no `3`.
 | `Y` | Same firm: take the shares off both, without details | Refused with `0x0040` |
 | `D` | Same firm: take the shares off both | Refused with `0x0040` |
 | `O` | Same firm: cancel the older | Refused with `0x0040` |
-| `W` | Same firm: cancel the newer | Same. A firm has one account, so it is every order of the account |
+| `W` | Same firm: cancel the newer | Same. A firm has one account all day, also if the setup changes, so it is every order of the account |
 | `R` | Same firm: use remover | Refused with `0x0040` |
 | `y` | Same organization: take the shares off both, without details | Refused with `0x0040` |
 | `d` | Same organization: take the shares off both | Refused with `0x0040` |
