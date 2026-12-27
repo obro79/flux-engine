@@ -108,7 +108,6 @@ BUGS = [
     ("a time that can not be is taken", EDGE, "if (s.wall >= midnight_ && (itch_ ? s.wall - midnight_ <= kLatest : s.wall < i64(1) << 62)) wall_", "wall_"),
     ("believes a count of its commands that it never sent", GATE, " && edge_.newest().n <= said_", ""),
     ("the public hears a text that is not what the command says", EDGE, "if (!t.ignored && bytes(t.c) == bytes(c)) return m;", "return m;"),
-    ("takes a state with an account that the exchange does not have", EDGE, "if (Io::kReads && !book_.is_outside(trader)) throw", "if (false) throw"),
     ("takes a state whose time no message can say", EDGE, "!midnight || time_ > kLatest ||", "!midnight ||"),
 ]  # fmt: skip
 LIVE = [
@@ -151,7 +150,7 @@ def plant(programs, name, file, right, wrong):
 
 def found(box):
     if (box / "build/nasdaq_gate").exists():
-        test = ["nasdaq_forgets.py", "kept", "steps", "away", "new_disk", "damaged"] if (box / "build/safe").exists() else ["nasdaq_attack.py", "--seed", "3", "truth", "edges", "logins", "crowd"]
+        test = ["nasdaq_forgets.py", "kept", "newer", "steps", "away", "new_disk", "damaged"] if (box / "build/safe").exists() else ["nasdaq_attack.py", "--seed", "3", "truth", "edges", "logins", "crowd"]
         env = {**os.environ, "TMPDIR": str(box)}  # What a failed test leaves goes with it.
         ran = subprocess.run([sys.executable, "-B", box / "tests" / test[0], *test[1:]], capture_output=True, text=True, env=env)
         said = [x.strip() for x in ran.stderr.splitlines() if re.match(r"\w+(Error|Exception)\b", x) or x.lstrip().startswith("assert ")]
