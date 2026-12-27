@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py pair: 42 of 105 bugs tried, 41 noticed, and by what.
+Written by tests/run_bugs.py pair: 82 of 105 bugs tried, 81 noticed, and by what.
 
 votes twice in one term
     sim_pair, runs: 25 / 31 / 19. pair, witness killed between two votes: two leaders in one term
@@ -123,6 +123,92 @@ says only me though it hears nobody
 does not listen again after a silence of both
     sim_pair, runs: never. NOT FOUND
     pair_node: silence everywhere is no death: everybody was silent for a moment, and then the death of the leader stopped the service
+excuses a dead copy after each silence of the witness
+    sim_pair, runs: never. NOT FOUND
+    pair_node: a bad line to the witness is enough: the leader waited for a dead copy, though it heard the witness
 releases alone while it hears nobody
     sim_pair, runs: 2,684 / 3,311 / 1. pair, a vote from an old term arrives late: a new leader lacks released records
     pair_node: seed 78: a new leader lacks released record 50
+takes any answer for a sign that a batch was lost
+    sim_pair, runs: never. NOT FOUND
+    pair_node: slow line carries a record once: the record never reached the other copy
+never notices that a batch was lost
+    sim_pair, runs: 34 / 11 / 12. pair, a confirmation from an old term arrives late: it healed but some writes never finished
+    pair_node: seed 10: stuck: 961 of 1093 came out after everything healed
+waits for a batch from an earlier lead
+    sim_pair, runs: never. NOT FOUND
+    pair_node: leads again afresh: a copy that leads again releases nothing
+a follower takes records too
+    sim_pair, runs: 1 / 1 / 4. pair, witness restarted then lost: a node threw: two leaders in one term. A disk has forgotten a vote that it had confirmed, and the two logs may differ
+    pair_node: seed 1: a new leader lacks released record 87
+logs that differ under one term are taken for the same
+    sim_pair, runs: 2 / 1 / 13. pair, a disk forgets the vote that decided: the two logs differ, and nobody says so
+    pair_node: not found
+forgets what no snapshot covers
+    forget: crashed
+never sends a snapshot
+    forget: and the other one gets a snapshot and the rest
+old storage goes with the newest snapshot, not the one before
+    sim_pair, runs: 9 / 5. pair, records are forgotten: a node threw: the records up to 56 are gone, and there is no good snapshot of them. This machine needs a new disk
+old storage goes before the disk has the note of the snapshot
+    sim_pair, runs: 173 / 16. pair, records are forgotten: a node threw: the records up to 27 are gone, and there is no good snapshot of them. This machine needs a new disk
+takes a snapshot that is older than what it has
+    forget: an old snapshot that comes again changes nothing
+takes half a snapshot for all of it
+    forget: the records up to 3000 are gone, and there is no good snapshot of them. This machine needs a new disk
+begins with a snapshot that has gone bad
+    sim_pair, runs: 9 / 5. pair, records are forgotten: a snapshot replaced what a copy had released, and nobody says so
+says that it has a snapshot before it is stored
+    forget: the records up to 3000 are gone, and there is no good snapshot of them. This machine needs a new disk
+a new part of the storage lacks the clients' last numbers
+    sim_pair, runs: 2,162 / 1,539. pair, records are forgotten: it healed but some writes never finished
+a snapshot comes with the clients' numbers at the end of the log
+    sim_pair, runs: never / never. pair_node: clients at any place: a client's last record is wrong
+a blank disk counts as full once it has a snapshot
+    sim_pair, runs: 1 / 1. pair, records are forgotten, an old leader finds a blank disk: a released record was replaced
+the leader takes a snapshot that arrived for a confirmation
+    sim_pair, runs: never / never. every_order 7: the newest leader lacks a released record
+keeps its own records after a snapshot that says otherwise
+    sim_pair, runs: never / never. every_order 7: a released record was replaced
+does not know the term of the last record it forgot
+    forget: crashed
+a new part of the storage lacks votes and notes
+    sim_pair, runs: 237 / 88. pair, records are forgotten: a new leader lacks released records
+the records in a new part of the storage are left out
+    forget: stored records are not continuous
+still counts on a snapshot that has gone bad
+    sim_pair, runs: 1,621 / 12,779. pair, records are forgotten: a node threw: the records up to 94 are gone, and there is no good snapshot of them. This machine needs a new disk
+does not know that what a snapshot covers was released
+    sim_pair, runs: 1 / 1. crashed
+says that it lacks what it has forgotten
+    sim_pair, runs: 46 / 19. pair, records are forgotten: a node threw: asked to replace a released record. A disk has forgotten something that it had confirmed, and the other copy went on without it. Nobody can say which of the two logs should count
+stores a record again that it has forgotten
+    sim_pair, runs: 46 / 164. pair, records are forgotten: a node threw: asked to replace a released record. A disk has forgotten something that it had confirmed, and the other copy went on without it. Nobody can say which of the two logs should count
+begins after a snapshot without the checksum of the log
+    forget: crashed
+forgets the checksum of the log together with the records
+    forget: crashed
+holds more for a copy that is away than fits in the log
+    forget: a machine that is alone for long goes on taking orders, however little memory it has
+holds on to a snapshot that was half sent
+    forget: a snapshot that was half sent to a machine that then died is let go
+sends a bad snapshot again and again
+    forget: after a bad snapshot the other machine gets the next one
+begins no new part of the storage while much is waiting
+    forget: with more orders than can be copied the storage does not grow for ever
+begins with the older snapshot, and says it was the newest
+    sim_pair, runs: 8 / 1. pair, records are forgotten: a node threw: record 13 was asked for, and it is forgotten
+forgets the clients' numbers together with the records
+    sim_pair, runs: 13,994 / 14,443. pair, records are forgotten: it healed but some writes never finished
+a snapshot may replace what was released
+    forget: also when all it can get is a snapshot
+a snapshot does not say who led before it
+    forget: this journal is from an older version, which did not note who led. Begin with new folders on both machines
+two leaders of one term look the same
+    forget: also when that shows only in a snapshot
+a new part of the storage does not say who led before it
+    forget: this journal is from an older version, which did not note who led. Begin with new folders on both machines
+a leader whose records were dropped still counts
+    sim_pair, runs: 16,775 / 3,769. pair, records are forgotten: a node threw: asked to replace a released record. A disk has forgotten something that it had confirmed, and the other copy went on without it. Nobody can say which of the two logs should count
+does not say that other records are in the place of forgotten ones
+    forget: also when it has forgotten those records itself

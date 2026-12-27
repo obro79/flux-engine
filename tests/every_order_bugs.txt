@@ -1,0 +1,90 @@
+Written by tests/run_bugs.py every_order: 9 of 82 bugs tried, 9 noticed, and by what.
+
+votes twice in one term
+    case 5, 844 states: two leaders in one term
+    case 6, 844 states: two leaders in one term
+    case 9, 844 states: two leaders in one term
+    case 2, 922 states: two leaders in one term
+    case 11, 1,690 states: two leaders in one term
+    case 4, 1,690 states: two leaders in one term
+    case 10, 1,712 states: two leaders in one term
+    case 3, 1,712 states: two leaders in one term
+    case 12, 1,960 states: two leaders in one term
+    case 7, 7,280 states: two leaders in one term
+    case 8, 7,645 states: two leaders in one term
+    case 1, 8,615 states: two leaders in one term
+vote not stored
+    case 11, 976 states: two leaders in one term
+    case 4, 976 states: two leaders in one term
+    case 12, 978 states: two leaders in one term
+    case 6, 1,022 states: two leaders in one term
+    case 9, 1,022 states: two leaders in one term
+    case 2, 1,163 states: two leaders in one term
+    case 10, 1,180 states: two leaders in one term
+    case 3, 1,180 states: two leaders in one term
+    case 5, 1,489 states: two leaders in one term
+    case 7, 4,091 states: two leaders in one term
+    case 8, 6,112 states: two leaders in one term
+    case 1, 6,817 states: two leaders in one term
+counts a vote from an old term
+    case 6, 327 states: two leaders in one term
+    case 9, 327 states: two leaders in one term
+    case 5, 329 states: two leaders in one term
+    case 2, 333 states: two leaders in one term
+    case 11, 713 states: two leaders in one term
+    case 4, 713 states: two leaders in one term
+    case 12, 715 states: two leaders in one term
+    case 10, 734 states: two leaders in one term
+    case 3, 734 states: two leaders in one term
+    case 1, 2,752 states: two leaders in one term
+    case 7, 3,429 states: two leaders in one term
+    case 8, 3,781 states: two leaders in one term
+votes against the note
+    case 6, 21,691 states: the newest leader lacks a released record
+    case 7, 22,416 states: the newest leader lacks a released record
+    case 1, 31,128 states: the newest leader lacks a released record
+    case 3, 39,028 states: the newest leader lacks a released record
+    case 9, 40,271 states: the newest leader lacks a released record
+    case 4, 46,684 states: the newest leader lacks a released record
+    case 2, 48,959 states: the newest leader lacks a released record
+    case 10, 53,568 states: the newest leader lacks a released record
+    case 5, 112,428 states: the newest leader lacks a released record
+    case 8, 368,3
+believes an older note that is shown
+    case 6, 21,535 states: the newest leader lacks a released record
+    case 7, 22,413 states: the newest leader lacks a released record
+    case 1, 31,126 states: the newest leader lacks a released record
+    case 3, 38,869 states: the newest leader lacks a released record
+    case 9, 39,168 states: the newest leader lacks a released record
+    case 4, 46,233 states: the newest leader lacks a released record
+    case 2, 48,735 states: the newest leader lacks a released record
+    case 10, 53,145 states: the newest leader lacks a released record
+    case 5, 110,376 states: the newest leader lacks a released record
+    case 8, 363,3
+does not look at a newer note that is shown
+    not found in 51,011,692 states. It can only make things slower or stop them, and every_order does not look at that. A voter says no more often, as if its vote was lost.
+notes compared without their term
+    case 3, 780,479 states: the newest leader lacks a released record
+    case 10, 1,463,977 states: the newest leader lacks a released record
+    case 2, 2,110,329 states: the newest leader lacks a released record
+an older note replaces a newer one
+    case 6, 434,509 states: the newest leader lacks a released record
+    case 3, 536,024 states: the newest leader lacks a released record
+    case 10, 1,034,723 states: the newest leader lacks a released record
+    case 9, 1,257,724 states: the newest leader lacks a released record
+    case 2, 1,273,448 states: the newest leader lacks a released record
+    case 4, 1,372,067 states: the newest leader lacks a released record
+    case 7, 1,960,465 states: the newest leader lacks a released record
+    case 1, 2,419,998 states: the newest leader lacks a released record
+    case 8, 6,486,101 states: the newest leader lacks a release
+follower does not store the note
+    case 6, 13,770 states: the newest leader lacks a released record
+    case 3, 19,596 states: the newest leader lacks a released record
+    case 2, 20,396 states: the newest leader lacks a released record
+    case 7, 22,156 states: the newest leader lacks a released record
+    case 1, 27,492 states: the newest leader lacks a released record
+    case 9, 31,727 states: the newest leader lacks a released record
+    case 10, 31,955 states: the newest leader lacks a released record
+    case 4, 51,190 states: the newest leader lacks a released record
+    case 5, 116,079 states: the newest leader lacks a released record
+    case 8, 261,7
