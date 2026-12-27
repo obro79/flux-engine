@@ -108,7 +108,7 @@ BUGS = [
     ("a time that can not be is taken", EDGE, "if (s.wall >= midnight_ && (itch_ ? s.wall - midnight_ <= kLatest : s.wall < i64(1) << 62)) wall_", "wall_"),
     ("believes a count of its commands that it never sent", GATE, " && edge_.newest().n <= said_", ""),
     ("the public hears a text that is not what the command says", EDGE, "if (!t.ignored && bytes(t.c) == bytes(c)) return m;", "return m;"),
-    ("takes a state whose time no message can say", EDGE, "time_ > kLatest || wall_ < 0", "wall_ < 0"),
+    ("takes a state whose time no message can say", EDGE, "!midnight || time_ > kLatest ||", "!midnight ||"),
 ]  # fmt: skip
 LIVE = [
     ("a replace that shows or hides the name is no new order for the public", EDGE, "if (renamed || !l.open) old_goes(stock);", "if (!l.open) old_goes(stock);"),
