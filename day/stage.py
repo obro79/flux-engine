@@ -426,7 +426,7 @@ def main():
         plan = scenario.read(options.scenario) if options.scenario else scenario.Scenario()
     except scenario.Wrong as why:
         parser.error(str(why))
-    missing = [p for p in runs.PROGRAMS if not (options.build / p).exists()]
+    missing = [p for p in runs.Run.PROGRAMS if not (options.build / p).exists()]
     if missing:
         parser.error(f"run make first, {', '.join(missing)} not built")
     asked = []
