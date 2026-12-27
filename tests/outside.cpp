@@ -679,8 +679,10 @@ void said_to_the_operator() {
     memcpy(&c, whole.data(), sizeof c), r.gate->follow(c, std::string_view(whole).substr(sizeof c));
   };
   // A stamp with our name and a number that we never gave: we would wait for nothing, and listen to nobody.
-  wait(), record({r.w.clock, 1, ~u64(0)});
-  CHECK(r.gate->listens() && !r.gate->waits());
+  for (u64 n : {u64(10'000), u64(1) << 40, ~u64(0)}) {
+    wait(), record({r.w.clock, 1, n});
+    CHECK(r.gate->listens() && !r.gate->waits());
+  }
   CHECK(r.gate->take_complaints().empty());
   // The machine that led for a moment has a clock that is an hour ahead.
   record({r.w.clock + kHour, 7, 1}), r.gate->exchange_opened(r.w.clock, 2), wait(), wait();
