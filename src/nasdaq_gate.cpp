@@ -89,27 +89,6 @@ bool in_log(const std::string& dir, char name, const Place& at) {
     return false;
   }
 }
-// One question to the other gateway. Empty: no answer.
-std::string ask_other(Socket& link, const std::string& port, const nasdaq::Question& q) {
-  if (link.fd < 0) {
-    link.fd = open_link(port, false);
-    if (link.fd < 0) return {};
-    const timeval patience{1, 0};
-    fcntl(link.fd, F_SETFL, 0), setsockopt(link.fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof patience);
-  }
-  std::string in(sizeof(nasdaq::AnswerHead), 0);
-  auto fill = [&](size_t from) {
-    for (ssize_t n; from < in.size(); from += size_t(n))
-      if ((n = recv(link.fd, in.data() + from, in.size() - from, 0)) <= 0) return false;
-    return true;
-  };
-  nasdaq::AnswerHead h{};
-  bool fine = ::send(link.fd, &q, sizeof q, 0) == sizeof q && fill(0);
-  if (fine) memcpy(&h, in.data(), sizeof h), fine = h.size <= nasdaq::kPiece;
-  if (fine) in.resize(sizeof h + h.size), fine = fill(sizeof h);
-  if (!fine) link = Socket(), in.clear();
-  return in;
-}
 // The other gateway, when it asks.
 struct Giver {
   Socket door, link;
@@ -125,24 +104,56 @@ struct Giver {
     say.out.erase(0, took);
     if (!fine) link = Socket();
   }
+  // The same for a gateway that has not begun yet, and has no list of all its sockets.
+  void look(nasdaq::Disk& disk) {
+    std::array<pollfd, 2> p{{{door.fd, POLLIN, 0}, {link.fd, short(say.out.empty() ? POLLIN : POLLOUT), 0}}};
+    if (poll(p.data(), p.size(), 0) > 0) look(disk, 0, p[0].revents, p[1].revents);
+  }
 };
+// One question to the other gateway. Empty: no answer. It can be asking us just now, and would wait for us as we do
+// for it. So whoever waits here answers too.
+std::string ask_other(Socket& link, const std::string& port, const nasdaq::Question& q, nasdaq::Disk& disk, Giver& giver) {
+  if (link.fd < 0) {
+    link.fd = open_link(port, false);
+    if (link.fd < 0) return {};
+    const timeval moment{0, 5000};
+    fcntl(link.fd, F_SETFL, 0), setsockopt(link.fd, SOL_SOCKET, SO_RCVTIMEO, &moment, sizeof moment);
+  }
+  std::string in(sizeof(nasdaq::AnswerHead), 0);
+  auto fill = [&](size_t from) {
+    for (i64 heard = now_ns(); from < in.size() && !stopping;) {
+      const ssize_t n = recv(link.fd, in.data() + from, in.size() - from, 0);
+      if (n > 0) from += size_t(n), heard = now_ns();
+      else if (!n || (errno != EAGAIN && errno != EINTR) || now_ns() - heard > 1'000'000'000) return false;
+      else giver.look(disk);
+    }
+    return from == in.size();
+  };
+  nasdaq::AnswerHead h{};
+  bool fine = ::send(link.fd, &q, sizeof q, 0) == sizeof q && fill(0);
+  if (fine) memcpy(&h, in.data(), sizeof h), fine = h.size <= nasdaq::kPiece;
+  if (fine) in.resize(sizeof h + h.size), fine = fill(sizeof h);
+  if (!fine) link = Socket(), in.clear();
+  return in;
+}
 // Saves what the gateway is now, in a copy of this program (fork), so that nobody waits. The copy has
-// our memory as it is at this moment. It also has our lock, so the next gateway begins after it is done.
+// our memory as it is at this moment. It also has our lock on the folder, so the next gateway begins after it is
+// done. It does not keep the one that says that a gateway is alive.
 class Saver {
   const std::string dir_;
   const i64 every_;
+  const int alive_;
   pid_t copy_ = 0;
   i64 began_ = 0, due_ = 0;
 
  public:
-  Saver(std::string dir, i64 every) : dir_(std::move(dir)), every_(every) {}
-  bool may(i64 now) {
-    if (copy_ > 0) {
-      if (!waitpid(copy_, nullptr, WNOHANG)) return false;
-      copy_ = 0, due_ = std::max(began_ + every_, now + (now - began_));  // It rests for as long as that took.
-    }
-    return now >= due_;
+  Saver(std::string dir, i64 every, int alive = -1) : dir_(std::move(dir)), every_(every), alive_(alive) {}
+  // Call this all the time. If it looked only when the next one is wanted, all the time until then would count as
+  // time that saving took. After a quiet hour nothing was saved for another hour, and the log forgot what it needed.
+  void look(i64 now) {
+    if (copy_ > 0 && waitpid(copy_, nullptr, WNOHANG)) copy_ = 0, due_ = std::max(began_ + every_, now + (now - began_));  // It rests for as long as that took.
   }
+  bool may(i64 now) { return look(now), copy_ <= 0 && now >= due_; }
   // `full`: this log file is full, and has to be on the disk too. Else a power cut could leave the state without its record.
   void save(char name, u64 full, const Place& at, nasdaq::Disk& disk, nasdaq::Tape& tape, nasdaq::Edge& edge, const std::vector<int>& sockets) {
     began_ = now_ns();
@@ -150,6 +161,7 @@ class Saver {
     if ((copy_ = fork()) < 0) return complain(strerror(errno));
     if (copy_) return;
     for (int fd : sockets) close(fd);  // Or our clients would not notice if we die now.
+    if (alive_ >= 0) close(alive_);
     signal(SIGTERM, SIG_IGN), signal(SIGINT, SIG_IGN);  // It ends soon.
     try {
       if (full) {
@@ -170,7 +182,7 @@ class Saver {
 };
 
 // One life. It ends when somebody stops it, or with StartAgain if something that it needs is gone or damaged.
-void live(const Args& args, nasdaq::Disk& disk, bool again) {
+void live(const Args& args, nasdaq::Disk& disk, int alive, bool again) {
   static constexpr size_t kMost = 512;  // Connections.
   static constexpr i64 kAwake = 150'000;  // Nanoseconds. Most orders are in the log by then.
   const std::string dir = args.str("dir"), other = args.str("other");
@@ -185,11 +197,14 @@ void live(const Args& args, nasdaq::Disk& disk, bool again) {
   nasdaq::Finder finder(disk, [&](const Place& at) { return in_log(dir, name, at); }, !other.empty(), again);
   std::optional<nasdaq::Beginning> begin;
   Socket to_other;
+  Giver giver;  // Before the search: if both gateways lack something, each needs the other one while it searches itself.
+  if (args.num("give-port")) giver.door = Socket(listening(int(args.num("give-port")), SOCK_STREAM));
   for (std::string said; !stopping && !(begin = finder.find(now_ns()));) {
     if (auto what = std::exchange(finder.complaint, {}); !what.empty() && what != said) fprintf(stderr, "nasdaq_gate: %s\n", (said = what).c_str());
     const auto q = finder.ask(now_ns());
-    if (q) finder.hear(now_ns(), ask_other(to_other, other, *q));
+    if (q) finder.hear(now_ns(), ask_other(to_other, other, *q, disk, giver));
     else usleep(5000);
+    giver.look(disk);
   }
   if (stopping) return;
   to_other = Socket();
@@ -204,11 +219,9 @@ void live(const Args& args, nasdaq::Disk& disk, bool again) {
   gate.configure(setup_in(args.str("setup")));
   LogReader log(dir, name, begin->at);
   begin.reset();
-  Saver saver(dir, args.num("save-ms") * 1'000'000);
+  Saver saver(dir, args.num("save-ms") * 1'000'000, alive);
 
   const Socket door(listening(int(args.num("port")), SOCK_STREAM)), asks(listening(int(args.num("ask-port")), SOCK_DGRAM)), udp(multicast_sender());
-  Giver giver;
-  if (args.num("give-port")) giver.door = Socket(listening(int(args.num("give-port")), SOCK_STREAM));
   const int port_a = int(args.num("feed-port-a")), port_b = int(args.num("feed-port-b"));
   u64 unsent = 0;
   auto lines = [&](std::string_view p) {
@@ -267,6 +280,7 @@ void live(const Args& args, nasdaq::Disk& disk, bool again) {
     }
     // ---- The log. All answers come from there.
     int n = 0;
+    saver.look(now_ns());
     auto save = [&](const Place& at, u64 full) {
       if (!saver.may(now_ns())) return;
       std::vector<int> sockets{door.fd, asks.fd, udp.fd, giver.door.fd, giver.link.fd, exchange.fd};
@@ -357,14 +371,18 @@ int main(int argc, char** argv) try {
   const std::string dir = args.str("dir"), streams = dir + "/streams";
   if (dir.empty() || args.str("setup").empty()) throw std::runtime_error("--dir and --setup are needed");
   std::filesystem::create_directories(streams);
-  // The last one can have been killed while a copy of it was saving. That one has the lock until it is done.
-  std::unique_ptr<Lock> only;
-  for (int tries = 0; !only; tries++) try {
-      only = std::make_unique<Lock>(streams, "nasdaq_gate", "another nasdaq_gate runs in " + dir);
-    } catch (const std::exception&) {
-      if (tries == 100 || stopping) throw;
-      usleep(50'000);
-    }
+  // Two locks. The first says that a gateway is alive. The last one can have been killed while a copy of it was
+  // saving, and that one has only the second. It is waited for, as long as the disk may take.
+  const auto lock = [&](const char* name, int most) {
+    for (int tries = 0;; tries++) try {
+        return std::make_unique<Lock>(streams, name, "another nasdaq_gate runs in " + dir);
+      } catch (const std::exception&) {
+        if (tries == most || stopping) throw;
+        if (tries == 100) fprintf(stderr, "nasdaq_gate: waits for the last one, which is dead and still saves its state\n");
+        usleep(50'000);
+      }
+  };
+  const auto alive = lock("alive", 100), only = lock("nasdaq_gate", INT_MAX);
   const pid_t me = getpid();
   void* shared = mmap(nullptr, sizeof(i64), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);  // The copies count together.
   if (shared == MAP_FAILED) fail("no memory");
@@ -374,7 +392,7 @@ int main(int argc, char** argv) try {
   });
   setup_in(args.str("setup"));  // If it can not be read, now is the time to say so.
   for (bool again = false;; again = true) try {
-      live(args, disk, again);
+      live(args, disk, alive->fd(), again);
       return 0;
     } catch (const StartAgain& s) {
       fprintf(stderr, "nasdaq_gate: %s. It starts again\n", s.why);

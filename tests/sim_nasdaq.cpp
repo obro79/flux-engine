@@ -236,7 +236,8 @@ struct Host : Machine {
     if (m.size() != sizeof(nasdaq::Question)) return at_gate(w, [&] { if (b.finder) b.finder->hear(w.now(), m); });
     nasdaq::Question q;
     memcpy(&q, m.data(), sizeof q);
-    if (b.program) w.send(other, nasdaq::give(b.disk, q, b.program->at.seq, b.save, 300 + roll(20'000)));
+    // It answers while it searches itself, too. Then it has read nothing that a newer state could be made of.
+    if (b.program || b.finder) w.send(other, nasdaq::give(b.disk, q, b.program ? b.program->at.seq : 0, b.save, 300 + roll(20'000)));
   }
   void client(World& w, u32 who, std::string_view m) {
     Piece p;

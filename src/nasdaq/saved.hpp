@@ -269,6 +269,11 @@ class Finder {
   // Call this until there is one. It can take a while each time, because it reads much.
   std::optional<Beginning> find(i64 now) {
     if (!news_) news_ = now;
+    if (!std::exchange(looked_, true) && !again_ && lacks_messages()) {
+      // Whoever asks for one of them would tell us, but by then the other gateway may be gone. So now is the time.
+      again_ = true, asks_ = other_, complaint = "messages that its state names are gone or damaged";
+      if (asks_) return {};
+    }
     if (blocks_) compare(now);
     else if (whole_ && got_.size() == whole_) look_at_state(now);
     if (copied_) return Beginning{*place_of(got_), std::move(got_)};
@@ -308,9 +313,10 @@ class Finder {
  private:
   Disk& disk_;
   const InLog in_log_;
-  const bool other_, again_;
+  const bool other_;
+  bool again_;
   const u32 orders_;  // Room in the book.
-  bool asks_, said_ = false, copied_ = false;
+  bool asks_, said_ = false, copied_ = false, looked_ = false;
   i64 news_ = 0, quiet_until_ = 0;
   bool heard_ = false;  // There was news since our own disk was looked at.
   int useless_ = 0;     // So many states were. Somebody who sends nonsense for ever must not keep us from what we have ourselves.
@@ -322,18 +328,34 @@ class Finder {
   std::optional<std::vector<Block>> blocks_;  // When it is here and of use: what the file has to have.
   size_t next_ = 0;                           // The first that was not compared yet.
 
-  std::optional<Beginning> own() {
+  // The newest state of our own that is of use.
+  std::optional<Beginning> newest_of_use() {
     const auto all = disk_.states();
     for (size_t i = all.size(); i-- > 0;) {
       const auto at = place_of(disk_.state(all[i], 0, kStateHead));
       if (!at || at->seq != all[i] || !in_log_(*at)) continue;
       Beginning b{*at, disk_.state(all[i], 0, ~size_t(0))};
-      if (!good_state(b.whole)) continue;
-      // The newer ones are of no use. They would only stand in the way of those that we save.
-      for (size_t k = i + 1; k < all.size(); k++) disk_.drop(all[k]);
-      return b;
+      if (good_state(b.whole)) return b;
     }
     return {};
+  }
+  std::optional<Beginning> own() {
+    auto b = newest_of_use();
+    // The newer ones would only stand in the way of those that we save.
+    if (b)
+      for (u64 seq : disk_.states())
+        if (seq > b->at.seq) disk_.drop(seq);
+    return b;
+  }
+  // Reads all of them. That takes a second or so for each GB, once in a life.
+  bool lacks_messages() {
+    const auto b = newest_of_use();
+    if (b) try {
+        for (const Block& x : blocks_of(b->whole))
+          if (!x.right(disk_.read(x.at, x.size))) return true;
+      } catch (const std::runtime_error&) {
+      }  // It makes no sense. Whoever begins with it notices, and deletes it.
+    return false;
   }
   std::optional<Beginning> first_record() {
     if (!in_log_({})) return {};

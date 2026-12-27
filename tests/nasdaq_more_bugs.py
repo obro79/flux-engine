@@ -5,7 +5,7 @@
     python3 tests/nasdaq_more_bugs.py --long   what the long tests say about those in LIVE. Hours
 
 The same way of planting. Then outside, saved and sim_nasdaq look at those in QUICK. Those in LIVE have the name of the test
-that has to notice in front: saved, shelf, or one of nasdaq_joined.py. Only that one is asked, so it notices for its own reason
+that has to notice in front: saved, shelf, or one of nasdaq_joined.py or nasdaq_breaks.py. Only that one is asked, so it notices for its own reason
 and not because something else was slow. What says NOT FOUND is something that no test of the gateway sees.
 """
 
@@ -30,25 +30,31 @@ QUICK = [
     ("a start does not know which session of the exchange it is", EDGE, "io(exchange_), ", ""),
     ("asks the other gateway only after its own ways, also when they just failed", SAVED, "asks_(other && again)", "asks_(false)"),
     ("keeps a newer state of its own beside the one it has copied", SAVED, "      if (seq > place_of(got_)->seq) disk_.drop(seq);", "      (void)seq;"),
+    ("does not look at its start whether messages are gone", SAVED, "!again_ && lacks_messages()", "false && lacks_messages()"),
+    ("notices that messages are gone, and asks nobody", SAVED, "again_ = true, asks_ = other_, complaint", "again_ = true, complaint"),
     ("what was copied is not saved as a state of its own", SAVED, "disk_.keep(place_of(got_)->seq, got_), copied_ = true;", "copied_ = true;"),
 ]
 LIVE = [
     ("saved", "the full log file is not on the disk before the state", MAIN, "        log.save(0, log.size(), log.fd());\n", ""),
     ("another", "does not see that the log is another one now", MAIN, 'if (!std::filesystem::exists(log_path(dir, name, log.place().file))) throw StartAgain{"the log is another one now"};', ""),
     ("gap", "ends when the log can not be read on", MAIN, 'throw StartAgain{"the log can not be read on from here"};', "throw;"),
-    ("saves", "a new gateway does not wait for the copy that is still saving", MAIN, "if (tries == 100 || stopping) throw;", "throw;"),
+    ("saves", "a new gateway does not wait for the copy that is still saving", MAIN, "if (tries == most || stopping) throw;", "throw;"),
+    ("busy_disk", "a new gateway waits only five seconds for the copy that is still saving", MAIN, 'lock("nasdaq_gate", INT_MAX)', 'lock("nasdaq_gate", 100)'),
+    ("rested", "takes the time until the next save for time that saving took", MAIN, "    saver.look(now_ns());\n", ""),
+    ("saved", "nobody gets an answer from a gateway that waits for one", MAIN, "      else giver.look(disk);", "      else (void)giver;"),
+    ("shelf", "what R has before the snapshot goes when it is written again", "pair_files.hpp", "leads = true, front.assign", "front.assign"),
     ("saves", "the copy that saves keeps our sockets open", MAIN, "for (int fd : sockets) close(fd);", "(void)sockets;"),
     ("room", "a single exchange keeps no old log for a gateway", SNAP, "if (logs) delete_logs(dir, name, std::min(kept[0].file, read), keep,", "if (logs) (void)keep, delete_logs(dir, name, std::min(kept[0].file, read), 0,"),
     ("room", "a single exchange keeps all of the old log", SNAP, "    if (bytes <= keep) return;\n", "    if (keep || bytes <= keep) return;\n"),
     ("shelf", "a machine of two keeps all of the old log", SAFE_FILES, "if (file != ~u64(0)) snapshot::delete_logs", "if (false) snapshot::delete_logs"),
     ("saved", "the folder is not synced after a state has its name", FILES, 'put_in_place(unnamed, path(seq)), step_("named");', 'std::filesystem::rename(unnamed, path(seq)), step_("named");'),
-    ("saved", "nobody may order while a copy saves", MAIN, "if (!waitpid(copy_, nullptr, WNOHANG)) return false;", "if (!waitpid(copy_, nullptr, 0)) return false;"),
+    ("saved", "nobody may order while a copy saves", MAIN, "waitpid(copy_, nullptr, WNOHANG)", "waitpid(copy_, nullptr, 0)"),
     ("saved", "the next life begins while the copy of the last one still saves", MAIN, "    if (copy_ > 0) waitpid(copy_, nullptr, 0);\n", ""),
     ("saved", "saves all the time when saving is slow", MAIN, "std::max(began_ + every_, now + (now - began_))", "began_ + every_"),
     ("saved", "a state is saved although its log file is gone", MAIN, 'if (!log) throw std::runtime_error("the log file is gone");\n        log.save(', "if (log) log.save("),
     ("saved", "a log whose start is a hole counts as whole", MAIN, "if (!at.seq) return map_log(log_path(dir, name, 1)).word(0);", "if (!at.seq) return bool(map_log(log_path(dir, name, 1)));"),
     ("saved", "a state of a record that is gone ends the gateway", MAIN, "  } catch (const std::exception&) {\n    return false;", "  } catch (const std::exception&) {\n    throw;"),
-    ("saved", "waits for ever for another gateway that hangs", MAIN, "setsockopt(link.fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof patience)", "(void)patience"),
+    ("saved", "waits for ever for another gateway that hangs", MAIN, " || now_ns() - heard > 1'000'000'000) return false;", ") return false;"),
     ("saved", "asks again on a line that has failed", MAIN, "if (!fine) link = Socket(), in.clear();", "if (!fine) in.clear();"),
     ("saved", "believes any size that the other gateway names", MAIN, "fine = h.size <= nasdaq::kPiece;", "fine = true;"),
     ("saved", "a line that hangs keeps the other gateway out", MAIN, "const int fd = knocks ? accept", "const int fd = knocks && link.fd < 0 ? accept"),
@@ -78,8 +84,9 @@ def joined(who, box):
     if who in ("saved", "shelf"):
         says = nasdaq_bugs.noticed(box, who)
         return says and f"{who}: {says}"
-    ran = subprocess.run([sys.executable, "-B", box / "tests/nasdaq_joined.py", who], capture_output=True, text=True, env={**os.environ, "TMPDIR": str(box)}, timeout=600)
-    return ran.returncode and f"nasdaq_joined.py {who}: {said(ran)}"
+    test = "nasdaq_breaks.py" if who == "busy_disk" else "nasdaq_joined.py"
+    ran = subprocess.run([sys.executable, "-B", box / "tests" / test, who], capture_output=True, text=True, env={**os.environ, "TMPDIR": str(box)}, timeout=600)
+    return ran.returncode and f"{test} {who}: {said(ran)}"
 
 
 def live(box):

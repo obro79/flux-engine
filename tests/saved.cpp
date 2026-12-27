@@ -245,8 +245,78 @@ void from_the_other() {
   }
   printf("ok   a gateway that is too far behind gets all from the other one, and only what it lacks\n");
 }
+// A state is fine and in the log, and messages that it names are not on the disk. Nobody has asked for one of them yet, so
+// nobody noticed. Then the other gateway died, and nobody had them.
+void lacks_messages() {
+  seed = 17;
+  Day day(seed, 900);
+  PretendDisk theirs;
+  Gateway other(theirs, {});
+  other.follow(day, 500), other.save();
+  const std::string all = theirs.messages;
+  const std::vector<std::pair<const char*, std::function<void(std::string&)>>> faults{
+      {"all gone", [](std::string& m) { m.clear(); }},
+      {"cut", [](std::string& m) { m.resize(m.size() / 2); }},
+      {"zeros at the start", [](std::string& m) { m.replace(0, 40, 40, 0); }},
+      {"one bit", [](std::string& m) { m[m.size() / 3] ^= 1; }},
+  };
+  for (auto& [what, fault] : faults) {
+    PretendDisk mine;
+    Gateway ours(mine, {});
+    ours.follow(day, 500), ours.save();
+    const auto kept = mine.kept;
+    fault(mine.messages);
+    PretendDisk alone = mine, dead = mine;
+    const Log log{400, 900};
+    const auto has = [&](const Place& p) { return log.has(p); };
+    i64 now = 1;
+    Finder f(mine, has, true, false);
+    CHECK(find(f, now, &other)->at.seq == 500 && f.fetched && mine.messages == all);
+    // By itself it can make them again if the log still has its start.
+    Finder g(alone, [](const Place&) { return true; }, false, false);
+    CHECK(!find(g, now, nullptr)->at.seq && alone.kept.empty());
+    // Else it opens without them. That is better than not at all, and it says so. The same if the other one is dead.
+    for (bool two : {false, true}) {
+      Finder h(dead, has, two, false);
+      const i64 began = now;
+      CHECK(h.find(now) || two);
+      CHECK(!h.complaint.empty() && (!two || find(h, now, nullptr)->at.seq == 500) && now - began <= Finder::kPatience + kMs && dead.kept == kept);
+    }
+  }
+  printf("ok   a gateway notices at its start that messages are gone, and gets them while somebody has them\n");
+}
+// Each of two gateways lacks what only the other one has. So each has to give while it searches.
+void help_each_other() {
+  seed = 19;
+  Day day(seed, 900);
+  PretendDisk disks[2];
+  std::string all;
+  for (auto& d : disks) {
+    Gateway g(d, {});
+    g.follow(day, 500), g.save(), all = d.messages;
+  }
+  const auto blocks = nasdaq::blocks_of(disks[0].kept.at(500));
+  CHECK(blocks.size() > 4);
+  for (size_t i = 0; i < blocks.size(); i++) disks[i % 2].messages[blocks[i].at + blocks[i].size / 2] ^= 1;
+  const Log log{400, 900};
+  const auto has = [&](const Place& p) { return log.has(p); };
+  Finder f[2]{Finder(disks[0], has, true, false), Finder(disks[1], has, true, false)};
+  bool done[2]{};
+  i64 now = 1;
+  for (; !done[0] || !done[1]; now += kMs) {
+    CHECK(now < 5000 * kMs);
+    for (int i : {0, 1}) {
+      if (done[i] || (done[i] = f[i].find(now).has_value())) continue;
+      bool save = false;
+      if (const auto q = f[i].ask(now)) f[i].hear(now, nasdaq::give(disks[1 - i], *q, 0, save));
+      CHECK(!save);
+    }
+  }
+  CHECK(disks[0].messages == all && disks[1].messages == all);
+  printf("ok   two gateways that each lack something mend each other\n");
+}
 // The state of the other one is ahead of our log for so long that a newer one was asked for. There is none, and later this
-// one is just right. This fails until Finder asks for it again. So it is the last one here, or the others would not run.
+// one is just right.
 void right_later() {
   seed = 5;
   Day day(seed, 900);
@@ -724,6 +794,13 @@ void saver() {
     CHECK(!s->may(seen));
     CHECK(!s->may(std::max(before + every, seen + 5 * kSecond) - 1) && s->may(std::max(after + every, seen + (seen - before))));
   }
+  // And no longer: what comes after its end is not the time that it took.
+  s.emplace(d.path, 0);
+  save(*s, third, 0);
+  siginfo_t how{};
+  CHECK(!waitid(P_ALL, 0, &how, WEXITED | WNOWAIT) && how.si_status == 0);
+  s->look(now_ns());
+  CHECK(s->may(now_ns() + kHour));
   printf("ok   between two saves it rests\n");
 }
 // Whether the log on the disk can be read from the record after this one.
@@ -763,7 +840,8 @@ void asks_the_other() {
 
   // Whoever asks. The other one is not there, or it hangs: a machine without power says nothing, and does not hang up.
   Socket link;
-  CHECK(ask_other(link, port, state).empty());
+  Giver nobody;
+  CHECK(ask_other(link, port, state, disk, nobody).empty());
   Socket door(open_link(port, true));
   for (int kind = 0; kind < 4; kind++) {
     std::atomic<bool> done = false;
@@ -781,7 +859,7 @@ void asks_the_other() {
       if (kind > 1) CHECK(recv(s.fd, &x, 1, 0) == 0);  // Until the one who asked hangs up.
     });
     const i64 began = now_ns();
-    const std::string got = ask_other(link, port, state);
+    const std::string got = ask_other(link, port, state, disk, nobody);
     done = !kind;
     CHECK(now_ns() - began < 10'000'000'000);
     // What still comes on a line that failed is no answer to the next question.
@@ -792,6 +870,29 @@ void asks_the_other() {
     if (!kind) door = Socket(open_link(port, true));
   }
   printf("ok   another gateway that hangs, dies or talks nonsense costs a second and no more\n");
+
+  // It asks us, and does not answer before it has our answer. If each waited for the other, both would for ever.
+  {
+    Giver giver;
+    const std::string here = d.path + "/here";
+    giver.door = Socket(open_link(here, true)), fcntl(giver.door.fd, F_SETFL, O_NONBLOCK);
+    std::thread other([&] {
+      const Socket s(accept(door.fd, nullptr, nullptr)), back(open_link(here, false));
+      fcntl(back.fd, F_SETFL, 0);
+      Question q;
+      CHECK(recv(s.fd, &q, sizeof q, MSG_WAITALL) == sizeof q);
+      write_all(back.fd, bytes(messages), "a socket");
+      std::string in(right(messages).size(), 0);
+      CHECK(recv(back.fd, in.data(), in.size(), MSG_WAITALL) == ssize_t(in.size()) && in == right(messages));
+      write_all(s.fd, right(q), "a socket");
+      char x;
+      CHECK(recv(s.fd, &x, 1, 0) == 0);
+    });
+    CHECK(ask_other(link, port, state, disk, giver) == right(state));
+    link = Socket();
+    other.join();
+  }
+  printf("ok   whoever waits for an answer gives one meanwhile\n");
 
   // Whoever is asked.
   Giver giver;
@@ -844,6 +945,6 @@ void asks_the_other() {
 
 int main() {
   streams(), goes_on(), own_ways(), from_the_other(), not_yet(), newer_ones_of_ours(), no_sense(), lies(), files(), orders_in_a_state(), saver(), looks_in_the_log(), asks_the_other();
-  right_later();
+  right_later(), lacks_messages(), help_each_other();
   return 0;
 }
