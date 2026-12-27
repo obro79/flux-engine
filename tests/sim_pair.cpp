@@ -42,6 +42,7 @@ std::atomic<u64> given{0}, older{0};  // Proof that the hard paths were walked.
 // If it ends with an error, it stays down until somebody has looked at it.
 struct Copy : Pair {
   const bool& forgot;  // Only then may that happen.
+  bool syncs = true;    // If not, its journal is in memory only.
   bool stopped = false;
   bool* refuses = nullptr;  // Set by a start that finds no way to begin. Only a disk that breaks its word may come to that.
   const u64 every, seed;
@@ -50,13 +51,31 @@ struct Copy : Pair {
   std::vector<pair::Entry> past;
   std::vector<pair::Entry>& log;  // Its released log, from record 1. A kill takes nothing of that.
   std::string wrong;
-  // What it stores and sends passes through here. A list that is wrong shows much later, and only if it
-  // meets a right one. So each is compared at once with what the released records say.
-  struct Checked : World {
+  // What it stores and sends passes through here.
+  struct Through : World {
     Copy& copy;
     World& w;
-    Checked(Copy& c, World& real) : copy(c), w(real) {}
+    Through(Copy& c, World& real) : copy(c), w(real) {}
     i64 now() override { return w.now(); }
+    void send(NodeId to, std::string_view m) override { w.send(to, m); }
+    void wake_at(i64 t) override { w.wake_at(t); }
+    void append(std::string_view r) override { w.append(r); }
+    void flush() override {
+      if (copy.syncs) w.flush();
+    }
+    void append_part(std::string_view first) override { w.append_part(first); }
+    void keep_parts(size_t n) override {
+      if (!copy.syncs) w.flush();  // Only for the pretend world, which wants to see that what is left is safe. A lost machine uses nothing of it.
+      w.keep_parts(n);
+    }
+    void keep(u64 seq, std::string_view whole) override { w.keep(seq, whole); }
+    std::string kept(u64 seq, size_t from, size_t many) override { return w.kept(seq, from, many); }
+    void keep_only(const std::vector<u64>& all) override { w.keep_only(all); }
+  };
+  // A list that is wrong shows much later, and only if it meets a right one. So each is compared at once
+  // with what the released records say.
+  struct Checked : Through {
+    using Through::Through;
     void send(NodeId to, std::string_view m) override {
       Msg h;
       memcpy(&h, m.data(), sizeof h);
@@ -68,9 +87,6 @@ struct Copy : Pair {
       }
       w.send(to, m);
     }
-    void wake_at(i64 t) override { w.wake_at(t); }
-    void append(std::string_view r) override { w.append(r); }
-    void flush() override { w.flush(); }
     void append_part(std::string_view first) override {
       pair::each_stored(first, [&](u64 what, std::string_view body) {
         if (what != pair::kPart) return;
@@ -79,10 +95,6 @@ struct Copy : Pair {
       });
       w.append_part(first);
     }
-    void keep_parts(size_t n) override { w.keep_parts(n); }
-    void keep(u64 seq, std::string_view whole) override { w.keep(seq, whole); }
-    std::string kept(u64 seq, size_t from, size_t many) override { return w.kept(seq, from, many); }
-    void keep_only(const std::vector<u64>& all) override { w.keep_only(all); }
   };
   // The clients' last numbers, who led, and the running checksum, at record `seq`. A snapshot that just came
   // is not among our records yet. Its lists were checked where they came from.
@@ -107,8 +119,9 @@ struct Copy : Pair {
   }
   Copy(NodeId i, const pair::Config& c, u64 e, u64 s, int& g, const bool& f, std::vector<pair::Entry>& l) : Pair(i, c), forgot(f), every(e), seed(s), good(g), log(l) {}
   static bool same(const pair::Entry& a, const pair::Entry& b) { return a.term == b.term && a.n == b.n && a.client == b.client && a.data == b.data; }
-  void start(World& w, std::string_view stored) override {
+  void start(World& real, std::string_view stored) override {
     if (stopped) return;
+    Through w(*this, real);
     try {
       Pair::start(w, stored);
     } catch (const Sim::NoRoom&) {
@@ -335,7 +348,7 @@ bool copy_1_at_once(u64, NodeId i, u64 life) { return i == 1 && life == 1; }
 bool often(u64 seed, NodeId i, u64 life) { return mix(seed, 0xB1A + i, life) % 10 < 3; }
 bool mostly(u64 seed, NodeId i, u64 life) { return mix(seed, 0xB1A + i, life) % 10 < 7; }
 
-Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead = 0, u32 broken = 0, bool forgets = false) {
+Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead = 0, u32 broken = 0, bool forgets = false, bool memory_only = false) {
   Scenario s{std::move(name), 5, {}, {}, {}};
   s.plan.active = 4 * kSec;
   s.plan.calm = 4 * kSec;
@@ -345,7 +358,7 @@ Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead
   s.plan.wild = 1u << kClients[0] | 1u << kClients[1];
   s.plan.kinds |= broken;
   s.plan.stays_dead = stays_dead;
-  s.body = [plan = s.plan, loses_disk, broken, forgets](Sim& sim) {
+  s.body = [plan = s.plan, loses_disk, broken, forgets, memory_only](Sim& sim) {
     sim.describe = words;
     size_t sent = 0;
     sim.pack = [&](NodeId, NodeId, std::string_view m) {
@@ -358,8 +371,9 @@ Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead
     u64 disks = 0;
     int good[2]{};
     std::vector<pair::Entry> released[3];
-    bool refuses[2]{};
+    bool refuses[2]{}, lost[2]{};
     sim.before_loss = [&](NodeId id) {  // Nobody syncs a released log.
+      if (id < 2) lost[id] = true;
       if (id < 2) released[id].resize(mix(sim.seed(), 0x5EC + id, sim.lives(id)) % (released[id].size() + 1));
     };
     auto some = [&](u64 which, u64 most) { return mix(sim.seed(), 0xF0, which) % most; };
@@ -367,6 +381,8 @@ Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead
     // What pair.cpp does before the rules see the stored bytes.
     auto mend = [&](NodeId i, std::string_view stored) -> size_t {
       if (i < 2 && sim.lives(i) && loses_disk(sim.seed(), i, sim.lives(i))) return watch.replaced = true, 0;
+      // Without syncs nobody can tell what is missing after the loss of a machine, so nothing is used.
+      if (i < 2 && std::exchange(lost[i], false) && memory_only) return watch.replaced = true, 0;
       if (i < 2 && std::exchange(refuses[i], false)) return refused++, watch.replaced = true, 0;
       if (pair::damaged(stored)) {  // The program refuses to start, and somebody puts in a new disk. But not for the witness.
         sim.check(broken & only({Lie, Rot}), "a power cut was mistaken for damage");
@@ -398,6 +414,7 @@ Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead
       auto p = std::make_unique<Copy>(i, c, i < 2 ? f.every : 0, sim.seed() + i, good[i % 2], memory.decided, released[i]);
       if (i < 2 && broken & only({Lie, Rot})) p->refuses = &refuses[i];
       p->stopped = i == 2 && watch.no_witness;
+      p->syncs = i == 2 || !memory_only;
       return p;
     };
     constexpr const char* node[]{"copy 0", "copy 1", "witness"};
@@ -639,6 +656,8 @@ int main(int n, char** a) {
   look(scenario("pair, records are forgotten, any restart may bring a blank disk", often, 0, 0, true), 100'000);
   look(scenario("pair, records are forgotten, one disk breaks its word", never, 0, only({Lie, Rot}), true), 50'000);
   look(old_leader_finds_blank_disk(true), 20'000);
+  look(scenario("pair, stored in memory only", never, 0, 0, false, true), 50'000);
+  look(scenario("pair, records are forgotten, stored in memory only", never, 0, 0, true, true), 50'000);
   if (number < o.from) return puts("there are not so many scenarios"), 2;
   printf("  %llu snapshots given to the other copy, %llu starts from the older of two\n", (unsigned long long)::given, (unsigned long long)older);
   printf("  %llu times a node came back without what it had confirmed, %llu times it then decided an election, %llu times a copy stopped because of that,\n  %llu times a node refused to start with a damaged disk\n", (unsigned long long)forgot, (unsigned long long)decided, (unsigned long long)loud, (unsigned long long)refused);
