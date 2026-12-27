@@ -12,6 +12,7 @@ each trader sent, what each was told, and what each price follower saw.
 import argparse
 import collections
 import concurrent.futures
+import fcntl
 import json
 import os
 import random
@@ -131,13 +132,22 @@ def answers(s, n):
         data = data[whole:]
 
 
+claims = None
+
+
 def free_ports(n):
-    """Not the ones the system hands out: a connection to somebody else could take one meanwhile."""
+    """Not the ones the system hands out: a connection to somebody else could take one meanwhile. Nor those of
+    another test that runs now: its program can be dead for a moment, and wants its port back. So each port has
+    a byte in a file, and who has the lock on that has the port until he ends."""
+    global claims
+    claims = claims or open(f"/tmp/flux-ports-{os.getuid()}", "a+b")  # Closing it would give all of them back.
     held = []
     while len(held) < n:
         s = socket.socket()
         try:
-            s.bind(("127.0.0.1", random.SystemRandom().randint(20_000, 32_000)))
+            port = random.SystemRandom().randint(20_000, 32_000)
+            fcntl.lockf(claims, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, port)
+            s.bind(("127.0.0.1", port))
             held.append(s)
         except OSError:
             s.close()
