@@ -341,8 +341,12 @@ def rested(a, quiet=20):
 
 def used(w, i):
     """The newest file of the log with something in it."""
-    files = sorted((w.dir / str(i)).glob("[VR]-????????.log"))
-    return max(int(p.name[2:10]) for p in files if p.open("rb").read(8) != bytes(8))
+    newest = 0
+    for p in (w.dir / str(i)).glob("[VR]-????????.log"):
+        with contextlib.suppress(FileNotFoundError), p.open("rb") as f:  # An old one can go while we look.
+            if f.read(8) != bytes(8):
+                newest = max(newest, int(p.name[2:10]))
+    return newest
 
 
 def file_of(state):

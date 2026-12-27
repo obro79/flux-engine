@@ -85,11 +85,12 @@ def hole(world, i, rnd):
 
 
 def dark(a, holes=True, later=False):
-    world, fine, rnd = World(True, a.seed, options=(*SMALL[:-4], "--snapshot-ms", 1000, "--keep-reports", 5000, "--keep-changes", 4096, "--max-mb", 16, "--behind-mb", 2)), False, random.Random(a.seed)
+    world, fine, rnd = World(True, a.seed, options=(*SMALL[:-4], "--snapshot-ms", 1000, "--keep-reports", 5000, "--keep-changes", 4096, "--max-mb", 16, "--behind-mb", 2), gate_options=("--save-ms", 4000)), False, random.Random(a.seed)
     try:
         bots, flood = begun(world, a)
         before = {user: raw(world, user) for user in TRADERS}
-        # The newest snapshot of each machine is newer than what its gateway saved last. Both are made when a file of the log is full, each by its own clock.
+        # The newest snapshot of each machine is newer than what its gateway saved last. Both are made when a file of the log is full,
+        # each by its own clock. The gateways save only every 4 s here, or it could take minutes until both are behind at once.
         end, looks, newer = time.monotonic() + 120, 0, 0
         while True:
             flood.send(700)
@@ -370,11 +371,17 @@ def beside(a):
             flood.send(3000)
         world.start(i)
         world.whole()
-        end = time.monotonic() + 60
-        while not world.has_the_day(i) and time.monotonic() < end and world.gate[i].poll() is None:
+        # It lived on, so it has the day from the old log at first. Then it sees that the log is another one, and begins again.
+        # The other machine may only go when that is over, or the day is lost and nobody is to blame.
+        end, since = time.monotonic() + 60, time.monotonic()
+        while time.monotonic() < min(end, since + 4) and world.gate[i].poll() is None:
+            if time.monotonic() < since + 4:
+                since = time.monotonic()
             time.sleep(0.1)
         if world.gate[i].poll() is not None:
             return f"FOUND: the gateway ended by itself with code {world.gate[i].poll()}: {world.said(i)[-600:]}"
+        if not world.has_the_day(i):
+            return f"FOUND: the machine came back, and 60 s later its gateway is still closed: {world.said(i)[-300:]}"
         settle(world, bots)
         world.kill(world.up, 1 - i)
         world.kill(world.gate, 1 - i)
