@@ -1,10 +1,12 @@
 """Bugs planted in the part where the gateway and an exchange that forgets are joined. The list of nasdaq_bugs.py does not have them.
 
-    python3 tests/nasdaq_more_bugs.py          every bug
+    python3 tests/nasdaq_more_bugs.py          every bug, about 40 minutes
     python3 tests/nasdaq_more_bugs.py lock     only bugs whose name has one of these words
+    python3 tests/nasdaq_more_bugs.py --long   what the long tests say about those in LIVE. Hours
 
-The same way of planting. Then outside, saved and sim_nasdaq look at those in QUICK, and nasdaq_forgets.py (steps, away,
-new_disk, damaged and late) at those in LIVE. What says NOT FOUND is something that no test of the gateway sees.
+The same way of planting. Then outside, saved and sim_nasdaq look at those in QUICK. Those in LIVE have the name of the test
+that has to notice in front: saved, shelf, or one of nasdaq_joined.py. Only that one is asked, so it notices for its own reason
+and not because something else was slow. What says NOT FOUND is something that no test of the gateway sees.
 """
 
 # ruff: noqa: E501
@@ -17,9 +19,12 @@ import sys
 import nasdaq_bugs
 from nasdaq_bugs import EDGE, FILES, MAIN, SAVED, plant
 
-SNAP, SAFE_FILES = "venue_snapshot.hpp", "safe_files.hpp"
+SNAP, SAFE_FILES, VENUE_MAIN, SAFE_MAIN = "venue_snapshot.hpp", "safe_files.hpp", "venue.cpp", "safe.cpp"
+REAL = "venue", "nasdaq_gate", "safe", "pair", "venue_client"
+# "Goes on without whether an order was immediate", io(l.ioc) in Edge::carry(), was in this list. It changes nothing that anybody can
+# see, so no test can notice it. Only why an order was canceled with nothing more to trade depends on it, and that happens in the record
+# that brought the order, where it is set just before. After that record the order has traded, is canceled, or was not immediate.
 QUICK = [
-    ("goes on without whether an order was immediate", EDGE, "io(l.named), io(l.ioc);", "io(l.named);"),
     ("goes on without the capacity of an order", EDGE, "io(l.side), io(l.capacity), ", "io(l.side), "),
     ("the time of the day begins anew after a start", EDGE, "io(midnight_), io(time_), ", "io(midnight_), "),
     ("a start does not know which session of the exchange it is", EDGE, "io(exchange_), ", ""),
@@ -28,16 +33,54 @@ QUICK = [
     ("what was copied is not saved as a state of its own", SAVED, "disk_.keep(place_of(got_)->seq, got_), copied_ = true;", "copied_ = true;"),
 ]
 LIVE = [
-    ("the full log file is not on the disk before the state", MAIN, "        log.save(0, log.size(), log.fd());\n", ""),
-    ("does not see that the log is another one now", MAIN, 'if (!std::filesystem::exists(log_path(dir, name, log.place().file))) throw StartAgain{"the log is another one now"};', ""),
-    ("ends when the log can not be read on", MAIN, 'throw StartAgain{"the log can not be read on from here"};', "throw;"),
-    ("a new gateway does not wait for the copy that is still saving", MAIN, "if (tries == 100 || stopping) throw;", "throw;"),
-    ("the copy that saves keeps our sockets open", MAIN, "for (int fd : sockets) close(fd);", "(void)sockets;"),
-    ("a single exchange keeps no old log for a gateway", SNAP, "if (logs) delete_logs(dir, name, std::min(kept[0].file, read), keep, step);", "if (logs) (void)keep, delete_logs(dir, name, std::min(kept[0].file, read), 0, step);"),
-    ("a single exchange keeps all of the old log", SNAP, "    if (bytes <= keep) return;\n", "    if (keep || bytes <= keep) return;\n"),
-    ("a machine of two keeps all of the old log", SAFE_FILES, "if (file != ~u64(0)) snapshot::delete_logs", "if (false) snapshot::delete_logs"),
-    ("the folder is not synced after a state has its name", FILES, 'put_in_place(unnamed, path(seq)), step_("named");', 'std::filesystem::rename(unnamed, path(seq)), step_("named");'),
+    ("saved", "the full log file is not on the disk before the state", MAIN, "        log.save(0, log.size(), log.fd());\n", ""),
+    ("another", "does not see that the log is another one now", MAIN, 'if (!std::filesystem::exists(log_path(dir, name, log.place().file))) throw StartAgain{"the log is another one now"};', ""),
+    ("gap", "ends when the log can not be read on", MAIN, 'throw StartAgain{"the log can not be read on from here"};', "throw;"),
+    ("saves", "a new gateway does not wait for the copy that is still saving", MAIN, "if (tries == 100 || stopping) throw;", "throw;"),
+    ("saves", "the copy that saves keeps our sockets open", MAIN, "for (int fd : sockets) close(fd);", "(void)sockets;"),
+    ("room", "a single exchange keeps no old log for a gateway", SNAP, "if (logs) delete_logs(dir, name, std::min(kept[0].file, read), keep, step);", "if (logs) (void)keep, delete_logs(dir, name, std::min(kept[0].file, read), 0, step);"),
+    ("room", "a single exchange keeps all of the old log", SNAP, "    if (bytes <= keep) return;\n", "    if (keep || bytes <= keep) return;\n"),
+    ("shelf", "a machine of two keeps all of the old log", SAFE_FILES, "if (file != ~u64(0)) snapshot::delete_logs", "if (false) snapshot::delete_logs"),
+    ("saved", "the folder is not synced after a state has its name", FILES, 'put_in_place(unnamed, path(seq)), step_("named");', 'std::filesystem::rename(unnamed, path(seq)), step_("named");'),
+    ("saved", "nobody may order while a copy saves", MAIN, "if (!waitpid(copy_, nullptr, WNOHANG)) return false;", "if (!waitpid(copy_, nullptr, 0)) return false;"),
+    ("saved", "the next life begins while the copy of the last one still saves", MAIN, "    if (copy_ > 0) waitpid(copy_, nullptr, 0);\n", ""),
+    ("saved", "saves all the time when saving is slow", MAIN, "std::max(began_ + every_, now + (now - began_))", "began_ + every_"),
+    ("saved", "a state is saved although its log file is gone", MAIN, 'if (!log) throw std::runtime_error("the log file is gone");\n        log.save(', "if (log) log.save("),
+    ("saved", "a log whose start is a hole counts as whole", MAIN, "if (!at.seq) return map_log(log_path(dir, name, 1)).word(0);", "if (!at.seq) return bool(map_log(log_path(dir, name, 1)));"),
+    ("saved", "a state of a record that is gone ends the gateway", MAIN, "  } catch (const std::exception&) {\n    return false;", "  } catch (const std::exception&) {\n    throw;"),
+    ("saved", "waits for ever for another gateway that hangs", MAIN, "setsockopt(link.fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof patience)", "(void)patience"),
+    ("saved", "asks again on a line that has failed", MAIN, "if (!fine) link = Socket(), in.clear();", "if (!fine) in.clear();"),
+    ("saved", "believes any size that the other gateway names", MAIN, "fine = h.size <= nasdaq::kPiece;", "fine = true;"),
+    ("saved", "a line that hangs keeps the other gateway out", MAIN, "const int fd = door.fd < 0 ? -1", "const int fd = door.fd < 0 || link.fd >= 0 ? -1"),
+    ("saved", "the end of a question is lost if it comes in two parts", MAIN, "bool fine = pull(link.fd, [&](std::string_view m) { in += m; });", "bool fine = pull(link.fd, [&](std::string_view m) { in = m; });"),
+    ("saved", "an unfinished state from before is mixed into the next", FILES, "const File f(unnamed, O_RDWR | O_CREAT | O_TRUNC);", "const File f(unnamed, O_RDWR | O_CREAT);"),
+    ("saved", "gives the state of no use again when a newer one is wanted", SAVED, "if (!q.state && h.state <= q.newer_than)", "if (!q.state && h.state < q.newer_than)"),
+    ("saves", "two copies save at the same time", MAIN, "if (!saver.may(now_ns())) return;", "(void)saver.may(now_ns());"),
+    ("saves", "the copy holds the lines of the clients", MAIN, "for (auto& [id, s] : clients) sockets.push_back(s.fd);", ""),
+    ("saves", "the copy holds the line to the other gateway", MAIN, "udp.fd, giver.door.fd, giver.link.fd, exchange.fd};", "udp.fd, giver.door.fd, exchange.fd};"),
+    ("unsaved", "forces the new log file onto the disk and not the full one", MAIN, "save(before, before.file);", "save(before, log.place().file);"),
+    ("asked", "saves again and again after the other gateway asked once", MAIN, "sockets), giver.save = false;", "sockets);"),
+    ("asked", "a state for the other gateway waits for the end of a log file", MAIN, "if (giver.save) save(log.place(), 0);", ""),
+    ("spoiled", "goes back to its own state after it was of no use", MAIN, "for (bool again = false;; again = true) try {", "for (bool again = false;;) try {"),
+    ("room", "one file more of the log stays than was asked for", SNAP, "    if (bytes <= keep) return;\n", "    if (bytes <= keep + size) return;\n"),
+    ("room", "a single exchange takes the megabytes for kilobytes", VENUE_MAIN, 'u64(args.num("keep-mb")) << 20', 'u64(args.num("keep-mb")) << 10'),
+    ("room_two", "a machine of two takes the megabytes for kilobytes", SAFE_MAIN, 'u64(a.num("keep-mb")) << 20', 'u64(a.num("keep-mb")) << 10'),
 ]
+
+
+def said(ran):
+    all = [x.strip() for x in ran.stderr.splitlines() if re.match(r"\w+(Error|Exception)\b", x) or x.lstrip().startswith("assert ")]
+    return all[-1] if all else (ran.stdout + ran.stderr).strip()[-200:]
+
+
+def joined(who, box):
+    """Asks only the test that has to notice."""
+    if who in ("saved", "shelf"):
+        ran = subprocess.run([box / "build" / who], capture_output=True, text=True, timeout=300)
+        bad = [x for x in ran.stdout.splitlines() if not x.startswith("ok ")] or [ran.stderr.strip()[-200:]]
+        return ran.returncode and f"{who}: {bad[0]}"
+    ran = subprocess.run([sys.executable, "-B", box / "tests/nasdaq_joined.py", who], capture_output=True, text=True, env={**os.environ, "TMPDIR": str(box)}, timeout=600)
+    return ran.returncode and f"nasdaq_joined.py {who}: {said(ran)}"
 
 
 def live(box):
@@ -47,23 +90,23 @@ def live(box):
     parts = [("nasdaq_forgets.py", x) for x in ("steps", "late", "new_disk", "damaged", "away")] + [("nasdaq_breaks.py", x) for x in ("beside", "frozen")]
     for test, part in parts:
         ran = subprocess.run([sys.executable, "-B", box / "tests" / test, part], capture_output=True, text=True, env=env)
-        said = [x.strip() for x in ran.stderr.splitlines() if re.match(r"\w+(Error|Exception)\b", x) or x.lstrip().startswith("assert ")]
         if ran.returncode or "FOUND" in ran.stdout:
-            found.append(f"{test} {part}: {said[-1][:200] if said else ran.stdout[:200]}")
+            found.append(f"{test} {part}: {said(ran)[:200]}")
     return "\n    ".join(found)
 
 
 def main():
+    words, long = [w for w in sys.argv[1:] if w != "--long"], "--long" in sys.argv
     missed = total = 0
-    for programs, table, look in ((("sim_nasdaq", "outside", "saved"), QUICK, nasdaq_bugs.found), (("venue", "nasdaq_gate", "safe", "pair", "venue_client"), LIVE, live)):
-        for bug in table:
-            if sys.argv[1:] and not any(word in bug[0] for word in sys.argv[1:]):
-                continue
-            box = plant(programs, *bug)
-            said = look(box)
-            shutil.rmtree(box)
-            total, missed = total + 1, missed + (not said)
-            print(f"{bug[0]}\n    {said or 'NOT FOUND'}", flush=True)
+    for bug in ([] if long else [("", *b) for b in QUICK]) + LIVE:
+        who, name = bug[:2]
+        if words and not any(word in name for word in words):
+            continue
+        box = plant(REAL if long else ("sim_nasdaq", "outside", "saved") if not who else (who,) if who in ("saved", "shelf") else REAL, *bug[1:])
+        says = live(box) if long else joined(who, box) if who else nasdaq_bugs.found(box)
+        shutil.rmtree(box)
+        total, missed = total + 1, missed + (not says)
+        print(f"{name}\n    {says or 'NOT FOUND'}", flush=True)
     print(f"{total - missed} of {total} found")
 
 
