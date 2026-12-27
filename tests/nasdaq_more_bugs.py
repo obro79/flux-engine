@@ -41,11 +41,16 @@ LIVE = [
 
 
 def live(box):
-    env = {**os.environ, "TMPDIR": str(box)}
-    test = ["nasdaq_forgets.py", "steps", "late", "away", "new_disk", "damaged"]
-    ran = subprocess.run([sys.executable, "-B", box / "tests" / test[0], *test[1:]], capture_output=True, text=True, env=env)
-    said = [x.strip() for x in ran.stderr.splitlines() if re.match(r"\w+(Error|Exception)\b", x) or x.lstrip().startswith("assert ")]
-    return f"{test[0]} {test[1 + len(re.findall('^ok', ran.stdout, re.M))]}: {said[-1][:200]}" if ran.returncode else None
+    """Each part alone, because `away` fails now and then on a busy machine, whatever the bug. Beside nasdaq_forgets.py also two of
+    nasdaq_breaks.py, so that one sees whether a test could notice."""
+    env, found = {**os.environ, "TMPDIR": str(box)}, []
+    parts = [("nasdaq_forgets.py", x) for x in ("steps", "late", "new_disk", "damaged", "away")] + [("nasdaq_breaks.py", x) for x in ("beside", "frozen")]
+    for test, part in parts:
+        ran = subprocess.run([sys.executable, "-B", box / "tests" / test, part], capture_output=True, text=True, env=env)
+        said = [x.strip() for x in ran.stderr.splitlines() if re.match(r"\w+(Error|Exception)\b", x) or x.lstrip().startswith("assert ")]
+        if ran.returncode or "FOUND" in ran.stdout:
+            found.append(f"{test} {part}: {said[-1][:200] if said else ran.stdout[:200]}")
+    return "\n    ".join(found)
 
 
 def main():

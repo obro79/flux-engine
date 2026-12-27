@@ -18,6 +18,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -108,7 +109,7 @@ def dark_kill(a):
     return dark(a, False)
 
 
-def real_dark(a, cuts=6):
+def real_dark(a, cuts=10):
     """The same with a real disk: an image of it is copied in one instant while everybody trades. The copy has what had been
     handed to the disk, and nothing that was still in memory. Then everything goes on from the copy. macOS only."""
     from power_cut import new_disk, run
@@ -128,7 +129,14 @@ def real_dark(a, cuts=6):
             end = time.monotonic() + rnd.uniform(1, 6)
             while time.monotonic() < end:
                 flood.send(700)
+            # What a system does by itself now and then: it writes changed pages to the disk. The cut comes in the middle of that.
+            writes = [subprocess.Popen([sys.executable, "-c", "import os, sys, time\nend = time.monotonic() + 3\nwhile time.monotonic() < end:\n for p in sys.argv[1:]:\n  os.fsync(os.open(p, os.O_RDONLY))", *(str(p) for i in (0, 1) for p in sorted((world.dir / str(i)).glob("R-????????.log")))]) for _ in range(1)]
+            time.sleep(rnd.uniform(0.1, 0.3))
+            flood.send(1500)
             run("cp", "-c", image, work / "cut.dmg")
+            for w in writes:
+                w.kill()
+                w.wait()
             for table in (world.gate, world.up):
                 for p in table.values():
                     p.kill()
