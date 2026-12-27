@@ -498,6 +498,8 @@ class Pair : public Node {
     const auto reigns = take_list<Reign>(body, p.seal.reigns);
     // It takes the place of all that we have, so what we had released has to be in it.
     if (!log_.same_to(std::min(released_, m.seq), reigns)) throw std::logic_error(kReplaced);
+    // It has to say who led first. An older version did not. We would store it, and refuse our own journal at the next start.
+    if (std::none_of(reigns.begin(), reigns.end(), [&](const Reign& r) { return r.first <= m.seq; })) return;
     const bool have = log_.had(m.seq, m.seq_term);  // Rule 9. A late piece must not take away what came after it.
     if (have && m.seq >= log_.begin() && log_.sum_at(m.seq) != p.seal.log) throw std::logic_error(kForgot);
     bool whole = false;
