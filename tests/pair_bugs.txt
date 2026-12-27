@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py pair: 26 of 105 bugs tried, 25 noticed, and by what.
+Written by tests/run_bugs.py pair: 37 of 105 bugs tried, 36 noticed, and by what.
 
 votes twice in one term
     sim_pair, runs: 25 / 31 / 19. pair, witness killed between two votes: two leaders in one term
@@ -72,9 +72,42 @@ takes a repeated record twice
 takes a record after a lost one
     sim_pair, runs: 2 / 1 / 1. pair, witness restarted then lost: a client's writes were lost, repeated or out of order
     pair_node: seed 1: a client's record is missing, doubled or out of order
+a dropped record cannot come again
+    sim_pair, runs: 1,303 / 3,226 / 482. pair, the leader hears nobody and then dies: a client's writes were lost, repeated or out of order
+    pair_node: clients at any place: a client's last record is wrong
 does not sync at restart
     sim_pair, runs: 11 / 1 / 31. pair, witness restarted then lost: a new leader lacks released records
     pair_node: seed 8: a new leader lacks released record 1
 synced mark written before the sync
     sim_pair, runs: 43 / 14 / 191. pair, a confirmation from an old term arrives late: a power cut was mistaken for damage
     pair_node: not found
+a blank disk may vote
+    sim_pair, runs: 1 / 1 / 1. pair, an old leader finds a blank disk: a released record was replaced
+    pair_node: seed 14: two leaders in term 2
+a blank disk may lead
+    sim_pair, runs: 1 / 2 / 3. pair, the leader dies while filling a blank disk: a new leader lacks released records
+    pair_node: seed 1: a new leader lacks released record 1
+a blank disk is let in by any note
+    sim_pair, runs: 2 / 1 / 1. pair, the leader dies while filling a blank disk: a new leader lacks released records
+    pair_node: seed 97: a new leader lacks released record 1
+a blank disk is let in half filled
+    sim_pair, runs: 41 / 6 / 8. pair, the leader dies while filling a blank disk: a new leader lacks released records
+    pair_node: unfilled blank disk: a blank copy led
+a blank disk is let in without the witness
+    sim_pair, runs: 1 / 1 / 1. pair, an old leader finds a blank disk: a released record was replaced
+    pair_node: unfilled blank disk: a blank copy led
+what a blank disk stores counts at once
+    sim_pair, runs: 1 / 1 / 1. pair, an old leader finds a blank disk: a released record was replaced
+    pair_node: not found
+the lost disk's confirmations still count
+    sim_pair, runs: 10 / 4 / 1. pair, the leader dies while filling a blank disk: a new leader lacks released records
+    pair_node: quick blank disk: a new leader lacks released record 1
+all new disks get the same name
+    sim_pair, runs: 16,289 / 8,561 / 3,018. pair, a blank disk is replaced while it is filled: a new leader lacks released records
+    pair_node: not found
+does not notice that a new disk was replaced again
+    sim_pair, runs: 56 / 1,978 / 2,799. pair, any restart may bring a blank disk: a new disk was filled but never let in
+    pair_node: not found
+does not store that the disk was refilled
+    sim_pair, runs: never. NOT FOUND
+    pair_node: refilled copy remembers: a copy that had everything did not take over after a restart
