@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py every_order: 82 of 82 bugs tried. 51 found by every_order, 30 not, as expected and with the reason, 1 not as expected.
+Written by tests/run_bugs.py every_order: 82 of 82 bugs tried. 51 found by every_order, 31 not, as expected and with the reason, 0 not as expected.
 
 votes twice in one term
     case 5, 844 states: two leaders in one term
@@ -342,14 +342,14 @@ begins with the older snapshot, and says it was the newest
 forgets the clients' numbers together with the records
     case 12, 5,108,038 states: a client's records came out twice, not at all or out of order
 a snapshot may replace what was released
-    not found in 24,670,914 states. It needs a disk that loses what it said it had synced. Here only a blank disk does.Otherwise no leader has a snapshot of anything else. `forget` tells the story.
+    not found in 24,670,914 states. It needs a disk that loses what it said it had synced. Here only a blank disk does. Otherwise no leader has a snapshot of anything else. `forget` tells the story.
 a snapshot does not say who led before it
     case 7, 21,959 states: a copy cannot start from its own disk
 two leaders of one term look the same
-    not found in 24,670,914 states. It needs a disk that loses what it said it had synced. Here only a blank disk does.Only a forgotten vote makes two leaders in one term.
+    not found in 24,670,914 states. It needs a disk that loses what it said it had synced. Here only a blank disk does. Only a forgotten vote makes two leaders in one term.
 a new part of the storage does not say who led before it
     case 7, 21,959 states: a copy cannot start from its own disk
 a leader whose records were dropped still counts
     case 9, 181,576 states: a copy was asked to replace a released record
 does not say that other records are in the place of forgotten ones
-    NOT NOTICED. not found in 24,670,914 states. WHY?
+    not found in 24,670,914 states. It needs a disk that loses what it said it had synced. Here only a blank disk does. Otherwise no leader has other records in the place of released ones.

@@ -17,7 +17,7 @@ from pair_bugs import BUGS, FORGETS, plant  # noqa: E402
 
 SLOWER = "It can only make things slower or stop them, and every_order does not look at that. "
 DAMAGE = "It needs a snapshot that has gone bad, and here none does. "
-FORGOT = "It needs a disk that loses what it said it had synced. Here only a blank disk does."
+FORGOT = "It needs a disk that loses what it said it had synced. Here only a blank disk does. "
 UNSEEN = {
     "does not look at a newer note that is shown": SLOWER + "A voter says no more often, as if its vote was lost.",
     "a dropped record cannot come again": "From reading only: to do harm it needs two records of one client, one of the other, and three terms.",
