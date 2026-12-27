@@ -24,9 +24,15 @@ class MemoryLog {
   size_t bytes() const { return bytes(begin_, last()); }
   size_t bytes(u64 after, u64 end) const { return upto(end) - upto(after); }
   const Entry& at(u64 seq) const { return log_[seq - begin_ - 1]; }
-  u64 term_at(u64 seq) const { return seq == begin_ ? begin_term_ : at(seq).term; }
+  u64 term_at(u64 seq) const {  // Also of one that is forgotten.
+    if (seq > begin_) return at(seq).term;
+    if (seq == begin_) return begin_term_;
+    const auto after = std::partition_point(reigns_.begin(), reigns_.end(), [&](const Reign& r) { return r.first <= seq; });
+    return after == reigns_.begin() ? 0 : std::prev(after)->term;
+  }
   u32 sum_at(u64 seq) const { return seq == begin_ ? begin_sum_ : at(seq).sum; }
-  bool has(u64 seq, u64 term) const { return seq >= begin_ && seq <= last() && term_at(seq) == term; }
+  bool has(u64 seq, u64 term) const { return seq >= begin_ && had(seq, term); }
+  bool had(u64 seq, u64 term) const { return seq <= last() && term_at(seq) == term; }  // Has it, or has forgotten it.
   u64 newest_from(NodeId client) const {
     auto i = newest_.find(client);
     return i == newest_.end() ? 0 : i->second;
@@ -34,11 +40,13 @@ class MemoryLog {
   void add(const EntryHead& h, std::string_view data) {
     log_.push_back({h.term, h.n, h.client, std::string(data), upto(last()) + sizeof(Entry) + data.size(), crc32(data.data(), data.size(), crc32(&h, sizeof h, sum_at(last())))});
     newest_[h.client] = h.n;
+    if (reigns_.empty() || reigns_.back().term != h.term) reigns_.push_back({h.term, last(), sum_at(last()), 0});
   }
   // Drops record `seq` and everything after it.
   void cut(u64 seq) {
     if (seq <= begin_) throw std::logic_error("asked to cut a record that a snapshot covers");
     for (; last() >= seq; log_.pop_back()) newest_[log_.back().client] = log_.back().n - 1;  // It must be able to come again.
+    while (!reigns_.empty() && reigns_.back().first > last()) reigns_.pop_back();
   }
   // Drops the records up to `seq` from the front.
   void forget(u64 seq) {
@@ -48,12 +56,15 @@ class MemoryLog {
     }
   }
   // Forgets everything, and goes on after record `seq`.
-  void begin_at(u64 seq, u64 term, u32 sum, const std::vector<Newest>& clients) {
-    log_.clear(), newest_.clear();
+  void begin_at(u64 seq, u64 term, u32 sum, const std::vector<Newest>& clients, const std::vector<Reign>& reigns) {
+    log_.clear(), newest_.clear(), reigns_ = reigns;
     begin_ = seq, begin_term_ = term, begin_sum_ = sum, begin_upto_ = 0;
     for (auto& c : clients) newest_[c.client] = c.n;
     begin_newest_ = newest_;
   }
+  std::vector<Reign> reigns_to(u64 seq) const { return up_to(reigns_, seq); }
+  // Whether a log with these reigns has the same records as this one up to `seq`.
+  bool same_to(u64 seq, const std::vector<Reign>& reigns) const { return up_to(reigns_, seq) == up_to(reigns, seq); }
   // The newest record of each client up to `seq`. Counted from the end of the log that is nearer.
   std::vector<Newest> newest_at(u64 seq) const {
     auto then = seq - begin_ < last() - seq ? begin_newest_ : newest_;
@@ -86,8 +97,13 @@ class MemoryLog {
   }
 
  private:
+  static std::vector<Reign> up_to(std::vector<Reign> all, u64 seq) {
+    while (!all.empty() && all.back().first > seq) all.pop_back();
+    return all;
+  }
   size_t upto(u64 seq) const { return seq == begin_ ? begin_upto_ : at(seq).upto; }
   std::deque<Entry> log_;
+  std::vector<Reign> reigns_;  // Since record 1. A few for each takeover, so they are never forgotten.
   std::map<NodeId, u64> newest_, begin_newest_;  // At the end of the log, and at its begin.
   u64 begin_ = 0, begin_term_ = 0;
   u32 begin_sum_ = 0;

@@ -30,6 +30,16 @@ inline size_t ask_size(const char* p, size_t have) {
   if (!read_packet({p, sizeof h}, h, body)) throw std::invalid_argument("not a request");
   return sizeof h;
 }
+// Refuses a log that another version wrote, by its first good record. A LogWriter would first
+// repair it and delete its spare files, so this has to come before one. It changes nothing.
+inline void refuse_old_log(const std::string& dir, char name) {
+  for (u64 file : log_files(dir, name)) {
+    const Map m = map_log(log_path(dir, name, file));
+    Rec r;
+    for (size_t at = 0; at + sizeof r <= m.size(); at += 8)
+      if (m.word(at) && good_head(m, at, r) && crc32(m.data() + at + sizeof r, r.len, kSeed) == r.crc) return void(command_in(r, m.data() + at + sizeof r));
+  }
+}
 inline int until(i64 wake) { return int(std::clamp<i64>((wake - now_ns()) / 1'000'000, 0, 1000)); }
 
 struct RepairWorld : World {

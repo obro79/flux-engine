@@ -16,7 +16,7 @@ $(OUT)/%: src/day/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp)
 # Fuzzing: any bytes at all, wherever bytes from outside come in. Linux has a tool
 # for it, libFuzzer. Apple's compiler does not, so there tests/fuzz_main.cpp does the
 # same in a simpler way. This rule has to come before the next one.
-FUZZERS := parse log checkpoint orders feed pair nasdaq_orders itch mold
+FUZZERS := parse log checkpoint orders feed pair nasdaq_orders itch mold outside
 FUZZ_SECONDS ?= 20
 FUZZ_FLAGS := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 ifeq ($(shell uname),Darwin)
@@ -64,6 +64,9 @@ sim-planted:
 # the two readings against each other: 100,000 messages. About a minute.
 nasdaq: $(OUT)/nasdaq_mirror
 	bad=0; for t in reference.py client.py "mirror.py $(OUT)/nasdaq_mirror"; do echo "== nasdaq_$$t"; python3 tests/nasdaq_$$t || bad=1; done; exit $$bad
+# Whole made-up days in those formats, with kills, freezes and lost prices, judged with the logs and without them. About five minutes.
+nasdaq-day: all
+	python3 tests/nasdaq_day.py
 demo: all
 	python3 demo/server.py
 # A made-up trading day on a page, for whoever wants to kill the exchange. SCENARIO=FILE plays another one.
@@ -78,4 +81,4 @@ clean:
 reference-match: $(OUT)/match $(OUT)/outside
 	python3 tests/reference_match.py 300000 1 $(OUT)/match
 	python3 tests/reference_outside.py 5000 40 $(OUT)/outside
-.PHONY: all tests check check-cpp reference-match tsan clean sim every-order sim-planted nasdaq demo live fuzz day
+.PHONY: all tests check check-cpp reference-match tsan clean sim every-order sim-planted nasdaq nasdaq-day demo live fuzz day

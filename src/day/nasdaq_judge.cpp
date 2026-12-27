@@ -29,6 +29,8 @@
 // were old. How long after the answer the price came is measured and printed. And the time of
 // a message is only compared with the other messages about the same thing.
 #define JUDGE_WITHOUT_MAIN
+#include <utility>
+
 #include "judge.cpp"
 #include "plain_ouch.hpp"
 
@@ -331,7 +333,7 @@ class NasdaqJudge : public Judge<PlainOuch> {
     const u64 target = way == Way::Enter ? 0 : id(order_[l.target]);
     // How it is meant stands where our own orders have the program: number of pieces, kind, sale, bad, group, code.
     const u64 rest = u64(c.program) >> 8;
-    const u64 kind = way == Way::Less ? 0 : l.act == Replace ? (only_wait_[n] ? OnlyWait : Limit) : l.act, sale = way == Way::Swap ? 3 : 0;
+    const u64 kind = way == Way::Less ? 0 : l.act == Replace ? u64(only_wait_[n] ? OnlyWait : Limit) : u64(l.act), sale = way == Way::Swap ? 3 : 0;
     return c.act == (way == Way::Enter ? kEnter : way == Way::Swap ? kSwap : kReduce) && c.trader == l.trader && c.id == (way == Way::Less ? 0 : id(n)) && c.target == target &&
            c.qty == (l.act == Cancel ? 0 : l.qty) && c.price == (way == Way::Less || l.act == Market ? 0 : l.price * scale_) && c.side == (way == Way::Enter ? l.side : 0) &&
            c.stock == (way == Way::Enter ? l.stock : 0) && rest == (kind | sale << 8);
