@@ -11,6 +11,8 @@
               then its machine has to lead
     new_disk  the same with a machine whose disk is new. Once so early that the log still has its first file
     damaged   a byte of the messages changes on the disk of one gateway, and a client wants just those
+    no_sense  the newest state on the disk has a right checksum and makes no sense. The gateway goes on from
+              the one before it, and does not die of the same one at every start
     chaos     four traders on two machines, while machines, programs and disks go, and gateways stay away
 
 Whatever happened, at the end every client gets each message of the day once more, from the first,
@@ -23,6 +25,7 @@ import socket
 import subprocess
 import sys
 import time
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -331,6 +334,30 @@ def damaged(a):
         world.close(keep=not fine)
 
 
+def no_sense(a):
+    world, fine = World(False, a.seed, options=ONE, gate_options=OFTEN), False
+    try:
+        bots, flood = [Bot(world, user, a.seed) for user in TRADERS], Flood(world, "FLOOD", a.seed)
+        flood.until_forgotten()
+        trade(world, bots, 100)
+        settle(world, bots)
+        before = {user: raw(world, user) for user in TRADERS}
+        world.kill(world.gate, 0)
+        newest = max(world.streams(0).glob("state-*"))
+        rest = newest.read_bytes()[4:] + b"x"
+        newest.write_bytes(zlib.crc32(rest).to_bytes(4, "little") + rest)
+        world.start_gate(0)
+        same_story(world, before, 0)
+        assert "makes no sense" in world.said(0) and world.gate[0].poll() is None
+        trade(world, bots, 40)
+        settle(world, bots)
+        compare(world, bots)
+        fine = True
+        return "it went on from the state before"
+    finally:
+        world.close(keep=not fine)
+
+
 def chaos(a):
     count = dict(kill=0, away=0, disk=0)
     flood = []
@@ -376,7 +403,7 @@ def chaos(a):
     return f"{count['kill']} kills, {count['away']} gateways away for some seconds, {count['disk']} new disks"
 
 
-TESTS = {t.__name__: t for t in (steps, late, away, new_disk, damaged, chaos)}
+TESTS = {t.__name__: t for t in (steps, late, away, new_disk, damaged, no_sense, chaos)}
 
 
 def main():

@@ -345,8 +345,7 @@ class Matcher {
     u64 id;
     u32 price, open, filled;
     u16 trader, stock;
-    u8 side;
-    bool post;
+    u8 side, post;  // `post` is 0 or 1.
     u16 zero;
     u32 note;  // From outside: the group, and in the last two bits which kind of sale it is.
   };
@@ -407,7 +406,7 @@ class Matcher {
     const u32 l = prices_.insert(root_[o.stock][o.side], o.stock, o.side, o.price), i = orders_.insert(Orders::key(o.trader, o.id));
     Level& q = prices_[l];
     Waiting& w = orders_[i];
-    w.level = l, w.open = o.open, w.filled = o.filled, w.post = o.post, w.before = q.last, w.after = 0;
+    w.level = l, w.open = o.open, w.filled = o.filled, w.post = o.post & 1, w.before = q.last, w.after = 0;
     if (q.last) orders_[q.last].after = i;
     else q.first = i;
     q.last = i;
@@ -693,7 +692,7 @@ class Matcher {
       for (Order o; n; n--) {
         io(o);
         if (orders_.full()) throw std::runtime_error("a snapshot with more orders than the book has room for");
-        if (o.stock == 0 || o.stock >= kStocks || o.trader >= kTraders || o.side > 1 || check(o.price, o.open) != Why::None)
+        if (o.id >> 48 || o.stock == 0 || o.stock >= kStocks || o.trader >= kTraders || o.side > 1 || o.post > 1 || check(o.price, o.open) != Why::None)
           throw std::runtime_error("a snapshot with an order that can not be");
         queue(o);
       }

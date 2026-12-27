@@ -112,20 +112,16 @@ std::string ask_other(Socket& link, const std::string& port, const nasdaq::Quest
 // The other gateway, when it asks.
 struct Giver {
   Socket door, link;
-  std::string in, out;
+  nasdaq::Giving say;
   bool save = false;  // It needs a newer state than there is.
   void look(nasdaq::Disk& disk, u64 followed) {
-    if (const int fd = door.fd < 0 ? -1 : accept(door.fd, nullptr, nullptr); fd >= 0) tune(fd), link = Socket(fd), in.clear(), out.clear();  // There is only one other.
+    if (const int fd = door.fd < 0 ? -1 : accept(door.fd, nullptr, nullptr); fd >= 0) tune(fd), link = Socket(fd), say = {};  // There is only one other.
     if (link.fd < 0) return;
-    bool fine = pull(link.fd, [&](std::string_view m) { in += m; });
-    if (nasdaq::Question q; out.empty() && in.size() >= sizeof q) {
-      memcpy(&q, in.data(), sizeof q), in.erase(0, sizeof q);
-      fine &= q.magic == nasdaq::kGiveMagic;
-      if (fine) out = nasdaq::give(disk, q, followed, save);
-    }
+    std::string_view heard;
     size_t took = 0;
-    fine = fine && push(link.fd, out, took), out.erase(0, took);
-    if (!fine || in.size() > sizeof(nasdaq::Question)) link = Socket();
+    const bool fine = pull(link.fd, [&](std::string_view m) { heard = m; }) && say.hear(disk, followed, save, heard) && push(link.fd, say.out, took);
+    say.out.erase(0, took);
+    if (!fine) link = Socket();
   }
 };
 // Saves what the gateway is now, in a copy of this program (fork), so that nobody waits. The copy has
@@ -200,7 +196,7 @@ void live(const Args& args, nasdaq::Disk& disk, bool again) {
   times.beat = args.num("beat-ms") * 1'000'000, times.give_up = args.num("give-up-ms") * 1'000'000, times.linger = args.num("linger-ms") * 1'000'000;
   nasdaq::Tape tape(disk);
   nasdaq::Gate gate(tape.make(), kMaxOrders, times);
-  nasdaq::put_into(tape, gate.edge(), *begin);
+  nasdaq::begin_with(disk, tape, gate.edge(), *begin);
   gate.of_a_pair = name == 'R';
   gate.configure(setup_in(args.str("setup")));
   LogReader log(dir, name, begin->at);
@@ -267,7 +263,7 @@ void live(const Args& args, nasdaq::Disk& disk, bool again) {
     // ---- Whoever has something to say.
     const bool listens = gate.listens();
     polls.assign({{door.fd, POLLIN, 0}, {asks.fd, POLLIN, 0}, {exchange.fd, short(POLLIN | (gate.to_exchange().empty() ? 0 : POLLOUT)), 0},
-                  {giver.door.fd, POLLIN, 0}, {giver.link.fd, short(giver.out.empty() ? POLLIN : POLLOUT), 0}});
+                  {giver.door.fd, POLLIN, 0}, {giver.link.fd, short(giver.say.out.empty() ? POLLIN : POLLOUT), 0}});
     for (auto& [id, fd] : clients) {
       soup::Server* c = gate.client(id);
       polls.push_back({fd.fd, short((listens ? POLLIN : 0) | (c && !c->output().empty() ? POLLOUT : 0)), 0});

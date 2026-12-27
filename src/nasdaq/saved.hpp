@@ -6,7 +6,8 @@
 //                  where it is. The file of the other machine has the same bytes.
 //   two states     All that the gateway had in its memory after a certain record: the orders,
 //                  the streams' last messages, and where in the file each block is, with a
-//                  checksum. A state counts only if its record is still in the log.
+//                  checksum. A state counts only if its record is still in the log. One with a right checksum
+//                  that makes no sense is deleted, or it would stop every start.
 //
 // So a gateway begins in one of three ways, and after each it is the same as if it had read
 // the log from the first record:
@@ -24,6 +25,7 @@
 
 #include "../venue_snapshot.hpp"
 #include "edge.hpp"
+#include "mold.hpp"
 
 namespace flux::nasdaq {
 class Disk {
@@ -59,12 +61,16 @@ class Tape {
       std::vector<u32> at;  // Where each one's length is.
       size_t size(size_t from) const { return size_t(u8(bytes[from])) << 8 | u8(bytes[from + 1]); }
       std::string_view get(size_t i) const { return std::string_view(bytes).substr(at.at(i) + 2, size(at[i])); }
-      void find() {
+      // False if this is anything else than whole messages of at most so many bytes.
+      bool find(size_t most) {
         at.clear();
-        for (size_t from = 0; from + 2 <= bytes.size(); from += 2 + size(from)) at.push_back(u32(from));
+        size_t from = 0;
+        for (; from + 2 <= bytes.size() && size(from) <= most; from += 2 + size(from)) at.push_back(u32(from));
+        return from == bytes.size();
       }
     };
     Tape& tape_;
+    const size_t most_;      // Bytes in a message. One that fits into no packet would stop whoever sends it.
     std::vector<u32> full_;  // Which blocks of the tape are its own.
     Open newest_;            // Of what is not in the file yet.
     mutable Open read_;
@@ -81,13 +87,15 @@ class Tape {
     }
 
    public:
-    Stream(std::string session, Tape& tape) : Messages(std::move(session)), tape_(tape) {}
+    Stream(std::string session, Tape& tape, size_t most) : Messages(std::move(session)), tape_(tape), most_(most) {}
     std::string_view at(u64 number) const override {
       if (!number || number >= next()) throw std::out_of_range("no such message");
       const u64 b = (number - 1) / tape_.each_;
       if (b < full_.size() && b != which_) {
         which_ = ~u64(0), read_.bytes = tape_.block(full_[b]);
-        read_.find(), which_ = b;
+        // The checksum only says that this is what somebody wrote.
+        if (!read_.find(most_) || read_.at.size() != tape_.each_) throw StartAgain{"messages on the disk are damaged"};
+        which_ = b;
       }
       return (b < full_.size() ? read_ : newest_).get((number - 1) % tape_.each_);
     }
@@ -98,7 +106,9 @@ class Tape {
     }
     void go_on(std::string_view state) override {
       snapshot::Reader r{state};
-      r.list(full_), r.text(newest_.bytes), newest_.find();
+      r.list(full_), r.text(newest_.bytes);
+      const bool known = std::all_of(full_.begin(), full_.end(), [&](u32 b) { return b < tape_.blocks_.size(); });
+      if (!newest_.find(most_) || newest_.at.size() >= tape_.each_ || !known || !r.in.empty()) throw std::runtime_error("a state with messages that can not be");
     }
   };
 
@@ -119,11 +129,18 @@ class Tape {
   u64 end() const { return blocks_.empty() ? 0 : blocks_.back().at + blocks_.back().size; }
   const std::vector<Block>& blocks() const { return blocks_; }
   Edge::Make make() {
-    return [this](const std::string& session, u16) { return std::make_unique<Stream>(session, *this); };
+    return [this](const std::string& session, u16 trader) { return std::make_unique<Stream>(session, *this, trader ? soup::kMaxMessage : mold::kPacket - sizeof(mold::Header) - 2); };
   }
   template <class Io>
   void carry(Io& io) {
     io.list(blocks_);
+    if constexpr (Io::kReads) {
+      u64 at = 0;
+      for (const Block& b : blocks_) {
+        if (b.at != at) throw std::runtime_error("a state with a hole in its messages");
+        at += b.size;
+      }
+    }
   }
 };
 
@@ -142,11 +159,31 @@ struct Beginning {
   Place at;           // Of the last record that is in it.
   std::string whole;  // The state. Empty: begin with the first record.
 };
-// Makes the two what they were then. They have to be new.
+// Makes the two what they were then. They have to be new. A checksum only says that the state is what somebody
+// wrote. So this throws a runtime_error, and nothing else, if it makes no sense: it is too short or too long, or
+// there is something in it that would stop the gateway later.
 inline void put_into(Tape& tape, Edge& edge, const Beginning& b) {
   if (b.whole.empty()) return;
-  snapshot::Reader r{std::string_view(b.whole).substr(kStateHead)};
-  tape.carry(r), edge.carry(r);
+  try {
+    snapshot::Reader r{std::string_view(b.whole).substr(kStateHead)};
+    tape.carry(r), edge.carry(r);
+    bool fine = r.in.empty() && (edge.begun() || !edge.opened()) && printable(edge.session());
+    for (u16 stock = 1; stock < kStocks; stock++) fine &= edge.name_of(stock).size() <= 8;
+    for (auto& [trader, a] : edge.accounts()) fine &= a.firm.size() <= sizeof(AccountText::firm);
+    if (!fine) throw std::runtime_error("a state that can not be");
+  } catch (const std::logic_error& e) {  // A name of a session that is none, for example.
+    throw std::runtime_error(e.what());
+  }
+}
+// The same when a gateway begins. If the state makes no sense it has to go, or the next start would take it again, and
+// every one after that.
+inline void begin_with(Disk& disk, Tape& tape, Edge& edge, const Beginning& b) {
+  try {
+    put_into(tape, edge, b);
+  } catch (const std::runtime_error&) {
+    disk.drop(b.at.seq);
+    throw StartAgain{"its state has a right checksum and makes no sense"};
+  }
 }
 inline std::optional<Place> place_of(std::string_view front) {
   if (front.size() < kStateHead) return {};
@@ -161,7 +198,7 @@ inline bool good_state(std::string_view whole) {
   if (whole.size() < kStateHead) return false;
   r(sum);
   if (crc32(r.in.data(), r.in.size()) != sum) return false;
-  return r(magic), magic == kStateMagic;
+  return r(magic), magic == kStateMagic && place_of(whole)->seq;  // One of no record would say that the log is to be read from the first one.
 }
 inline std::vector<Block> blocks_of(std::string_view whole) {
   std::vector<Block> all;
@@ -186,6 +223,7 @@ struct AnswerHead {
 };
 inline constexpr u64 kGiveMagic = 0x31305649474e4600;
 inline constexpr size_t kPiece = 1 << 20;
+inline constexpr u64 kMostState = 1 << 30;  // With a full book it is 300 MB. The rest is enough for the blocks of 10 billion messages.
 
 // The answer. `save` is set if a new state is needed for it: there is a newer record than in the newest one.
 inline std::string give(Disk& disk, const Question& q, u64 followed, bool& save, size_t piece = kPiece) {
@@ -203,6 +241,21 @@ inline std::string give(Disk& disk, const Question& q, u64 followed, bool& save,
   return std::string(bytes(h)).append(bytes_out);
 }
 
+// The one who gives, for one connection.
+struct Giving {
+  std::string in, out;
+  // Call this with "" too when `out` is sent. False: this is no gateway, or one that does not wait for its answers.
+  bool hear(Disk& disk, u64 followed, bool& save, std::string_view bytes_in) {
+    in += bytes_in;
+    if (Question q; out.empty() && in.size() >= sizeof q) {
+      memcpy(&q, in.data(), sizeof q), in.erase(0, sizeof q);
+      if (q.magic != kGiveMagic) return false;
+      out = give(disk, q, followed, save);
+    }
+    return in.size() <= sizeof(Question);
+  }
+};
+
 // Finds a way to begin. It decides, and who runs it has the clock, the log and the connection.
 class Finder {
  public:
@@ -211,7 +264,7 @@ class Finder {
   static constexpr i64 kPause = 20'000'000;         // Before the same question is asked again.
 
   // `again`: the last life ended because something was gone or damaged.
-  Finder(Disk& disk, InLog in_log, bool other, bool again) : disk_(disk), in_log_(std::move(in_log)), other_(other), again_(again), asks_(other && again) {}
+  Finder(Disk& disk, InLog in_log, bool other, bool again, u32 orders = kMaxOrders) : disk_(disk), in_log_(std::move(in_log)), other_(other), again_(again), orders_(orders), asks_(other && again) {}
 
   // Call this until there is one. It can take a while each time, because it reads much.
   std::optional<Beginning> find(i64 now) {
@@ -219,12 +272,14 @@ class Finder {
     if (blocks_) compare(now);
     else if (whole_ && got_.size() == whole_) look_at_state(now);
     if (copied_) return Beginning{*place_of(got_), std::move(got_)};
-    if (asks_ && now - news_ < kPatience) return {};
+    if (asks_ && now - news_ < kPatience && useless_ < 3) return {};
     if (auto b = again_ ? first_record() : own()) return b;
     if (auto b = again_ ? own() : first_record()) return b;
     if (other_ && !asks_) complaint = "no way to begin on this machine. Asks the other gateway";
     if (!other_ && !said_) complaint = "the log has lost its start, and there is no state to go on from. It stays closed", said_ = true;
-    asks_ = other_, news_ = now;
+    // Nothing came since the last time. Perhaps we ask for what nobody has, because of nonsense that we were told. So begin with the newest one again.
+    if (asks_ && !heard_) forget_state(0);
+    asks_ = other_, news_ = now, useless_ = 0, heard_ = false;
     return {};
   }
   // What to ask now, if anything.
@@ -242,8 +297,10 @@ class Finder {
     asked_ = {};
     if (blocks_) return take(now, h.question.from, answer);
     if (!h.size) return forget_state(newer_than_);  // It does not have it any more, or not yet.
+    // Whatever it says, what we keep of it has an end.
+    if (!h.state || h.whole > kMostState || got_.size() + h.size > h.whole || (seq_ && (h.state != seq_ || h.whole != whole_))) return useless_++, forget_state(newer_than_);
     seq_ = h.state, whole_ = h.whole;
-    got_ += answer, news_ = now, quiet_until_ = 0;
+    got_ += answer, quiet_until_ = 0, news(now);
   }
   std::string complaint;  // For people. Whoever prints it clears it.
   u64 fetched = 0;        // Blocks that came from the other gateway.
@@ -252,8 +309,11 @@ class Finder {
   Disk& disk_;
   const InLog in_log_;
   const bool other_, again_;
+  const u32 orders_;  // Room in the book.
   bool asks_, said_ = false, copied_ = false;
   i64 news_ = 0, quiet_until_ = 0;
+  bool heard_ = false;  // There was news since our own disk was looked at.
+  int useless_ = 0;     // So many states were. Somebody who sends nonsense for ever must not keep us from what we have ourselves.
   Question asked_{};
   // The state that is on its way.
   u64 seq_ = 0, newer_than_ = 0, whole_ = 0;
@@ -266,7 +326,7 @@ class Finder {
     const auto all = disk_.states();
     for (size_t i = all.size(); i-- > 0;) {
       const auto at = place_of(disk_.state(all[i], 0, kStateHead));
-      if (!at || !in_log_(*at)) continue;
+      if (!at || at->seq != all[i] || !in_log_(*at)) continue;
       Beginning b{*at, disk_.state(all[i], 0, ~size_t(0))};
       if (!good_state(b.whole)) continue;
       // The newer ones are of no use. They would only stand in the way of those that we save.
@@ -281,20 +341,31 @@ class Finder {
     return Beginning{};
   }
 
-  void forget_state(u64 newer_than) { seq_ = whole_ = 0, full_at_ = 0, got_.clear(), newer_than_ = newer_than; }
+  void news(i64 now) { news_ = now, heard_ = true; }
+  void forget_state(u64 newer_than) { seq_ = whole_ = 0, full_at_ = 0, got_.clear(), blocks_.reset(), asked_ = {}, newer_than_ = newer_than; }
+  bool makes_sense() {
+    Tape tape(disk_);
+    Edge edge(tape.make(), orders_);
+    try {
+      return put_into(tape, edge, {{}, got_}), true;
+    } catch (const std::runtime_error&) {
+      return false;
+    }
+  }
   void look_at_state(i64 now) {
-    if (!full_at_ && !good_state(got_)) return forget_state(seq_);
+    // Before anything on our disk goes because of it.
+    if (!full_at_ && !(good_state(got_) && place_of(got_)->seq == seq_ && makes_sense())) return useless_++, forget_state(seq_);
     if (!full_at_) full_at_ = now;
     // The other gateway can be ahead of our log for a moment. Or our log begins after that record.
     if (in_log_(*place_of(got_))) return void((blocks_ = blocks_of(got_), next_ = 0));
-    if (now - full_at_ > kPatience / 2) forget_state(seq_), news_ = now;
+    if (now - full_at_ > kPatience / 2) useless_++, forget_state(seq_), news_ = now;
   }
   // Goes on to the first block that our file does not have. If it has all, we are done.
   void compare(i64 now) {
     for (int n = 0; n < 4096 && next_ < blocks_->size(); n++, next_++) {
       const Block& b = (*blocks_)[next_];
       if (!b.right(disk_.read(b.at, b.size))) return;
-      news_ = now;
+      news(now);
     }
     if (next_ < blocks_->size()) return;
     // One of ours that is newer was of no use, or we would not be here.
@@ -308,7 +379,7 @@ class Finder {
       if (b.at < from || b.at + b.size > from + bytes.size()) break;
       const auto part = bytes.substr(b.at - from, b.size);
       if (!b.right(part)) return void(complaint = "the other gateway has damaged messages");
-      news_ = now, quiet_until_ = 0;
+      quiet_until_ = 0, news(now);
       if (!b.right(disk_.read(b.at, b.size))) disk_.write(b.at, part), fetched++;
     }
   }
