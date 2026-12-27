@@ -275,7 +275,10 @@ def frozen(a):
             world.gate[i].send_signal(signal.SIGSTOP)
             newest = world.newest_state(i)
             while first_record(world, i) <= newest + 12_000:
-                flood.send(3000)
+                try:
+                    flood.send(3000)
+                except AssertionError as e:
+                    return f"nobody can trade: the gateway of machine {i} is frozen, and machine {world.leader()} leads. {str(e)[:60]}"
             world.gate[i].send_signal(signal.SIGCONT)
             end = time.monotonic() + 60
             time.sleep(0.5)
@@ -335,6 +338,70 @@ def flood(a, clients=4, count=30_000_000, keep=64):
 def flood_as_shipped(a):
     """The same with the limits that the programs have if nobody says otherwise."""
     return flood(a, keep=1024)
+
+
+def one_chaos(a, seconds=60):
+    """One exchange that forgets. It and its gateway are killed at any moment, and at each step of saving a snapshot, of deleting
+    old files and of saving the gateway's state."""
+    floods, count = [], Counter()
+    steps = ["log-saved", "written", "saved", "named", "snapshot-deleted", "log-deleted"], ["messages-saved", "written", "saved", "named", "dropped"]
+
+    def trouble(world, rnd):
+        if not floods:
+            floods.append(Flood(world, "FLOOD", a.seed))
+        for table, start in (world.up, world.start), (world.gate, world.start_gate):
+            if table[0].poll() is not None:
+                world.was_killed(table, 0)
+                start(0)
+        if rnd.random() < 0.8:
+            try:
+                floods[0].send(rnd.randrange(4000))
+            except AssertionError:
+                if world.up[0].poll() is None and world.gate[0].poll() is None:
+                    raise
+        roll = rnd.random()
+        for table, less in (world.up, 0.35), (world.gate, 0.65):
+            if (roll < less if table is world.up else roll > 0.3) and table[0].poll() is None:
+                world.kill(table, 0)
+        return 1
+
+    # The flood waits for somebody who starts the exchange again too.
+    luck = random.Random(a.seed)
+
+    class Both(World):
+        def dies(self, points):
+            if not floods or luck.random() < 0.3:
+                return ()
+            die = luck.choice(points)
+            count[die] += 1
+            return "--die-at", die, "--die-on", luck.randrange(1, 4)
+
+        def whole(self):
+            """The end is near: from here on nothing dies by itself."""
+            floods.clear()
+            for table, start in (self.up, self.start), (self.gate, self.start_gate):
+                if table[0].poll() is None:
+                    self.kill(table, 0)
+                start(0)
+
+        def start(self, i, *options):
+            super().start(i, *options, *(() if options else self.dies(steps[0])))
+
+        def start_gate(self, i, *options):
+            super().start_gate(i, *options, *(() if options else self.dies(steps[1])))
+
+        def tend(self):
+            super().tend()
+            if self.up[0].poll() is not None:
+                self.was_killed(self.up, 0)
+                self.start(0)
+
+    nasdaq_trade.Exchange, was = Both, nasdaq_trade.Exchange
+    try:
+        nasdaq_trade.run("one exchange that forgets", False, a.seed, seconds, trouble, cut=20_000, loss=0.05, users=TRADERS, options=ONE, gate_options=OFTEN)
+    finally:
+        nasdaq_trade.Exchange = was
+    return f"steps to die at: {dict(count)}"
 
 
 def full(a):
@@ -398,7 +465,7 @@ def full(a):
         shutil.rmtree(work)
 
 
-TESTS = {t.__name__: t for t in (dark, dark_kill, real_dark, slow_copy, beside, frozen, full, flood, flood_as_shipped)}
+TESTS = {t.__name__: t for t in (dark, dark_kill, real_dark, slow_copy, beside, frozen, one_chaos, full, flood, flood_as_shipped)}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

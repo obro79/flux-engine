@@ -31,7 +31,7 @@ def main():
         subprocess.run([str(x) for x in cut], check=True, capture_output=True)
         text, t = f"tape file {folder / 'day.tape'}\nspeed 600\n{HEAD}\n", 9.75
         for _ in range(a.faults):
-            t += rnd.uniform(0.3, 0.6)
+            t += rnd.uniform(0.25, 0.45)
             what = rnd.choice(["kill the leader, back after 1 s", "kill the follower, back after 500 ms", "kill the leader's gateway, back after 300 ms", "freeze the leader, for 400 ms", "lose 30% of prices on both lines, for 1 s", "kill the leader's gateway, back after 50 ms"])
             text += f"{int(t):02}:{int(t % 1 * 60):02}:00 {what}\n"
         print(text)
