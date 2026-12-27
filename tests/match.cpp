@@ -25,8 +25,9 @@ void* operator new(size_t n) {
   throw std::bad_alloc();
 }
 void* operator new(size_t n, const std::nothrow_t&) noexcept { return allocations++, malloc(n); }  // std::stable_sort on Linux.
-void operator delete(void* p) noexcept { free(p); }
-void operator delete(void* p, size_t) noexcept { free(p); }
+// Not inline, or gcc sees a free() for a new and thinks it is a mistake.
+[[gnu::noinline]] void operator delete(void* p) noexcept { free(p); }
+[[gnu::noinline]] void operator delete(void* p, size_t) noexcept { free(p); }
 
 #define CHECK(x) \
   do { \

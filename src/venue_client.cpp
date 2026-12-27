@@ -295,8 +295,8 @@ int main(int argc, char** argv) try {
     for (size_t end; (end = words.find('\n')) != words.npos; words.erase(0, end + 1)) {
       unsigned a = 0, b = 0;
       int used = 0;
-      const std::string line = words.substr(0, end);
-      if (sscanf(line.c_str(), "lose %u %u%n", &a, &b, &used) != 2 || size_t(used) != line.size() || a > 1000 || b > 1000) throw std::runtime_error("I was told \"" + line + "\"");
+      const std::string told_us = words.substr(0, end);
+      if (sscanf(told_us.c_str(), "lose %u %u%n", &a, &b, &used) != 2 || size_t(used) != told_us.size() || a > 1000 || b > 1000) throw std::runtime_error("I was told \"" + told_us + "\"");
       lose = {a, b};
       printf("{\"lose\":[%u,%u],\"thrown\":[%llu,%llu]}\n", a, b, (unsigned long long)thrown_on[0], (unsigned long long)thrown_on[1]);
       fflush(stdout);

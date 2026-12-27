@@ -24,6 +24,7 @@
 
 namespace flux {
 inline constexpr u32 kMaxQty = 1'000'000'000;
+inline constexpr u32 kFilled = (1u << 31) - 1;  // Changes nothing: an amount fits in 31 bits. Without it gcc is not sure of that.
 inline constexpr u16 kTraders = 256;  // Traders run from 1 to kTraders - 1.
 // Changing any of these changes what a logged command does, so they are part
 // of the log's meaning.
@@ -352,7 +353,7 @@ class Matcher {
     const u32 l = prices_.insert(root_[o.stock][o.side], o.stock, o.side, o.price), i = orders_.insert(Orders::key(o.trader, o.id));
     Level& q = prices_[l];
     Waiting& w = orders_[i];
-    w.level = l, w.open = o.open, w.filled = o.filled, w.post = o.post, w.before = q.last, w.after = 0;
+    w.level = l, w.open = o.open, w.filled = o.filled & kFilled, w.post = o.post, w.before = q.last, w.after = 0;
     if (q.last) orders_[q.last].after = i;
     else q.first = i;
     q.last = i;
@@ -397,7 +398,7 @@ class Matcher {
         trades++;
         u32 n = std::min(in.open, maker.open);
         in.open -= n, in.filled += n;
-        maker.open -= n, maker.filled += n;
+        maker.open -= n, maker.filled = (maker.filled + n) & kFilled;
         q.qty -= n;
         say(What::Traded, Why::None, order(i), 0, n, true);
         say(What::Traded, Why::None, in, 0, n);
