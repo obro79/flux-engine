@@ -538,10 +538,169 @@ void one_gate() {
   CHECK(x.log.size() == full + whole.size());
   printf("ok   one gateway at a time, an account has one door, and nothing is taken after a loss\n");
 }
+// Both machines read the same log with the same code, so a record that stops a gateway stops both, at every
+// start. No gateway writes one of these. Whoever does costs himself his answers, and nobody else anything.
+struct Teller {
+  nasdaq::Edge edge{in_memory(), 1000};
+  i64 wall = 40'000'000'000'000, midnight = 0;
+  u64 n = 0;
+  void put(Command c, std::string_view text) {
+    c.t = i64(++n) * 1000, c.magic = kOutsideMagic;
+    const std::string whole = with_text(c, text);
+    memcpy(&c, whole.data(), sizeof c), edge.follow(c, std::string_view(whole).substr(sizeof c));
+  }
+  void put(Act act, u16 trader, u16 stock, std::string_view text) {
+    Command c{};
+    c.act = act, c.trader = trader, c.stock = stock, put(c, nasdaq::stamped({wall, 1, n}, text));
+  }
+  void day(std::string_view session, i64 from) {
+    nasdaq::DayText d{from, {}, {}};
+    memcpy(d.session, session.data(), sizeof d.session), put(Act::Day, 0, 0, bytes(d));
+  }
+  void begin() { day("ABCDEFGHIJ", midnight), put(Act::List, 0, 1, "AAPL"), put(Act::Account, 1, 0, "ONE   FIRM"), put(Act::OpenDay, 0, 0, ""); }
+  static ouch::EnterOrder order(u32 number, ouch::Side side, u32 price) {
+    return {number, side, 5, "AAPL", price, ouch::TimeInForce::Day, ouch::Display::Attributable, ouch::Capacity::Principal, ouch::YesNo::No, ouch::CrossType::Continuous, "", {}};
+  }
+  // As a gateway would send it, and then `change` does something to the command and not to its text.
+  template <class F>
+  void send(u16 trader, const ouch::Inbound& m, F change) {
+    std::string text;
+    ouch::write(text, m);
+    auto t = nasdaq::to_command(text, trader, "FIRM", [&](const ouch::Symbol&) { return u16(1); });
+    CHECK(!t.ignored);
+    change(t.c), put(t.c, nasdaq::stamped({wall, 1, n}, text));
+  }
+  void send(u16 trader, const ouch::Inbound& m) { send(trader, m, [](Command&) {}); }
+  std::string newest() { return std::string(edge.prices().at(edge.prices().next() - 1)); }
+  itch::AddOrderNamed shown() {
+    itch::AddOrderNamed m{};
+    const std::string all = newest();
+    CHECK(all[0] == 'A' || all[0] == 'F');
+    return memcpy(&m, all.data(), all.size()), m;
+  }
+};
+void no_record_stops_it() {
+  // An account whose text has the wrong size is one for the core, and we do not know its firm. Its order says that its firm is shown.
+  Teller a;
+  a.begin(), a.put(Act::Account, 9, 0, "short");
+  CHECK(!a.edge.find(9) && a.edge.is_outside(9));
+  a.send(9, Teller::order(1, ouch::Side::Buy, 1000));
+  CHECK(a.newest()[0] == 'A' && a.edge.book().resting() == 1);
+  a.send(9, ouch::ReplaceOrder{1, 2, 7, 1001, ouch::TimeInForce::Day, ouch::Display::Attributable, ouch::YesNo::No, "", {}});
+  CHECK(a.newest()[0] == 'U' && a.edge.book().best(1, 0) == 1001);
+  // The next gateway writes a better one, and the trader is let in.
+  a.put(Act::Account, 9, 0, "NINE  FIR9");
+  CHECK(a.edge.find(9) && a.edge.find(9)->firm == "FIR9");
+  // A session with a space, or with nothing, could name no stream. The day begins with the next one that makes sense.
+  Teller b;
+  for (std::string_view bad : {"ABCD EFGHI", "          ", "abcdefghij", "ABCDEFGHI\n"}) b.day(bad, 0);
+  b.day(std::string(10, 0), 0);
+  CHECK(!b.edge.begun());
+  // Nor is this the midnight before.
+  constexpr i64 kFirst = std::numeric_limits<i64>::min(), kLast = std::numeric_limits<i64>::max();
+  for (i64 bad : {kFirst, kLast, b.wall + 1, b.wall - i64(26) * 3600'000'000'000}) b.day("ABCDEFGHIJ", bad);
+  CHECK(!b.edge.begun());
+  b.begin();
+  CHECK(b.edge.opened() && b.edge.session() == "ABCDEFGHIJ");
+  // A time that can not be is no time: the day goes on from the last one that was.
+  const i64 was = b.edge.last();
+  for (i64 bad : {kFirst, kLast, i64(-1), i64(1) << 60}) b.wall = bad, b.put(Act::Day, 0, 0, "");
+  CHECK(b.edge.last() > was && b.edge.last() < was + 10'000);
+  // Names that no setup may have.
+  b.wall = 40'000'000'000'000;
+  b.put(Act::Account, 5, 0, "FIVE  fir5"), b.put(Act::Account, 6, 0, "SIX       "), b.put(Act::Account, 7, 0, "      FIR7"), b.put(Act::List, 0, 9, "A B"), b.put(Act::List, 0, 9, std::string_view("A\0", 2));
+  CHECK(b.edge.accounts().size() == 1 && b.edge.name_of(9).empty());
+  printf("ok   no record stops a gateway: a text or a time without sense only leaves something out\n");
+}
+// The books go by the command, and what the public hears has to be what is in the books.
+void text_and_command() {
+  Teller a;
+  a.begin(), a.put(Act::Account, 2, 0, "TWO   FIR2");
+  a.send(1, Teller::order(1, ouch::Side::Buy, 1000));
+  auto m = a.shown();
+  CHECK(m.side == 'B' && u64(m.price) == 1000 && m.mpid.text() == "FIRM");
+  const u64 before = a.edge.find(1)->stream->next();
+  a.send(1, Teller::order(2, ouch::Side::Buy, 1000), [](Command& c) { c.side = 1, c.price = 1001; });
+  m = a.shown();
+  CHECK(m.head.type == 'A' && m.side == 'S' && u64(m.price) == 1001 && a.edge.book().best(1, 1) == 1001 && a.edge.find(1)->stream->next() == before);
+  // The same for a replace and a change of the kind of sale.
+  a.send(1, ouch::ReplaceOrder{2, 3, 5, 1002, ouch::TimeInForce::Day, ouch::Display::Attributable, ouch::YesNo::No, "", {}}, [](Command& c) { c.qty = 4; });
+  CHECK(a.newest()[0] == 'U' && a.edge.find(1)->stream->next() == before);
+  a.send(1, ouch::ModifyOrder{3, ouch::Side::SellShort, 4, {}}, [](Command& c) { c.qty = 3; });
+  ouch::Outbound x;
+  CHECK(a.edge.find(1)->stream->next() == before + 1 && ouch::read(a.edge.find(1)->stream->at(before), x) == ouch::Read::Ok);
+  CHECK(std::get<ouch::Modified>(x).side == ouch::Side::Sell && std::get<ouch::Modified>(x).quantity == 3);
+  printf("ok   a text that says something else than its command is told to nobody\n");
+}
+// A setup may give a firm one account. Two setups on one day must not give it a second one, whose
+// orders would trade with those of the first.
+void one_account_for_a_firm() {
+  Teller a;
+  a.begin(), a.put(Act::Account, 2, 0, "TWO   FIRM"), a.put(Act::Account, 3, 0, "one   FIR3"), a.put(Act::Account, 4, 0, "FOUR  FIR4");
+  CHECK(a.edge.accounts().size() == 2 && a.edge.find(1) && a.edge.find(4));
+  Room r("stock 1 AAPL\naccount A a 1 FIRM\naccount B b 2 FIR2\n", {});
+  auto wait = [&] { for (int i = 0; i < 3; i++) r.turn(), r.read(); };
+  wait(), r.gate->take_complaints(), r.login(1);
+  auto login = [&](const char* user, const char* password) {
+    soup::Client c(user, password);
+    c.connected(r.w.clock), r.gate->client_opened(9, r.w.clock), r.say(9, c.output());
+    const bool in = r.gate->client(9)->logged_in();
+    return r.gate->client_closed(9), in;
+  };
+  std::string text, packet;
+  auto send = [&](const ouch::Inbound& m) { text.clear(), packet.clear(), ouch::write(text, m), soup::put_packet(packet, soup::Type::UnsequencedData, text), r.say(1, packet), wait(); };
+  send(Teller::order(1, ouch::Side::Buy, 1000));
+  CHECK(r.gate->edge().book().waiting(1) == 1);
+  // Another trader for the same firm, and another one for the same user.
+  r.gate->configure(nasdaq::Setup::read("stock 1 AAPL\naccount C c 3 FIRM\naccount b b 4 FIR4\n")), wait();
+  auto said = r.gate->take_complaints();
+  CHECK(said.size() == 3 && r.gate->edge().accounts().size() == 2 && !login("C", "c") && !login("b", "b"));
+  CHECK(said[0].find("trader 3 can not be C of FIRM") == 0 && said[1].find("trader 4 can not be b of FIR4") == 0 && said[2].find("A is not in the setup any more, and has 1 orders") == 0);
+  // The orders of an account that was taken out can still go: its line comes back with another password.
+  CHECK(r.gate->edge().book().waiting(1) == 1 && !login("A", "a"));
+  r.gate->configure(nasdaq::Setup::read("stock 1 AAPL\naccount A new 1 FIRM\n")), wait();
+  CHECK(!login("A", "a"));
+  soup::Client c("A", "new");
+  r.gate->client_closed(1), c.connected(r.w.clock), r.gate->client_opened(1, r.w.clock), r.say(1, c.output());
+  CHECK(r.gate->client(1)->logged_in());
+  send(ouch::MassCancelRequest{2, "FIRM", "", {}});
+  CHECK(!r.gate->edge().book().waiting(1));
+  printf("ok   a firm has one account all day, and whoever has the setup can cancel its orders\n");
+}
+// What the log does to a gateway while it runs, and what the operator has to hear.
+void said_to_the_operator() {
+  constexpr i64 kHour = 3600'000'000'000;
+  Room r("stock 1 AAPL\naccount A a 1 FIRM\n", {});
+  auto wait = [&] { for (int i = 0; i < 3; i++) r.turn(), r.read(); };
+  auto record = [&](nasdaq::Stamp s) {
+    Command c{};
+    c.act = Act::Day, c.magic = kOutsideMagic, c.t = r.w.clock;
+    const std::string whole = with_text(c, nasdaq::stamped(s, ""));
+    memcpy(&c, whole.data(), sizeof c), r.gate->follow(c, std::string_view(whole).substr(sizeof c));
+  };
+  // A stamp with our name and a number that we never gave: we would wait for nothing, and listen to nobody.
+  wait(), record({r.w.clock, 1, ~u64(0)});
+  CHECK(r.gate->listens() && !r.gate->waits());
+  CHECK(r.gate->take_complaints().empty());
+  // The machine that led for a moment has a clock that is an hour ahead.
+  record({r.w.clock + kHour, 7, 1}), r.gate->exchange_opened(r.w.clock, 2), wait(), wait();
+  auto said = r.gate->take_complaints();
+  CHECK(said.size() == 1 && said[0].find("the newest message is from 3") == 0);
+  // The day is over, and the setup says nothing of that: somebody wants to begin the next one.
+  r.gate->configure(nasdaq::Setup::read("stock 1 AAPL\naccount A a 1 FIRM\nend-of-day\n")), wait(), r.gate->take_complaints();
+  CHECK(r.gate->edge().over());
+  r.gate->exchange_opened(r.w.clock, 3), wait(), wait();
+  CHECK(r.gate->take_complaints().empty());
+  r.gate->configure(nasdaq::Setup::read("stock 1 AAPL\naccount A a 1 FIRM\n")), wait();
+  said = r.gate->take_complaints();
+  CHECK(said.size() == 1 && said[0].find("the day in this log is over") == 0);
+  printf("ok   an operator hears of a clock that is ahead, and that the next day needs new folders\n");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc > 3 && std::string(argv[1]) == "trace") return trace(strtoull(argv[2], nullptr, 10), strtoull(argv[3], nullptr, 10)), 0;
   text(), setup(), one_gate(), doors(), snapshots(), limits(), turns(), after_the_end(), never_reads(), other_clock(), clocks();
+  no_record_stops_it(), text_and_command(), one_account_for_a_firm(), said_to_the_operator();
   return 0;
 }
