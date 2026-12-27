@@ -10,6 +10,8 @@
     spoiled   a byte of the messages changes on the disk of the only gateway. It makes them again from the log, and tells the right ones
     gap       the gateway stands still until the log has lost what it reads next. It says so and begins again, and does not end
     another   the log is taken away and another one is there, that begins later. The gateway goes on with that one
+    rested    nobody trades for a while after a state was saved, and then the log grows by more than --keep-mb. The gateway has to
+              save meanwhile: whether it may does not depend on how long it was quiet before. Then it is killed, and must go on
     room      the exchange keeps the last --keep-mb of old log for a gateway that is away, not less and not more
     room_two  the same on two machines
 
@@ -294,6 +296,35 @@ def another(a):
         return f"it was at the end of file {file}, and the new log begins with {w.log_begins(0)}"
 
 
+
+def rested(a, quiet=20):
+    with world(False, a.seed, options=ONE) as w:
+        bots = [Bot(w, user, a.seed) for user in TRADERS]
+        trade(w, bots, 40)
+        settle(w, bots)
+        within(30, "it never saves", lambda: w.native_flood(FILE) or w.newest_state(0))
+        settle(w, bots)
+        before, state, file = {user: raw(w, user) for user in TRADERS}, w.newest_state(0), used(w, 0)
+        time.sleep(quiet)
+        began = time.monotonic()
+        while used(w, 0) < file + KEEP + 4:
+            w.native_flood(FILE)
+            within(20, "the gateway does not keep up", lambda: reads(w, 0) >= used(w, 0) - 1)
+            time.sleep(0.5)  # A state is saved in a small part of this.
+        took, saved, files = time.monotonic() - began, w.newest_state(0) > state, used(w, 0) - file
+        settle(w, bots)
+        w.kill(w.gate, 0)
+        w.start_gate(0)
+        opens = lambda: w.has_the_day(0)  # noqa: E731
+        try:
+            within(20, "", opens)
+        except AssertionError:
+            raise AssertionError(f"after {quiet} s of quiet {files} files of the log were full in {took:.0f} s, {'a' if saved else 'and no'} state was saved, and the gateway never opens again: {w.said(0)[-120:]}") from None
+        assert saved, f"after {quiet} s of quiet {files} files of the log were full in {took:.0f} s, and no state was saved"
+        same_story(w, before, 0)
+        return f"{files} files of the log were full in {took:.0f} s, and there was a state to go on from"
+
+
 def used(w, i):
     """The newest file of the log with something in it."""
     files = sorted((w.dir / str(i)).glob("[VR]-????????.log"))
@@ -354,7 +385,7 @@ def room_two(a):
         return keeps_so_much(w)
 
 
-TESTS = {t.__name__: t for t in (saves, unsaved, asked, spoiled, gap, another, room, room_two)}
+TESTS = {t.__name__: t for t in (saves, unsaved, asked, spoiled, gap, another, rested, room, room_two)}
 
 
 def main():
