@@ -17,6 +17,7 @@
     lost      both gateways are away for too long, or the disk goes that had the day. They say so, nobody is let in, and
               the exchange goes on
     file      the messages of one gateway are gone from its disk, or half of them, and its states are not
+    unnoticed the same, and nobody asks for them until the other machine has died
     damaged   both gateways have damaged messages, but never the same ones, and people ask both for all of them
 
 All logs have forgotten their first file by then. At the end every client gets each message of the day once more.
@@ -565,7 +566,7 @@ def file(a):
     with Two(a) as t:
         world, how = t.world, []
         for turn in range(3):
-            before, i = t.told(), 1 - world.led()
+            before, i = {**t.told(), "FLOOD": raw(world, "FLOOD")}, 1 - world.led()
             world.kill(world.gate, i)
             messages = world.streams(i) / "messages"
             how.append(t.rnd.choice(["all of it", "the end", "its bytes"]))
@@ -580,9 +581,36 @@ def file(a):
             world.whole()
             day = ask_all(world, 1 - i, world.listener.session, world.listener.next - 1)
             assert ask_all(world, i, world.listener.session, world.listener.next - 1) == day, f"machine {i} tells the public another story"
+            # Most of the file is what FLOOD was told. A gateway may find out only now that it has gone, and then it needs the other
+            # one. See `unnoticed` for what comes of it if nobody asks.
+            world.other_leads(1 - i)
+            same_story(world, before, i)
+            t.settle()
+            world.whole()
             t.leads_alone(i, before)
         t.all_the_same()
         return f"gone: {', '.join(how)}. It came from the other machine"
+
+
+def unnoticed(a):
+    with Two(a) as t:
+        world = t.world
+        before, i = {"FLOOD": raw(world, "FLOOD")}, 1 - world.led()
+        assert len(before["FLOOD"]) > 1000
+        world.kill(world.gate, i)
+        (world.streams(i) / "messages").unlink()
+        world.start_gate(i)
+        world.whole()
+        world.day(i)
+        time.sleep(10)  # The other gateway is there all the time, and has everything.
+        size, said = (world.streams(i) / "messages").stat().st_size, world.said(i)[-200:]
+        for table in (world.up, world.gate):
+            world.kill(table, 1 - i)
+        try:
+            same_story(world, before, i)
+        except AssertionError as error:
+            raise AssertionError(f"10 s after its start the gateway had {size} bytes of messages and had said only {said!r}. Then the other machine died, and: {str(error)[:200]}") from None
+        return "a gateway whose messages are gone gets them while it still can"
 
 
 def damaged(a):
@@ -633,7 +661,7 @@ def damaged(a):
         return f"{len(blocks)} blocks, each bad on one of two disks, and nobody was told a bad one"
 
 
-TESTS = {t.__name__: t for t in (limit, quiet, giver, dies, expired, empty, many, gates, lost, file, damaged)}
+TESTS = {t.__name__: t for t in (limit, quiet, giver, dies, expired, empty, many, gates, lost, file, unnoticed, damaged)}
 
 
 def main():
