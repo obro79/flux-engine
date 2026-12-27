@@ -126,6 +126,9 @@ class Record:
             self.said[one] = said
             done = [n for n in self.order if n in self.said]
             head = f"Written by tests/run_bugs.py {self.name}: {len(done)} of {len(self.order)} bugs tried, {len(done) - len(self.missed())} noticed, and by what.\n\n"
+            if self.name == "every_order":  # That one search is not meant to find them all. See UNSEEN there.
+                found = sum(self.said[n].startswith("case") for n in done)
+                head = f"Written by tests/run_bugs.py every_order: {len(done)} of {len(self.order)} bugs tried. {found} found by every_order, {len(done) - found - len(self.missed())} not, as expected and with the reason, {len(self.missed())} not as expected.\n\n"
             body = "".join(f"{n}\n    " + self.said[n].replace("\n", "\n    ") + "\n" for n in done)
             new = self.path.with_suffix(".new")
             new.write_text(head + body)

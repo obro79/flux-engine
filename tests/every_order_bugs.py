@@ -50,10 +50,10 @@ UNSEEN = {
 }
 
 
-def run(box, only=()):
+def run(box, only=(), limit=900):
     """[(case, what was wrong or None, states)], or one line if the program did not get to its end."""
     try:
-        ran = subprocess.run([box / "build/every_order", *only], capture_output=True, text=True, timeout=900)
+        ran = subprocess.run([box / "build/every_order", *only], capture_output=True, text=True, timeout=limit)
     except subprocess.TimeoutExpired:
         return [("all", None, 0)]  # Which proves nothing.
     if ran.returncode not in (0, 1):
@@ -70,8 +70,9 @@ def check(bug):
     subprocess.run(["make", "-s", flags, "build/every_order"], cwd=box, check=True, capture_output=True)
     cases = run(box) if bug in BUGS else []
     for case in range(7, 13) if not cases else ():
-        cases += run(box, [str(case)])
-        if any(said or not states for _, said, states in cases):
+        # Some bugs give one case no end. Another case may still find them, and when it does that takes seconds.
+        cases += run(box, [str(case)], 60 if any(not states for *_, states in cases) else 900)
+        if any(said and states for _, said, states in cases):
             break
     shutil.rmtree(box)
     found = [(states, case, said) for case, said, states in cases if said]
