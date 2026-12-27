@@ -498,7 +498,7 @@ def end(world, seed):
     n, stop = 0, time.monotonic() + 15
     try:
         while not talker.over and time.monotonic() < stop:
-            n += 2  # Numbers have to rise, or all but the first order would be repeats.
+            n += 2  # Always a new number, also for the mass cancel. A lower one than the last is ignored.
             talker.send(b"Q", enter(n - 1, price=n), cancel(n - 1), mass(n, b"FRMA"))
             talker.hear(0.0005)
     except ConnectionError:

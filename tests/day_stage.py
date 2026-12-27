@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import types
+import urllib.request
 import zlib
 from pathlib import Path
 
@@ -363,6 +364,24 @@ def processes():
     return out.stdout.splitlines()
 
 
+def starts():
+    """The page as `make day` starts it: it says where it is, answers there, and ends when asked to."""
+    command = [sys.executable, ENGINE / "day/stage.py", "--port", "0", "--build", BUILD]
+    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        said = p.stdout.readline()
+        assert said.startswith("open http://127.0.0.1:"), said + p.stdout.read()
+        with urllib.request.urlopen(said.split()[1], timeout=10) as page:
+            assert page.status == 200 and b"<html" in page.read()
+        p.send_signal(signal.SIGINT)
+        assert p.wait(30) == 0, p.stdout.read()
+    finally:
+        p.kill()
+        p.wait()
+        p.stdout.close()
+    return {}
+
+
 def leaves():
     """Ctrl-C and kill -9 in the middle of a kill and a freeze, of the runner and of the page. Nothing is left."""
     text = HEAD + "09:29:53 freeze the follower, for 9 s\n50 ms later kill the leader, back after 9 s\n"
@@ -626,8 +645,8 @@ def looked_twice():
         assert bool(look.broken) == shown, said
 
 
-TESTS = {t.__name__: t for t in (words, tells, day, misfit, wide, twice, mixed, nothing, asleep, stopped, stuck, slow, bug, disk, leaves, page, fails, nobody)}
-SHORT = ("words", "tells", "day", "misfit", "wide", "nothing", "slow", "bug", "twice", "mixed", "page", "fails")
+TESTS = {t.__name__: t for t in (words, tells, day, misfit, wide, twice, mixed, nothing, asleep, stopped, stuck, slow, bug, disk, starts, leaves, page, fails, nobody)}
+SHORT = ("words", "tells", "day", "misfit", "wide", "nothing", "slow", "bug", "starts", "twice", "mixed", "page", "fails")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

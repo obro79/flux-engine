@@ -56,6 +56,7 @@ class NasdaqPlayer {
     i64 retry = 5'000'000;    // Not more often than this do we knock.
     i64 ask = 5'000'000;      // Silence after which we ask whether what we sent was read.
     i64 pause = 100'000'000;  // Before the start, when everything is ready for it.
+    bool wait = true;         // For the answers to other traders. False only to measure: the trades are not those of the tape then.
   };
   enum class Way : u8 { Enter, Swap, Less };  // Which message a line becomes.
 
@@ -267,7 +268,7 @@ class NasdaqPlayer {
     for (; lane.next < lane.due; lane.next++) {
       const u32 i = lane.lines[lane.next];
       if (!x.client.logged_in() || x.sent.size() >= config_.most) return false;
-      if (before_[i] != kNone && !done_[before_[i]]) {
+      if (config_.wait && before_[i] != kNone && !done_[before_[i]]) {
         if (!lane.held) lane.held = true, waited_++;
         return false;
       }
