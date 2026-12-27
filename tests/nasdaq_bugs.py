@@ -166,7 +166,7 @@ def found(box):
     if (box / "build/nasdaq_gate").exists():
         tests = [["nasdaq_attack.py", "--seed", "3", "truth", "edges", "logins", "crowd"]]
         if (box / "build/safe").exists():
-            tests = [["nasdaq_forgets.py", "steps", "away", "new_disk", "damaged"], ["nasdaq_joined.py", "room_two"]]
+            tests = [["nasdaq_forgets.py", "kept", "newer", "steps", "away", "new_disk", "damaged"], ["nasdaq_joined.py", "room_two"]]
         env = {**os.environ, "TMPDIR": str(box)}  # What a failed test leaves goes with it.
         for name, *which in tests:
             ran = subprocess.run([sys.executable, "-B", box / "tests" / name, *which], capture_output=True, text=True, env=env)

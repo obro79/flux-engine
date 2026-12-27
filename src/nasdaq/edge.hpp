@@ -145,6 +145,7 @@ class Edge {
     for (auto& [trader, a] : accounts_) traders.push_back(trader);
     io.list(traders);
     for (u16 trader : traders) {
+      if (Io::kReads && !book_.is_outside(trader)) throw std::runtime_error("a state with an account that the exchange does not have");
       Account& a = accounts_[trader];
       a.trader = trader, io.text(a.user), io.text(a.firm), stream(io, a.stream, trader);
     }

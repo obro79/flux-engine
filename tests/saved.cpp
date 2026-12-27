@@ -345,6 +345,10 @@ void no_sense() {
   const size_t blocks = nasdaq::kStateHead + 8, book = blocks + number(blocks - 8) * sizeof(nasdaq::Block), numbers = book + 8 + kTraders + 1, order = numbers + 8 + 8 * number(numbers);
   const size_t open = order + 32 * number(book) + sizeof(nasdaq::Stamp) + 7 * 8, session = open + 2 + 8, prices = session + 10 + 8;
   CHECK(number(book) > 5 && number(blocks) == 0 && good.substr(session, 10) == "ABCDEFGHIJ" && number(prices) > 5 && good[open] == 1);
+  // Behind the names of the stocks: how many accounts, the number of each, and then the first one's user name behind its length.
+  const auto& accounts = g.edge.accounts();
+  const size_t trader = good.find(accounts.begin()->second.user, prices) - 8 - 2 * accounts.size();
+  CHECK(number(trader - 8) == accounts.size() && u8(good[trader]) == accounts.begin()->first && !good[trader + 1]);
   auto put = [&](size_t at, auto x) { return [=](std::string& s) { s.replace(at, sizeof x, bytes(x)); }; };
   const std::vector<std::pair<const char*, std::function<void(std::string&)>>> all{
       {"longer", [](std::string& s) { s += 'x'; }},
@@ -363,6 +367,8 @@ void no_sense() {
       {"a midnight that is days away", put(open - 32, -(i64(1) << 48))},
       {"a midnight that is years away", put(open - 32, std::numeric_limits<i64>::min())},
       {"a session without a name", put(session, ' ')},
+      {"an account of a trader that there can not be", put(trader, u16(60'000))},
+      {"an account of a trader who has none in the exchange", put(trader, u16(kTraders - 1))},
       {"a session whose name no listener takes", put(session, '\n')},
   };
   for (auto& [what, change] : all) {
