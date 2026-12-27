@@ -225,21 +225,25 @@ def simulated(box):
 
 
 def forgets(box):
+    """A program that only crashes says nothing, so then the next one is asked. One of them must say what is wrong."""
     make(box, "sim_pair", "pair_node", "every_order", "forget")
     ran = subprocess.run([box / "build/forget"], capture_output=True, text=True, timeout=300)  # What stays for ever costs no record.
-    if ran.returncode:
-        said = re.search(r"^FAIL (.*)", ran.stdout, re.M)
-        return True, f"forget: {said[1] if said else last_words(ran)}"
+    said = re.search(r"^FAIL (.*)", ran.stdout, re.M)
+    if said:
+        return True, f"forget: {said[1]}"
+    text = f"forget: {last_words(ran)}. " if ran.returncode else ""
     tries = [runs_until_found(box, first, "--from", "18", "--runs", "20000", "--threads", "2") for first in FIRST[:2]]
-    counts = " / ".join("never" if runs is None else f"{runs:,}" for runs, _ in tries)
-    if all(runs for runs, _ in tries):
-        return True, f"sim_pair, runs: {counts}. {tries[0][1]}"
+    text += f"sim_pair, runs: {' / '.join('never' if runs is None else f'{runs:,}' for runs, _ in tries)}. "
+    if all(runs and not said.startswith("crashed") for runs, said in tries):
+        return True, text + tries[0][1]
+    text += "It crashed. " if any(said.startswith("crashed") for _, said in tries) else ""
     for other in (["pair_node"], ["every_order", "7"]):
         ran = subprocess.run([box / "build" / other[0], *other[1:]], capture_output=True, text=True, timeout=900)
-        if ran.returncode:
-            said = re.search(r"^FAIL (.*)", ran.stdout, re.M) or re.search(r"^7[^:]*: (.*)", ran.stdout, re.M)
-            return True, f"sim_pair, runs: {counts}. {' '.join(other)}: {said[1] if said else last_words(ran)}"
-    return False, f"sim_pair, runs: {counts}. NOT FOUND"
+        said = re.search(r"^FAIL (.*)", ran.stdout, re.M) or re.search(r"^7[^:]*: (?!nothing wrong)(.*)", ran.stdout, re.M)
+        if ran.returncode and said:
+            return True, f"{text}{' '.join(other)}: {said[1]}"
+        text += f"{' '.join(other)}: {last_words(ran)}. " if ran.returncode else ""
+    return False, text + "NOT FOUND"
 
 
 def for_real(box, test):

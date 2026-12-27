@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py pair: 82 of 105 bugs tried, 81 noticed, and by what.
+Written by tests/run_bugs.py pair: 82 of 105 bugs tried, 82 noticed, and by what.
 
 votes twice in one term
     sim_pair, runs: 25 / 31 / 19. pair, witness killed between two votes: two leaders in one term
@@ -34,8 +34,9 @@ new leader starts at either
     sim_pair, runs: 50 / 46 / 130. pair, a new leader dies at once: a new leader lacks released records
     pair_node: not found
 says either without the old leader's records
-    NOT NOTICED. sim_pair, runs: never. NOT FOUND
+    sim_pair, runs: never. NOT FOUND
     pair_node: not found
+    late_release: a blank copy without the record does not lead
 says either at once
     sim_pair, runs: 50 / 46 / 102. pair, a new leader dies at once: a new leader lacks released records
     pair_node: seed 202: a new leader lacks released record 188
@@ -61,7 +62,7 @@ keeps its own record where the leader has another
     sim_pair, runs: 966 / 511 / 183. pair, witness restarted then lost: a node threw: two leaders in one term. A disk has forgotten a vote that it had confirmed, and the two logs may differ
     pair_node: seed 59: two machines released different records as number 287
 follower calls records final that it lacks
-    sim_pair, runs: 1 / 1 / 1. crashed
+    sim_pair, runs: 1 / 1 / 1. crashed: 
     pair_node: seed 1: two machines released different records as number 1
 counts a confirmation from an old term
     sim_pair, runs: 51 / 837 / 512. pair, a confirmation from an old term arrives late: a released record was replaced
@@ -145,7 +146,7 @@ logs that differ under one term are taken for the same
     sim_pair, runs: 2 / 1 / 13. pair, a disk forgets the vote that decided: the two logs differ, and nobody says so
     pair_node: not found
 forgets what no snapshot covers
-    forget: crashed
+    forget: crashed: exit -11. sim_pair, runs: 1 / 1. pair, records are forgotten: a node threw: a snapshot of records that are not final, or long forgotten
 never sends a snapshot
     forget: and the other one gets a snapshot and the rest
 old storage goes with the newest snapshot, not the one before
@@ -171,7 +172,7 @@ the leader takes a snapshot that arrived for a confirmation
 keeps its own records after a snapshot that says otherwise
     sim_pair, runs: never / never. every_order 7: a released record was replaced
 does not know the term of the last record it forgot
-    forget: crashed
+    forget: crashed: exit -11. sim_pair, runs: 1 / 1. pair, records are forgotten: a node threw: a leader lacks a released record
 a new part of the storage lacks votes and notes
     sim_pair, runs: 237 / 88. pair, records are forgotten: a new leader lacks released records
 the records in a new part of the storage are left out
@@ -179,15 +180,15 @@ the records in a new part of the storage are left out
 still counts on a snapshot that has gone bad
     sim_pair, runs: 1,621 / 12,779. pair, records are forgotten: a node threw: the records up to 94 are gone, and there is no good snapshot of them. This machine needs a new disk
 does not know that what a snapshot covers was released
-    sim_pair, runs: 1 / 1. crashed
+    sim_pair, runs: 1 / 1. It crashed. every_order 7: a copy began with a snapshot of other records
 says that it lacks what it has forgotten
     sim_pair, runs: 46 / 19. pair, records are forgotten: a node threw: asked to replace a released record. A disk has forgotten something that it had confirmed, and the other copy went on without it. Nobody can say which of the two logs should count
 stores a record again that it has forgotten
     sim_pair, runs: 46 / 164. pair, records are forgotten: a node threw: asked to replace a released record. A disk has forgotten something that it had confirmed, and the other copy went on without it. Nobody can say which of the two logs should count
 begins after a snapshot without the checksum of the log
-    forget: crashed
+    forget: crashed: exit -11. sim_pair, runs: 6 / 5. pair, records are forgotten: a node threw: two leaders in one term. A disk has forgotten a vote that it had confirmed, and the two logs may differ
 forgets the checksum of the log together with the records
-    forget: crashed
+    forget: crashed: exit -11. sim_pair, runs: 1 / 1. pair, records are forgotten: a node threw: two leaders in one term. A disk has forgotten a vote that it had confirmed, and the two logs may differ
 holds more for a copy that is away than fits in the log
     forget: a machine that is alone for long goes on taking orders, however little memory it has
 holds on to a snapshot that was half sent

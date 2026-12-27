@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py every_order: 9 of 82 bugs tried, 9 noticed, and by what.
+Written by tests/run_bugs.py every_order: 17 of 82 bugs tried, 17 noticed, and by what.
 
 votes twice in one term
     case 5, 844 states: two leaders in one term
@@ -88,3 +88,69 @@ follower does not store the note
     case 4, 51,190 states: the newest leader lacks a released record
     case 5, 116,079 states: the newest leader lacks a released record
     case 8, 261,7
+leader does not store the note
+    case 6, 22,007 states: the newest leader lacks a released record
+    case 9, 22,777 states: the newest leader lacks a released record
+    case 2, 63,275 states: the newest leader lacks a released record
+    case 5, 79,236 states: the newest leader lacks a released record
+    case 1, 502,252 states: the newest leader lacks a released record
+new leader starts at either
+    case 3, 4,692,268 states: the newest leader lacks a released record
+    case 2, 6,407,039 states: the newest leader lacks a released record
+    case 10, 7,129,591 states: the newest leader lacks a released record
+says either without the old leader's records
+    case 2, 1,480,226 states: the newest leader lacks a released record
+says either at once
+    case 6, 85,895 states: the newest leader lacks a released record
+    case 9, 135,899 states: the newest leader lacks a released record
+    case 7, 182,610 states: the newest leader lacks a released record
+    case 3, 288,717 states: the newest leader lacks a released record
+    case 2, 292,598 states: the newest leader lacks a released record
+    case 1, 326,975 states: the newest leader lacks a released record
+    case 4, 348,557 states: the newest leader lacks a released record
+    case 10, 368,207 states: the newest leader lacks a released record
+    case 5, 436,619 states: the newest leader lacks a released record
+    case 1
+releases alone before the witness agrees
+    case 1, 9,264 states: the newest leader lacks a released record
+    case 7, 9,772 states: the newest leader lacks a released record
+    case 6, 12,548 states: the newest leader lacks a released record
+    case 3, 19,732 states: the newest leader lacks a released record
+    case 2, 20,267 states: the newest leader lacks a released record
+    case 4, 40,473 states: the newest leader lacks a released record
+    case 10, 50,940 states: the newest leader lacks a released record
+    case 9, 58,539 states: the newest leader lacks a released record
+    case 5, 91,890 states: the newest leader lacks a released record
+    case 8, 535,640 
+an old agreement counts for a new note
+    case 6, 108,532 states: the newest leader lacks a released record
+    case 3, 177,639 states: the newest leader lacks a released record
+    case 10, 315,475 states: the newest leader lacks a released record
+    case 2, 324,002 states: the newest leader lacks a released record
+    case 9, 334,325 states: the newest leader lacks a released record
+    case 4, 389,650 states: the newest leader lacks a released record
+    case 7, 518,809 states: the newest leader lacks a released record
+    case 1, 795,587 states: the newest leader lacks a released record
+    case 8, 2,239,140 states: the newest leader lacks a released record
+releases before the partner confirms
+    case 1, 9,456 states: the newest leader lacks a released record
+    case 7, 10,090 states: the newest leader lacks a released record
+    case 6, 13,683 states: the newest leader lacks a released record
+    case 3, 20,982 states: the newest leader lacks a released record
+    case 2, 21,442 states: the newest leader lacks a released record
+    case 4, 46,558 states: the newest leader lacks a released record
+    case 10, 71,026 states: the newest leader lacks a released record
+    case 9, 81,625 states: the newest leader lacks a released record
+    case 5, 99,492 states: the newest leader lacks a released record
+    case 8, 828,475
+leader calls its records stored before the sync
+    case 6, 9,679 states: the newest leader lacks a released record
+    case 9, 13,241 states: the newest leader lacks a released record
+    case 2, 16,843 states: the newest leader lacks a released record
+    case 3, 17,773 states: the newest leader lacks a released record
+    case 4, 19,400 states: the newest leader lacks a released record
+    case 10, 21,188 states: the newest leader lacks a released record
+    case 5, 30,623 states: the newest leader lacks a released record
+    case 7, 49,472 states: the newest leader lacks a released record
+    case 11, 93,788 states: the newest leader lacks a released record
+    case 1, 99,663
