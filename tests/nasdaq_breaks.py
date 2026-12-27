@@ -245,6 +245,8 @@ def real_dark(a, cuts=5):
                 else:
                     lost += 1
                     print(f"  cut {cut + 1}: NO GATEWAY HAS THE DAY after 30 s, snapshot and state {newest}, {wrong}", flush=True)
+                    for i in (0, 1):
+                        print(f"  machine {i}: its gateway ended with {world.gate[i].poll()}, first record of R {first_record(world, i)}. It said: {world.said(i)[-900:]}", flush=True)
             finally:
                 for e in world.errors:
                     with contextlib.suppress(OSError):
