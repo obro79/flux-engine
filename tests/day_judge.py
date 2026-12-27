@@ -53,11 +53,11 @@ class Follower(safe_rig.Follower):
         self.looked, self.stand_still = now(), 0
         super().__init__(*ports)
 
-    def drain(self, s):
+    def drain(self):
         if self.good and self.stand_still:
             time.sleep(self.stand_still)
             self.stand_still = 0
-        n = super().drain(s)
+        n = super().drain()
         self.note()
         return n
 
@@ -79,7 +79,7 @@ class Follower(safe_rig.Follower):
         """This thread alone stands still once, while prices change and it calls them good."""
         end = time.monotonic() + 10
         while self.noted < 1000:
-            assert time.monotonic() < end, "the follower heard of no prices"
+            assert time.monotonic() < end and not self.error, f"the follower heard of no prices: {self.error}"
             time.sleep(0.001)
         self.stand_still = seconds
 
