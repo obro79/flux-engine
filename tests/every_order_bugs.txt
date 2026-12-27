@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py every_order: 53 of 82 bugs tried, 53 noticed, and by what.
+Written by tests/run_bugs.py every_order: 76 of 82 bugs tried, 75 noticed, and by what.
 
 votes twice in one term
     case 5, 844 states: two leaders in one term
@@ -295,3 +295,49 @@ old storage goes before the disk has the note of the snapshot
     not found in 34,427,386 states. It needs a snapshot that has gone bad, and here none does. After a power cut the disk still names the one before, and that one is good.
 takes a snapshot that is older than what it has
     not found in 0 states. The search has no end: the copy takes the same snapshot over and over.
+takes half a snapshot for all of it
+    NOT NOTICED. not found in 0 states. WHY?
+begins with a snapshot that has gone bad
+    not found in 24,670,914 states. It needs a snapshot that has gone bad, and here none does.
+says that it has a snapshot before it is stored
+    case 7, 21,959 states: a copy cannot start from its own disk
+a new part of the storage lacks the clients' last numbers
+    case 7, 277,425 states: a client's records came out twice, not at all or out of order
+a snapshot comes with the clients' numbers at the end of the log
+    not found in 24,670,914 states. It can only make things slower or stop them, and every_order does not look at that. A client's next record is refused for ever.
+a blank disk counts as full once it has a snapshot
+    not found in 24,716,225 states. It needs two records and a blank disk. `every_order 2 3 2 0 1 1 1` finds it, in 7 minutes. Without the bug that has no end in 20.
+the leader takes a snapshot that arrived for a confirmation
+    case 7, 173,162 states: the newest leader lacks a released record
+keeps its own records after a snapshot that says otherwise
+    case 7, 2,841,052 states: a released record was replaced
+does not know the term of the last record it forgot
+    case 7, 22,079 states: a copy was asked to replace a released record
+a new part of the storage lacks votes and notes
+    case 7, 63,611 states: two leaders in one term
+the records in a new part of the storage are left out
+    case 8, 120,831 states: the newest leader lacks a released record
+still counts on a snapshot that has gone bad
+    not found in 24,670,914 states. It needs a snapshot that has gone bad, and here none does.
+does not know that what a snapshot covers was released
+    case 7, 8,487 states: a copy began with a snapshot of other records
+says that it lacks what it has forgotten
+    case 7, 21,980 states: a copy was asked to replace a released record
+stores a record again that it has forgotten
+    case 11, 16,484 states: a copy was asked to replace a released record
+begins after a snapshot without the checksum of the log
+    case 7, 21,982 states: a copy was asked to replace a released record
+forgets the checksum of the log together with the records
+    case 7, 22,079 states: a copy was asked to replace a released record
+holds more for a copy that is away than fits in the log
+    not found in 24,670,914 states. It can only make things slower or stop them, and every_order does not look at that. The log is full until the other copy is back.
+holds on to a snapshot that was half sent
+    not found in 24,833,591 states. It only keeps files for ever.
+sends a bad snapshot again and again
+    not found in 24,688,510 states. It needs a snapshot that has gone bad, and here none does.
+begins no new part of the storage while much is waiting
+    not found in 24,670,914 states. It only keeps files for ever.
+begins with the older snapshot, and says it was the newest
+    not found in 24,901,750 states. It needs a snapshot that has gone bad, and here none does. The older one is as good as the newer, and the log still goes on from it.
+forgets the clients' numbers together with the records
+    case 12, 5,108,038 states: a client's records came out twice, not at all or out of order
