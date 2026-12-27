@@ -368,7 +368,7 @@ void no_heavier_than_the_log(bool restart, u64 most) {
   LogWriter log(m.dir, 'V', 64 << 10);
   add(m, log, 60 * kFile + 1);
   std::vector<u64> weights, places;
-  const snapshot::Choice choice{10, 10, 1, false, 100'000, [&](const snapshot::Written& w) { weights.push_back(w.size), places.push_back(w.at.file); }, most * (64 << 10)};
+  const snapshot::Choice choice{10, 10, 1, false, 100'000, 0, [&](const snapshot::Written& w) { weights.push_back(w.size), places.push_back(w.at.file); }, most * (64 << 10)};
   std::optional<snapshot::Taker> taker(std::in_place, m.dir, 'V', nullptr, choice, quiet);
   i64 before = now_ns();
   for (size_t known = 0; taker->next(99); before = now_ns())

@@ -29,6 +29,8 @@
 // were old. How long after the answer the price came is measured and printed. And the time of
 // a message is only compared with the other messages about the same thing.
 #define JUDGE_WITHOUT_MAIN
+#include <utility>
+
 #include "judge.cpp"
 #include "plain_ouch.hpp"
 

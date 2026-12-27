@@ -120,7 +120,7 @@ bool lost_its_end(const std::string& dir, bool memory) {
   return lost;
 }
 
-// One life of the machine. It ends when somebody stops it, or with StartAgain, mostly
+// One life of the machine. It ends when somebody stops it, or with StartAgain,
 // when a snapshot came from the other machine. Then the next one begins with what is on the disk, as always.
 void live(const Args& args, bool blank_ok, pair::Config config) {
   const NodeId me = NodeId(args.num("id"));
@@ -137,7 +137,7 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
   const Place from = saved ? saved->at : Place{};
   pair::mend_released_log(dir, venue.pair(), file_bytes, from, saved ? saved->last : "");
   LogWriter log(dir, 'R', file_bytes, from);
-  pair::Ahead ahead(dir, from, log.seq());
+  venue.known_released(log.seq());
   // The session this program began, for the repair service: it answers for no other.
   std::atomic<i64> mine{0};
   const size_t changes = size_t(args.num("keep-changes"));
@@ -166,7 +166,6 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
     world.turn(peers, at_peers ? 50 : 0);
     if (venue.take_lost_lead()) world.door.hang_up();
     mine = venue.mine();  // Before the log below has its mark.
-    ahead.look(venue.pair(), venue.applied());
     while (log.seq() < venue.applied()) pair::add_released(log, venue.pair());
     log.tidy();
     world.door.flush();
@@ -202,6 +201,7 @@ int main(int argc, char** argv) try {
   const std::string dir = args.str("dir");
   std::filesystem::create_directories(dir);
   const Lock only(dir, "safe", "another program runs in " + dir);  // Before anything in there is changed.
+  refuse_old_log(dir, 'R');
   const bool lost = lost_its_end(dir, memory), rejoin = args.yes("rejoin") || lost;
   if (lost) fprintf(stderr, "safe %u: this machine was restarted, and its journal was not synced. It starts with a blank one. The old one is kept\n", me);
   std::random_device random;

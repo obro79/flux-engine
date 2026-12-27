@@ -83,7 +83,12 @@ class SafeVenue : public VenueNode {
     return pair_.put_forward(peers_, client(c), pair_.newest_from(client(c)) + 1, stored(c, whole), is_session_mark(c));
   }
   u64 newest(u16 trader) const override { return pair_.newest_from(trader); }  // Goes back by itself when records are dropped.
-  i64 sure_at(World& w) override { return pair_.sure_at(w.now()); }
+  // What is released is out, but it happens here only so many at a time. While some of it has not, a
+  // follower who has all that we have told him so far has old prices from the next command on.
+  i64 sure_at(World& w) override {
+    const i64 sure = pair_.sure_at(w.now());
+    return applied_ < pair_.released() ? std::min(sure, command(applied_ + 1).t) : sure;
+  }
 
   // After every call to the pair: what did it change?
   void look() {
@@ -140,6 +145,7 @@ class SafeVenue : public VenueNode {
   u64 applied() const { return applied_; }
   const pair::Pair& pair() const { return pair_; }
   std::string take_refusal() { return pair_.take_refusal(); }
+  void known_released(u64 seq) { pair_.known_released(seq); }  // After start(), see there.
 
   void start(World& w, std::string_view disk) override {
     begin(w);

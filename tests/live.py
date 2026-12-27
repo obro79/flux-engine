@@ -294,7 +294,7 @@ def outside(build):
         # Some changes of the book are lost on both lines, and nobody repairs that. The exchange still says that it lives.
         f, ask, take = run.prices.follower, run.prices.follower.asked_of, run.prices.follower.take
         f.asked_of = lambda *_: None
-        f.take = lambda m, live: venue.PACKET.unpack_from(m)[8] == safe_rig.HEARTBEAT and take(m, live)
+        f.take = lambda m, live: venue.packet(m)[0].kind == safe_rig.HEARTBEAT and take(m, live)
         time.sleep(0.3)
         f.take = take
         v.until("the book with a hole to go", lambda s: s["venue"] is None, 3)
