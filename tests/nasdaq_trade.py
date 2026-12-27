@@ -397,11 +397,12 @@ def raw(exchange, user, on=None):
                             data += more
                     except TimeoutError:
                         pass
-                    while len(data) >= 2:
-                        n = struct.unpack(">H", data[:2])[0]
-                        if data[2:3] == b"S":
-                            out.append(data[3 : 2 + n])
-                        data = data[2 + n :]
+                    at = 0  # To cut off each message would copy the rest every time. For a long day that took half a minute.
+                    while len(data) >= at + 2:
+                        n = struct.unpack(">H", data[at : at + 2])[0]
+                        if data[at + 2 : at + 3] == b"S":
+                            out.append(data[at + 3 : at + 2 + n])
+                        at += 2 + n
                     if out:
                         return out
             except OSError:

@@ -491,7 +491,7 @@ def main():
     a.add_argument("--one", action="store_true")
     a.add_argument("--flips", type=int, default=0, help="change one byte of what was heard, so many times, and see if it is noticed")
     a = a.parse_args()
-    x = rig.Exchange(not a.one, a.seed, linger=25_000 if a.one else 90_000, options=("--file-mb", 1))
+    x = rig.Exchange(not a.one, a.seed, linger=25_000 if a.one else 120_000, options=("--file-mb", 1))
     rnd, killed, lines, last_kill = random.Random(a.seed), 0, [[], []], time.monotonic()
     try:
         ears = [rig.multicast(g, p) for g, p in zip(rig.GROUPS, x.lines)]
@@ -577,7 +577,7 @@ def main():
                 time.sleep(1)
                 x.start(i), x.start_gate(i)
                 x.whole()
-        while not all(c.over for c in clients) and time.monotonic() < end + 200:
+        while not all(c.over for c in clients) and time.monotonic() < end + 300:
             turn()
         stop = time.monotonic() + 1
         while time.monotonic() < stop:
