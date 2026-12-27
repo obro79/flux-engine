@@ -338,7 +338,8 @@ struct Host : Machine {
       if (venue.take_lost_lead()) broken = true, to_venue.clear();
     }
     if (!to_gate.empty() && roll(3)) g.exchange_said(now, std::exchange(to_gate, {}));
-    g.tick(now, now, [](i64 wall) { return wall - 10 * kHours; }, [&](std::string_view p) {
+    g.tick(now, now, [](i64 wall) { return wall - 10 * kHours; });
+    g.publish(now, [&](std::string_view p) {
       if (!rough() || roll(8)) w.send(kLineA, p);  // One in 64 is lost on both.
       if (!rough() || roll(8)) w.send(kLineB, p);
     });

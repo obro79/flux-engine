@@ -193,6 +193,7 @@ int main(int argc, char** argv) try {
   while (!stopping) {
     world.door.serve(spin ? 0 : until(world.alarm), take);
     if (now_ns() >= world.alarm) venue.wake(world), world.save();
+    venue.tell_gate(world);
     world.door.flush();
     world.die("after-send");
   }

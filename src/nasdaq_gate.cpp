@@ -10,6 +10,7 @@
 // its log: a gateway that was away for longer than --keep-mb of it asks the one on the other
 // machine. For that each has a --give-port, and --other is the one of the other gateway.
 // kill -HUP makes it read the setup again. Everything is on 127.0.0.1.
+#include <sched.h>
 #include <sys/wait.h>
 
 #include <csignal>
@@ -114,9 +115,10 @@ struct Giver {
   Socket door, link;
   std::string in, out;
   bool save = false;  // It needs a newer state than there is.
-  void look(nasdaq::Disk& disk, u64 followed) {
-    if (const int fd = door.fd < 0 ? -1 : accept(door.fd, nullptr, nullptr); fd >= 0) tune(fd), link = Socket(fd), in.clear(), out.clear();  // There is only one other.
-    if (link.fd < 0) return;
+  void look(nasdaq::Disk& disk, u64 followed, bool knocks, bool ready) {
+    ready |= in.size() >= sizeof(nasdaq::Question);  // It came while the answer before was still on its way.
+    if (const int fd = knocks ? accept(door.fd, nullptr, nullptr) : -1; fd >= 0) tune(fd), link = Socket(fd), in.clear(), out.clear(), ready = false;  // There is only one other.
+    if (link.fd < 0 || !ready) return;
     bool fine = pull(link.fd, [&](std::string_view m) { in += m; });
     if (nasdaq::Question q; out.empty() && in.size() >= sizeof q) {
       memcpy(&q, in.data(), sizeof q), in.erase(0, sizeof q);
@@ -174,6 +176,7 @@ class Saver {
 // One life. It ends when somebody stops it, or with StartAgain if something that it needs is gone or damaged.
 void live(const Args& args, nasdaq::Disk& disk, bool again) {
   static constexpr size_t kMost = 512;  // Connections.
+  static constexpr i64 kAwake = 150'000;  // Nanoseconds. Most orders are in the log by then.
   const std::string dir = args.str("dir"), other = args.str("other");
   // ---- The way to begin. Nobody can connect meanwhile, so everybody goes to the other machine.
   char name = 0;
@@ -220,14 +223,53 @@ void live(const Args& args, nasdaq::Disk& disk, bool again) {
   };
 
   Socket exchange;
-  i64 tried = 0, looked = 0;
+  i64 tried = 0, looked = 0, awake = 0;
   bool was_open = false;
   std::map<u32, Socket> clients;
   u32 next_client = 1;
   std::vector<pollfd> polls;
   std::string answer;
+  const bool spin = args.yes("spin");
+  bool more = true;  // There is more in the log than was read at once, or a client gets more than fits into one piece.
   while (!stopping) {
-    // ---- The log first. All answers come from there.
+    // ---- The exchange.
+    if (exchange.fd < 0 && now_ns() - tried >= 100'000'000) {
+      tried = now_ns();
+      exchange.fd = open_link(args.str("exchange"), false);
+      if (exchange.fd >= 0) tune(exchange.fd), gate.exchange_opened(tried, tried);
+    }
+    // ---- Whoever has something to say.
+    const bool listens = gate.listens();
+    polls.assign({{door.fd, POLLIN, 0}, {asks.fd, POLLIN, 0}, {exchange.fd, short(POLLIN | (gate.to_exchange().empty() ? 0 : POLLOUT)), 0},
+                  {giver.door.fd, POLLIN, 0}, {giver.link.fd, short(giver.out.empty() ? POLLIN : POLLOUT), 0}});
+    for (auto& [id, fd] : clients) {
+      soup::Server* c = gate.client(id);
+      more |= c && c->output().empty() && c->behind();
+      polls.push_back({fd.fd, short((listens ? POLLIN : 0) | (c && !c->output().empty() ? POLLOUT : 0)), 0});
+    }
+    // The exchange says when something new is in its log. For the first moment after an order this waits awake, which is
+    // quicker than to be woken. Not for longer, and it lets others go first: the exchange may need this very core.
+    // Beside a machine that does not lead nobody says anything, and there a millisecond does not matter.
+    const bool soon = gate.waits() && now_ns() < awake;
+    if (soon) sched_yield();
+    if (poll(polls.data(), nfds_t(polls.size()), more || spin || soon ? 0 : 1) < 0) {
+      if (errno != EINTR) fail("poll");
+      for (auto& p : polls) p.revents = 0;
+    }
+    if (exchange.fd >= 0 && polls[2].revents & ~POLLOUT && !pull(exchange.fd, [&](std::string_view m) { gate.exchange_said(now_ns(), m); })) gate.exchange_lost();
+    size_t k = 5;
+    std::vector<u32> gone;
+    for (auto& [id, fd] : clients)
+      if (const short what = polls[k++].revents; what & ~POLLOUT && !pull(fd.fd, [&](std::string_view m) { gate.client_said(id, now_ns(), wall_now(), m); })) gone.push_back(id);
+    for (int m = 0; polls[1].revents && m < 64; m++) {  // Asking a socket that has nothing is not free.
+      sockaddr_in who{};
+      socklen_t size = sizeof who;
+      char question[64];
+      const ssize_t got = recvfrom(asks.fd, question, sizeof question, 0, reinterpret_cast<sockaddr*>(&who), &size);
+      if (got < 0) break;
+      if (gate.answer(answer, {question, size_t(got)})) sendto(asks.fd, answer.data(), answer.size(), 0, reinterpret_cast<sockaddr*>(&who), size);
+    }
+    // ---- The log. All answers come from there.
     int n = 0;
     auto save = [&](const Place& at, u64 full) {
       if (!saver.may(now_ns())) return;
@@ -255,48 +297,22 @@ void live(const Args& args, nasdaq::Disk& disk, bool again) {
       // A file that is open can still be read when it is gone.
       if (!std::filesystem::exists(log_path(dir, name, log.place().file))) throw StartAgain{"the log is another one now"};
     }
-    if (n < 1000) gate.at_end(now_ns());
-    giver.look(disk, log.seq());
+    more = n == 1000;
+    if (!more) gate.at_end(now_ns());
+    giver.look(disk, log.seq(), polls[3].revents, polls[4].revents);
     if (giver.save) save(log.place(), 0);
-    // ---- The exchange.
-    if (exchange.fd < 0 && now_ns() - tried >= 100'000'000) {
-      tried = now_ns();
-      exchange.fd = open_link(args.str("exchange"), false);
-      if (exchange.fd >= 0) tune(exchange.fd), gate.exchange_opened(tried, tried);
-    }
-    // ---- Whoever has something to say.
-    const bool listens = gate.listens();
-    polls.assign({{door.fd, POLLIN, 0}, {asks.fd, POLLIN, 0}, {exchange.fd, short(POLLIN | (gate.to_exchange().empty() ? 0 : POLLOUT)), 0},
-                  {giver.door.fd, POLLIN, 0}, {giver.link.fd, short(giver.out.empty() ? POLLIN : POLLOUT), 0}});
-    for (auto& [id, fd] : clients) {
-      soup::Server* c = gate.client(id);
-      polls.push_back({fd.fd, short((listens ? POLLIN : 0) | (c && !c->output().empty() ? POLLOUT : 0)), 0});
-    }
-    if (poll(polls.data(), nfds_t(polls.size()), n || args.yes("spin") || gate.waits() ? 0 : 1) < 0 && errno != EINTR) fail("poll");
-    if (exchange.fd >= 0 && polls[2].revents & ~POLLOUT && !pull(exchange.fd, [&](std::string_view m) { gate.exchange_said(now_ns(), m); })) gate.exchange_lost();
-    size_t k = 5;
-    std::vector<u32> gone;
-    for (auto& [id, fd] : clients)
-      if (const short what = polls[k++].revents; what & ~POLLOUT && !pull(fd.fd, [&](std::string_view m) { gate.client_said(id, now_ns(), wall_now(), m); })) gone.push_back(id);
-    for (int m = 0; m < 64; m++) {
-      sockaddr_in who{};
-      socklen_t size = sizeof who;
-      char question[64];
-      const ssize_t got = recvfrom(asks.fd, question, sizeof question, 0, reinterpret_cast<sockaddr*>(&who), &size);
-      if (got < 0) break;
-      if (gate.answer(answer, {question, size_t(got)})) sendto(asks.fd, answer.data(), answer.size(), 0, reinterpret_cast<sockaddr*>(&who), size);
-    }
     if (read_again.exchange(false)) try {
         if (!gate.configure(setup_in(args.str("setup")))) fprintf(stderr, "nasdaq_gate: an account was changed or taken away. Everybody has to log in again\n");
       } catch (const std::exception& e) {
         fprintf(stderr, "nasdaq_gate: %s. The setup from before is still in use\n", e.what());
       }
     // ---- What to say.
-    gate.tick(now_ns(), wall_now(), midnight, lines);
+    gate.tick(now_ns(), wall_now(), midnight);
     if (exchange.fd >= 0) {
       size_t took = 0;
       if (!push(exchange.fd, gate.to_exchange(), took)) gate.exchange_lost();
       else gate.to_exchange().erase(0, took);
+      if (took) awake = now_ns() + kAwake;
       if (!gate.connected()) exchange = Socket();
     }
     for (auto& [id, fd] : clients) {
@@ -306,9 +322,10 @@ void live(const Args& args, nasdaq::Disk& disk, bool again) {
       else c->sent(now_ns(), took);
       if (c->should_close()) gone.push_back(id);
     }
+    gate.publish(now_ns(), lines);
     for (u32 id : gone)
       if (const auto i = clients.find(id); i != clients.end()) clients.erase(i), gate.client_closed(id);
-    for (int fd; (fd = accept(door.fd, nullptr, nullptr)) >= 0;) {
+    for (int fd; polls[0].revents && (fd = accept(door.fd, nullptr, nullptr)) >= 0;) {  // On Linux a call for nobody makes a socket first.
       // Closed at once is an answer too: try the other machine.
       if (gate.open() && clients.size() == kMost)
         if (const auto i = clients.find(gate.to_make_room()); i != clients.end()) gate.client_closed(i->first), clients.erase(i);
