@@ -67,18 +67,20 @@ def fill(world, i, commands):
                 venue.answers(s, 1000)
 
 
+def newest_file(world, i):
+    """The newest file of R that something is in, its bytes, and how many whole pages of it are full."""
+    path = [p for p in sorted((world.dir / str(i)).glob("R-????????.log")) if p.read_bytes()[:8] != bytes(8)][-1]
+    data = bytearray(path.read_bytes())
+    return path, data, len(data.rstrip(b"\0")) // 16384
+
+
 def hole(world, i, rnd):
     """One page of the newest file of R never reached the disk, and later ones did. Everything after the last sync may go like that."""
-    used = [p for p in sorted((world.dir / str(i)).glob("R-????????.log")) if p.read_bytes()[:8] != bytes(8)]
-    data = bytearray(used[-1].read_bytes())
-    end = len(data.rstrip(b"\0"))
-    pages = end // 16384
-    if pages < 3:
-        return None
+    path, data, pages = newest_file(world, i)
     n = rnd.randrange(1, pages - 1)
     data[n * 16384 : (n + 1) * 16384] = bytes(16384)
-    used[-1].write_bytes(data)
-    return used[-1].name, n, pages
+    path.write_bytes(data)
+    return path.name, n, pages
 
 
 def dark(a, holes=True, later=False):
@@ -93,7 +95,7 @@ def dark(a, holes=True, later=False):
             looks += 1
             ahead = all(snapshots(world, i) > world.newest_state(i) for i in (0, 1))
             newer += ahead
-            if ahead and all(p.stat().st_size for p in (world.dir / "0").glob("R-*.log")):
+            if ahead and all(newest_file(world, i)[2] >= 4 for i in (0, 1)):  # Or there is no place for a hole.
                 break
             assert time.monotonic() < end, "it never came to that"
         for table in (world.gate, world.up):
