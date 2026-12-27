@@ -154,7 +154,7 @@ the repair service does not begin with the snapshot
     repair: log R: file 1 is mi
 starts again as a machine with a new disk
     safe.py forget: AssertionError: timed out waiting for both machines to agree:  a snapshot from the other machine, and starts again
-    pair: the released log R was wrong: log R: was cut or replaced. The last record read is gone (record 229362). Wrote it again from the journal. The old files are in /tmp/claude-0/s/21222
+    pair: the released log R was wrong: log R: was cut or replaced. The last record read is gone (record 229362). Wrote it again from the journal. The old files are in ...
 a new session is ahead of the clock
     feed: feed.cpp:585: venue.session() <= w.clock (seed 1)
 prices in the first of two packets count as new

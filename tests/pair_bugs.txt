@@ -216,7 +216,7 @@ does not say that other records are in the place of forgotten ones
 starts on a journal with damaged synced bytes
     power_linux.py torn: AssertionError: timed out waiting for the copy with damage to synced bytes to refuse: s. Either the disk had n
 calls every bad place in the journal damage
-    power_linux.py torn: AssertionError: timed out waiting for both logs to catch up: pair 0: term 0 starts pair 0: started in term 0 with 0 records pair 0: term 1 leading, both copies agree pair 0: term 0 starts pair: /tmp/claude-0/s/212229424242/scratchpad/t/flux-pair-ls2up6_o/0/journal is damaged at byte 5853835, in a pa
+    power_linux.py torn: AssertionError: timed out waiting for both logs to catch up: pair 0: term 0 starts pair 0: started in term 0 with 0 records pair 0: term 1 leading, both copies agree pair 0: term 0 starts pair: 0/journal is damaged at byte 5853835, in a pa
 does not sync at restart (2)
     power_linux.py unsynced: AssertionError: the other copy leads without the records A released alone
 does not say that the witness is gone

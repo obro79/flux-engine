@@ -153,6 +153,7 @@ def main():
         except Exception:
             found, said = False, traceback.format_exc(limit=-3)
         clean = re.sub(r"\S*/flux-[a-z-]*bug-\w+/", "", said)  # Names of folders differ each time.
+        clean = re.sub(r"/tmp/\S*", "...", re.sub(r"/tmp/\S*/flux-[a-z-]+\w+/", "", clean))  # The second is one that was cut off.
         record.add(name, ("" if found else NOT + " ") + (re.sub(r"\n\s*", "\n", clean)[:600] or "Every test passed."))
         print(f"{record.name}: {name}\n    {record.said[name]}", flush=True)
 
