@@ -684,7 +684,8 @@ STORE = dict(power="disk", swapped="disk", rewritten="disk", together="memory", 
 MORE = {  # Options for both machines.
     "full": ["--max-mb", 2, "--snapshot-ms", 3_600_000],  # One snapshot, and then it stays full.
     "narrow": ["--file-mb", 64, "--max-mb", 32],
-    "half_way": ["--file-mb", 1, "--keep-mb", 4, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
+    # 4096 changes are gone after 60 ms under this load, before our follower has asked twice. See below.
+    "half_way": ["--file-mb", 1, "--keep-mb", 4, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 32_768],
     "forget": ["--file-mb", 1, "--keep-mb", 4, "--behind-mb", 2, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
 }
 
