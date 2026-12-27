@@ -1,10 +1,13 @@
-"""Attacks on the gateway beside an exchange that forgets, with the real programs. Each one says what it found.
+"""Attacks on the gateway beside an exchange that forgets, with the real programs. Each one says what it found,
+and the exit code is 1 if one line begins with FOUND.
 
     python3 tests/nasdaq_breaks.py [--seed 7] dark slow_copy beside frozen flood
 
     dark       two machines lose their power at the same moment. The released log, which nobody syncs, has a hole near its
                end then, as pages reach a disk in any order. All else is on the disks. Then the day has to go on
     dark_kill  the same without the hole, for comparison
+    dark_later as dark, but the gateways start when the exchanges have mended the released log. Then nothing that is
+               older than the newest snapshot is left in it, and what the gateways saved is older
     slow_copy  a gateway with an empty disk gets the day over a slow line, and meanwhile the log moves on
     beside     only the exchange program of a machine is away, for longer than the other one remembers. Its gateway lives on
     frozen     a gateway is frozen (SIGSTOP) for longer than the log keeps, and wakes up
@@ -78,7 +81,7 @@ def hole(world, i, rnd):
     return used[-1].name, n, pages
 
 
-def dark(a, holes=True):
+def dark(a, holes=True, later=False):
     world, fine, rnd = World(True, a.seed, options=(*SMALL[:-4], "--snapshot-ms", 1000, "--keep-reports", 5000, "--keep-changes", 4096, "--max-mb", 16, "--behind-mb", 2)), False, random.Random(a.seed)
     try:
         bots, flood = begun(world, a)
@@ -103,6 +106,9 @@ def dark(a, holes=True):
         done = [hole(world, i, rnd) for i in (0, 1)] if holes else []
         for i in range(3):
             world.start(i)
+        if later:
+            world.wait("an exchange that leads", lambda: world.leader() is not None, 60)
+            time.sleep(1)  # Both have looked at R before that, and have written it again.
         for i in (0, 1):
             world.start_gate(i)
         world.whole()
@@ -128,6 +134,12 @@ def dark(a, holes=True):
 
 def dark_kill(a):
     return dark(a, False)
+
+
+def dark_later(a):
+    """The gateways start after the exchanges have written R again. In dark they may be quicker, open the old files of R
+    before those go, and have the day by luck."""
+    return dark(a, True, True)
 
 
 class SmallDisk:
@@ -555,12 +567,16 @@ def full(a):
             world.close()
 
 
-TESTS = {t.__name__: t for t in (dark, dark_kill, real_dark, slow_copy, beside, frozen, one_chaos, full, flood, flood_as_shipped)}
+TESTS = {t.__name__: t for t in (dark, dark_kill, dark_later, real_dark, slow_copy, beside, frozen, one_chaos, full, flood, flood_as_shipped)}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("which", nargs="*", default=list(TESTS))
     parser.add_argument("--seed", type=int, default=1)
     a = parser.parse_args()
+    found = 0
     for which in a.which:
-        print(f"{which}: {TESTS[which](a)}", flush=True)
+        what = TESTS[which](a)
+        found += what.startswith("FOUND")
+        print(f"{which}: {what}", flush=True)
+    sys.exit(found > 0)
