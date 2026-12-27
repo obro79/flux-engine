@@ -70,6 +70,9 @@ jobs:
       - name: A made-up trading day with faults, its verdict and its page
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/day_stage.py --short
+      - name: Made-up days in Nasdaq's formats, with faults, judged with the logs and from outside
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_day.py
       - name: Every message of OUCH, asked one by one, and the table that says what we do with it
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/nasdaq_rules.py

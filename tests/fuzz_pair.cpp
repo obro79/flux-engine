@@ -36,6 +36,7 @@ struct Alone : World {
   std::deque<size_t> parts{0};
   std::map<u64, std::string> apart;
   std::map<u64, NodeId> vote;
+  std::vector<Reign> led_before;  // Who led while its records were numbered, the forgotten ones too.
 
   i64 now() override { return clock; }
   void wake_at(i64) override {}
@@ -104,7 +105,14 @@ struct Alone : World {
     keep(seq, all);
     node->have_snapshot(*this, seq, all.size(), crc32(all.data(), all.size()));
   }
+  // As the pair does it, but from what it shows. Or a snapshot would never have the right list.
+  void see_who_led() {
+    while (!led_before.empty() && led_before.back().first > node->begin()) led_before.pop_back();
+    for (u64 i = node->begin() + 1; i <= node->last(); i++)
+      if (const Entry& e = node->entry(i); led_before.empty() || led_before.back().term != e.term) led_before.push_back({e.term, i, e.sum, 0});
+  }
   void check() {
+    see_who_led();
     if (node->role() == Pair::Leader) led = node->term();
     MUST(node->released() <= node->last());
     MUST(node->begin() <= node->released());
@@ -153,22 +161,30 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
           m.seq_term = there ? x.node->entry(m.seq).term : m.seq > last ? m.term : 0;
           m.sum = there && b % 32 ? x.node->entry(m.seq).sum : 0;
           std::string all(bytes_of(m));
+          std::vector<Reign> reigns;
           if (m.kind == Say::Snapshot) {
+            if (a / 22) reigns = x.led_before;  // Else none, which would replace what is released.
+            while (!reigns.empty() && reigns.back().first > m.seq) reigns.pop_back();
+            if (m.seq > last && (reigns.empty() || reigns.back().term != m.seq_term)) reigns.push_back({m.seq_term, last + 1, b, 0});
             const std::string whole(10 + b % 30, 'o');
-            const Piece p{{m.seq, m.seq_term, whole.size(), crc32(whole.data(), whole.size()), m.sum, 1}, a % 2 * 10u};
-            all.append(bytes_of(p)).append(bytes_of(Newest{m.seq, from, 0})).append(whole.substr(p.from, 10 + b % 3 * 10));
+            const Piece p{{m.seq, m.seq_term, whole.size(), crc32(whole.data(), whole.size()), m.sum, 1, u32(reigns.size())}, a % 2 * 10u};
+            all.append(bytes_of(p)).append(bytes_of(Newest{m.seq, from, 0}));
+            for (auto& r : reigns) all += bytes_of(r);
+            all.append(whole.substr(p.from, 10 + b % 3 * 10));
           }
           for (int n = step / 64; n--;) {
             const u8 c = in.number();
             add_entry(all, {m.term, x.node->newest_from(from) + c / 64 + 1, from, c % 64u}, in.bytes(c % 64));
           }
           if (const u8 where = in.number(); where) all[where % all.size()] ^= char(in.number());
+          const u64 began = x.node->begin();
           x.receive(from, all);
+          if (m.kind == Say::Snapshot && x.node->begin() != began && x.node->begin() == m.seq) x.led_before = reigns;
         }
       }
     }
   } catch (const std::logic_error& e) {  // The three things it stops for. A person has to look.
-    MUST(e.what() == std::string("asked to replace a released record") || e.what() == std::string(kForgot) || e.what() == std::string("a leader lacks a released record"));
+    MUST(e.what() == std::string(kReplaced) || e.what() == std::string(kForgot) || e.what() == std::string("a leader lacks a released record"));
   }
   return 0;
 }

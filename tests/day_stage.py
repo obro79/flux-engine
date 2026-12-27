@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import types
+import urllib.request
 import zlib
 from pathlib import Path
 
@@ -308,17 +309,27 @@ def slow():
 
 
 def bug():
-    """An exchange that answers before the other copy has the order. The double fault has to show it."""
-    name, file, right, wrong = safe_bugs.BUGS[0]
-    box = safe_bugs.plant(name, file, right, wrong, "safe")
+    """An exchange that answers before the other copy has the order. After a double fault the machine that did
+    so is asked to replace what it had told. It has to stop. And if it does not mind that either, the
+    judge has to notice."""
+    box = safe_bugs.plant(*safe_bugs.BUGS[0], "safe")
+    stops = "asked to replace a released record"
     try:
         for program in ("pair", "player", "judge", "venue_client"):
             shutil.copy(BUILD / program, box / "build")
-        for seed in range(1, 6):
-            result = runs.once(many_kills.plan("double", 6, seed), box / "build", say=lambda _: None)
-            if result["word"] == runs.BROKEN:
-                return {"seed": seed, "lost": result["lost"], "why": result["why"][0][:160]}
-        raise AssertionError(f"five days with six double faults each, and it was not found: {result['why']}")
+
+        def until(good):
+            for seed in range(1, 6):
+                result = runs.once(many_kills.plan("double", 6, seed), box / "build", say=lambda _: None)
+                if good(result):
+                    return seed, result
+            raise AssertionError(f"five days with six double faults each, and it was not found: {result['why']}")
+
+        alone, result = until(lambda r: r["word"] != runs.KEPT and stops in str(r["why"]))
+        (mind,) = [b for b in safe_bugs.REAL if b[0] == "the program does not say what it had released"]
+        safe_bugs.plant(*mind[:4], "safe", box=box)
+        seed, result = until(lambda r: r["word"] == runs.BROKEN)
+        return {"stopped_with_seed": alone, "seed": seed, "lost": result["lost"], "why": result["why"][0][:160]}
     finally:
         shutil.rmtree(box)
 
@@ -351,6 +362,24 @@ def processes():
     """Each as "pid group command"."""
     out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,pgid=,command="], capture_output=True, text=True, check=True)
     return out.stdout.splitlines()
+
+
+def starts():
+    """The page as `make day` starts it: it says where it is, answers there, and ends when asked to."""
+    command = [sys.executable, ENGINE / "day/stage.py", "--port", "0", "--build", BUILD]
+    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        said = p.stdout.readline()
+        assert said.startswith("open http://127.0.0.1:"), said + p.stdout.read()
+        with urllib.request.urlopen(said.split()[1], timeout=10) as page:
+            assert page.status == 200 and b"<html" in page.read()
+        p.send_signal(signal.SIGINT)
+        assert p.wait(30) == 0, p.stdout.read()
+    finally:
+        p.kill()
+        p.wait()
+        p.stdout.close()
+    return {}
 
 
 def leaves():
@@ -616,8 +645,8 @@ def looked_twice():
         assert bool(look.broken) == shown, said
 
 
-TESTS = {t.__name__: t for t in (words, tells, day, misfit, wide, twice, mixed, nothing, asleep, stopped, stuck, slow, bug, disk, leaves, page, fails, nobody)}
-SHORT = ("words", "tells", "day", "misfit", "wide", "nothing", "slow", "bug", "twice", "mixed", "page", "fails")
+TESTS = {t.__name__: t for t in (words, tells, day, misfit, wide, twice, mixed, nothing, asleep, stopped, stuck, slow, bug, disk, starts, leaves, page, fails, nobody)}
+SHORT = ("words", "tells", "day", "misfit", "wide", "nothing", "slow", "bug", "starts", "twice", "mixed", "page", "fails")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

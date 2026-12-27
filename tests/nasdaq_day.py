@@ -1,12 +1,14 @@
 """Days in Nasdaq's published formats, from the tape to the verdict, with the real programs.
 
-    python3 tests/nasdaq_day.py                  every test, about four minutes
+    python3 tests/nasdaq_day.py                  every test, about five minutes
     python3 tests/nasdaq_day.py bytes            the ones you name
     python3 tests/nasdaq_day.py --seed 7         the same days again
 
     bytes     A day is played and KEPT. Then, in one message of each type, one byte after another is changed: the judge
               has to notice each, with the logs and without them. Also messages that are gone, twice, or in another order
     faults    Machines and gateways are killed and frozen while prices are lost. KEPT, both ways
+    chance    Two more days, each with eleven faults by chance: machines and gateways are killed, machines stand still, the
+              leader dies while the other one does, and prices are lost. KEPT, both ways
     same      The same tape in our own format gives the same trades and books
     refused   A tape with something that OUCH has no place for: nothing starts, and the line is named
     apart     The judge includes nothing of the exchange or its gateway
@@ -191,6 +193,20 @@ def faults(folder, rnd):
     return {"lines": judge["lines"], "trades": judge["trades"], "messages": judge["reports"], "sessions": result["judge"]["inside"]["sessions"]}
 
 
+def chance(folder, rnd):
+    said = []
+    for day in "ab":
+        (folder / day).mkdir()
+        text = f"tape file {small_day(folder / day, rnd)}\nspeed 600\n{HEAD}\n"
+        for (first, last), n in zip(tapes.BUSY, (1, 1, 4, 5)):
+            text += f"random {n} faults, seed {rnd.randrange(10**6)}, between {first} and {last}, only kill freeze lose double gateway\n"
+        result, _ = play(folder / day, "run", text)
+        judge = kept(result)
+        assert result["faults"] and all(f["proof"] for f in result["faults"]), result["faults"]
+        said.append({"lines": judge["lines"], "trades": judge["trades"], "faults": [f["line"] for f in result["faults"]]})
+    return {"days": said}
+
+
 def same(folder, rnd):
     text = f"tape file {small_day(folder, rnd)}\nspeed 1000\n{HEAD}"
     prints = {}
@@ -233,7 +249,7 @@ def apart(*_):
     return {}
 
 
-TESTS = {"bytes": bytes_, "faults": faults, "same": same, "refused": refused, "apart": apart}
+TESTS = {"bytes": bytes_, "faults": faults, "chance": chance, "same": same, "refused": refused, "apart": apart}
 
 
 def main():

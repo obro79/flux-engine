@@ -319,9 +319,11 @@ class VenueNode : public Node {
       if (t.waiting) waiting_[left++] = who;
     }
     waiting_.resize(left);
+    // Whoever has only the first of several packets has old prices from the next change on.
     for (size_t at = 0; at < md_.size(); at += kMdPerPacket) {
-      u32 n = u32(std::min<size_t>(kMdPerPacket, md_.size() - at));
-      write_packet(packet_, Pack::Data, session_, sure, md_first_ + at, &md_[at], n);
+      const size_t end = std::min<size_t>(at + kMdPerPacket, md_.size());
+      const i64 fresh = end < md_.size() ? std::min(sure, md_[end].t) : sure;
+      write_packet(packet_, Pack::Data, session_, fresh, md_first_ + at, &md_[at], u32(end - at));
       w.send(kLineA, packet_), w.send(kLineB, packet_);
     }
     md_first_ += md_.size();
@@ -410,7 +412,7 @@ class RepairNode : public Node {
       write_packet(packet_, Pack::Heartbeat, session_, w.now(), last_ + 1, nullptr, 0, ask.sent);
       return w.send(from, packet_);
     }
-    u32 n = u32(std::min<u64>(std::min(ask.count, kMaxAsk), last_ - ask.first + 1));
+    u32 n = u32(std::min<u64>(std::min<u32>(ask.count, kMaxAsk), last_ - ask.first + 1));
     answer_.clear();
     for (u32 i = 0; i < n; i++) answer_.push_back(kept_[(ask.first + i) & (kept_.size() - 1)]);
     write_packet(packet_, Pack::Data, session_, w.now(), ask.first, answer_.data(), n, ask.sent);

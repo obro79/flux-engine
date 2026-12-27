@@ -128,7 +128,7 @@ class Tape {
 };
 
 // ---- A state: a checksum of the rest, what it is, its record, the blocks, and what Edge::carry() says.
-inline constexpr u64 kStateMagic = 0x31305441544e4600;  // Change it when anything in there changes, or what the gateway makes of a record.
+inline constexpr u64 kStateMagic = 0x32305441544e4600;  // Change it when anything in there changes, or what the gateway makes of a record.
 constexpr size_t kStateHead = sizeof(u32) + sizeof(u64) + sizeof(Place);
 inline std::string pack(const Place& at, Tape& tape, Edge& edge) {
   snapshot::Writer w;

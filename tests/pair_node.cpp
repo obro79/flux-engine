@@ -904,7 +904,7 @@ void clients_at_any_place() {
   log.cut(50);
   look(log);
   pair::MemoryLog other;
-  other.begin_at(30, log.term_at(30), log.sum_at(30), log.newest_at(30));
+  other.begin_at(30, log.term_at(30), log.sum_at(30), log.newest_at(30), log.reigns_to(30));
   for (u64 i = 31; i <= log.last(); i++) other.add({log.at(i).term, log.at(i).n, log.at(i).client, 1}, log.at(i).data);
   look(other);
   expect(other.sum_at(other.last()) == log.sum_at(log.last()), "a log that begins after a snapshot has another checksum");
