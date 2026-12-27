@@ -179,7 +179,8 @@ struct Exchange : World {
   void append(std::string_view record) override {
     log += record, records++;
     // As every reader of a log takes it apart. It throws if this is no record of ours.
-    const Rec r{.len = u32(record.size()), .seq = records};
+    Rec r{};
+    r.len = u32(record.size()), r.seq = records;
     const Command c = command_in(r, record.data());
     const std::string tails(record.substr(sizeof c));
     static const bool say = getenv("SAY");  // SAY=1 build/fuzz_outside FILE prints what got into the log.
@@ -223,14 +224,10 @@ struct Exchange : World {
         }, x);
       }
     if (!e.opened() || e.over()) return;
-    // A text that is a good message, but not the one that the command was made from, can turn a
-    // sale into a purchase for the public. ALL=1 looks at that too.
-    static const bool all_of_it = getenv("ALL");
     std::map<std::tuple<u16, bool, u32>, u64> shown, there;
-    const bool sides = honest || all_of_it;
-    for (auto& [ref, o] : day.orders()) shown[{o.locate, sides && o.sell, o.price}] += o.left;
+    for (auto& [ref, o] : day.orders()) shown[{o.locate, o.sell, o.price}] += o.left;
     for (u16 stock : {kStock[0], kStock[4], kStock[5]})  // All that there are. Looking at every stock takes most of the time.
-      core.each_level(stock, [&](u8 side, u32 price, u64 qty, u32) { there[{stock, sides && side, price}] += qty; });
+      core.each_level(stock, [&](u8 side, u32 price, u64 qty, u32) { there[{stock, side, price}] += qty; });
     if (shown != there)
       for (auto& all : {shown, there}) for (auto& [k, qty] : all) fprintf(stderr, "%s: stock %d side %d price %u: %llu\n", &all == &shown ? "?" : "one of the two", std::get<0>(k), int(std::get<1>(k)), std::get<2>(k), (unsigned long long)qty);
     MUST(shown == there && day.orders().size() == core.resting());
@@ -250,18 +247,6 @@ struct Exchange : World {
   }
 };
 
-// Wish::bad is a bool, and a byte that is neither 0 nor 1 there is undefined behavior in the core.
-// ALL=1 leaves it as it is, and finds that at once. Else nothing behind it would be found.
-void mend(Command& c) {
-  if (!getenv("ALL")) reinterpret_cast<char*>(&c)[offsetof(Command, program) + offsetof(Wish, bad)] &= 1;
-}
-// An order that wants its firm shown, of a trader whose Account had a text without sense. The core
-// takes both, and Edge dies of the order. ALL=1 lets it through.
-bool nameless(Exchange& x, const Command& c, std::string_view tails) {
-  const std::string text = text_of(tails);
-  constexpr size_t kDisplayO = sizeof(nasdaq::Stamp) + 27, kDisplayU = sizeof(nasdaq::Stamp) + 22;
-  return !getenv("ALL") && from_outside(c) && (c.act == Act::Enter || c.act == Act::Swap) && !x.first.edge.find(c.trader) && text.size() > kDisplayO && (text[kDisplayO] == 'A' || text[kDisplayU] == 'A');
-}
 // An OUCH message with the lengths right. Small numbers, so that orders are met again.
 std::string message(Input& in, std::map<int, u32>& number, u16 trader) {
   static const std::string kTypes = "OOOOOOUUUXXMCDEQ";
@@ -329,14 +314,8 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         const std::vector<char> exact(all.begin(), all.end());  // So that one byte too far is noticed.
         const size_t n = command_size(exact.data(), exact.size());
         if (!n || n > exact.size()) break;
-        Command c;
-        memcpy(&c, exact.data(), sizeof c), mend(c);
-        std::vector<char> message(exact.begin(), exact.begin() + long(n));
-        if (from_outside(c)) memcpy(message.data(), &c, sizeof c);
-        // A time of day from before 1900 or after 2100 is more than Edge can count with. ALL=1 leaves it.
-        if (from_outside(c) && !getenv("ALL") && text_of({message.data() + sizeof c, n - sizeof c}).size() >= sizeof(nasdaq::Stamp)) message[sizeof c + 2 + 7] = 0x15;
         all.erase(0, n);
-        if (!nameless(x, c, {message.data() + sizeof c, n - sizeof c})) x.venue->receive(x, line ? kOwn : kGate, {message.data(), n});
+        x.venue->receive(x, line ? kOwn : kGate, {exact.data(), n});
       }
     } catch (const std::invalid_argument&) {
       all.clear();  // The connection is closed.
@@ -377,7 +356,6 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         if (const u8 odd = in.number(); odd >= 200) {
           char raw[sizeof c];
           memcpy(raw, &c, sizeof c), raw[odd % 46] = char(in.number()), memcpy(&c, raw, sizeof c);
-          mend(c);
         }
         std::string text(in.bytes(in.number() % 64));
         if (what / 16 % 2) text = message(in, number, c.trader);
