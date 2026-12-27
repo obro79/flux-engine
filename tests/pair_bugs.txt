@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py pair: 37 of 105 bugs tried, 36 noticed, and by what.
+Written by tests/run_bugs.py pair: 42 of 105 bugs tried, 41 noticed, and by what.
 
 votes twice in one term
     sim_pair, runs: 25 / 31 / 19. pair, witness killed between two votes: two leaders in one term
@@ -111,3 +111,18 @@ does not notice that a new disk was replaced again
 does not store that the disk was refilled
     sim_pair, runs: never. NOT FOUND
     pair_node: refilled copy remembers: a copy that had everything did not take over after a restart
+helps to replace a leader it can hear
+    sim_pair, runs: never. NOT FOUND
+    pair_node: deaf copy does no harm: a copy that hears nothing threw out a healthy leader
+what a silent copy confirmed before still counts
+    sim_pair, runs: 418 / 3,954 / 5,085. pair, one machine may never return: it healed but some writes never finished
+    pair_node: lying disk is filled from the start: the copy was not refilled
+says only me though it hears nobody
+    sim_pair, runs: never. NOT FOUND
+    pair_node: silence everywhere is no death: everybody was silent for a moment, and then the death of the leader stopped the service
+does not listen again after a silence of both
+    sim_pair, runs: never. NOT FOUND
+    pair_node: silence everywhere is no death: everybody was silent for a moment, and then the death of the leader stopped the service
+releases alone while it hears nobody
+    sim_pair, runs: 2,684 / 3,311 / 1. pair, a vote from an old term arrives late: a new leader lacks released records
+    pair_node: seed 78: a new leader lacks released record 50
