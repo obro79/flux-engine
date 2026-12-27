@@ -56,6 +56,7 @@ Each script has more tests than are listed here.
 | Fault | Where it is made | What must hold |
 |---|---|---|
 | A message is lost, late, repeated or out of order. A line is cut, one way or both | Simulator, `venue.py lose`, `pair.py cut split`, `safe.py cut` | All |
+| A machine is back so soon that the others still hold their connections to its last life, and then the leader dies | `pair.py answers`, `safe.py kill` | All. The witness dials again at once, so its vote is not lost and the takeover takes no second round |
 | A message is altered: bits flipped, or its end cut off | Simulator, `pair.py altered` | All. Between the machines and in prices, a checksum finds it, and it counts as lost. Orders have none: they stay inside one computer, and we trust its memory |
 | A program is killed, a machine freezes or is slow | Simulator, `safe.py kill freeze`, `venue.py kill` | All |
 | A machine loses power | Simulator, `safe.py power`, `venue.py power` | Two copies: all, if they wait for the disk. One exchange: the newest orders can be gone, and whoever knows more is told |

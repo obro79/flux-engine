@@ -168,6 +168,9 @@ REAL = [
     ("says every time that it refused something", SOCKETS, "if (now() - complained_ < 1'000'000'000) return void(unsaid_++);", "", "big"),
     ("forgets at a restart what it had released", PROGRAM, "    node.known_released(log->seq());\n", "", "lied"),
     ("does not look at the version", SOCKETS, "if (hello.version != kVersion) return", "if (false) return", "refusals"),
+    ("answers the life before", SOCKETS, "peer_[l.id].life != hello.life || ", "", "answers"),
+    ("hangs up and does not dial again at once", SOCKETS, "          dial(l.id);\n", "", "answers"),
+    ("hangs up each time the other one dials", SOCKETS, " && (peer_[l.id].life != hello.life || now() - peer_[l.id].dialed > 500'000'000)", "", "answers"),
     ("no message over 4 MB", FORMAT, "kMaxMessage = kBatch + kMaxRecord + 1024", "kMaxMessage = 4 << 20", "big"),
 ]  # fmt: skip
 

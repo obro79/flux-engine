@@ -152,11 +152,12 @@ inline bool take_frame(std::string_view in, std::string_view& m, std::string& wr
 // results from the same records, must not be let in: the two copies would differ, and nobody would see
 // it. So the version goes up with every change to what is in this file, to what a record means, to what
 // is in a snapshot (one machine reads what the other has written), or to the rules of matching. Whoever
-// says no version, or another one, is refused. Version 2 had no snapshots.
-inline constexpr u32 kVersion = 3;
+// says no version, or another one, is refused. Version 2 had no snapshots, version 3 no `life`.
+inline constexpr u32 kVersion = 4;
 struct Hello {
   u32 version;
   NodeId id;
+  u64 life = 0;  // Another one after each start of a machine. A connection to the one before leads nowhere.
 };
 
 // ---- Storage: only ever added to, except that old parts of it are dropped. Each piece has a head, and is one of these:

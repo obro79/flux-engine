@@ -125,6 +125,7 @@ class Outside : public World {
     sockaddr_in where{};
     Link link;
     i64 dialed = 0, heard = 0;
+    u64 life = 0;  // The one it named last.
   };
   // The disk above says it for itself, but a write can wait for the disk too, or the machine gave us
   // no time. From outside all of that looks like a slow pair.
@@ -143,20 +144,21 @@ class Outside : public World {
         if (t - p.heard < 1'000'000'000) continue;
         p.link.hang_up();
       }
-      p.dialed = t;
-      int fd = socket(AF_INET, SOCK_STREAM, 0);
-      if (fd < 0) fail("socket");
-      tune(fd);
-      if (connect(fd, reinterpret_cast<sockaddr*>(&p.where), sizeof p.where) && errno != EINPROGRESS) {
-        close(fd);
-        continue;
-      }
-      p.link.fd = fd;
-      p.link.id = i;
-      p.link.dialed = true;
-      add_frame(p.link.out, bytes_of(Hello{kVersion, me_}));
-      p.link.push();
+      dial(i);
     }
+  }
+  void dial(NodeId i) {
+    Peer& p = peer_[i];
+    p.dialed = now();
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) fail("socket");
+    tune(fd);
+    if (connect(fd, reinterpret_cast<sockaddr*>(&p.where), sizeof p.where) && errno != EINPROGRESS) return void(close(fd));
+    p.link.fd = fd;
+    p.link.id = i;
+    p.link.dialed = true;
+    add_frame(p.link.out, bytes_of(Hello{kVersion, me_, life_}));
+    p.link.push();
   }
   void take() {
     for (int fd; (fd = accept(listener_, nullptr, nullptr)) >= 0;) {
@@ -182,14 +184,21 @@ class Outside : public World {
     for (std::string_view m; l.fd >= 0 && take_frame({l.in.data() + at, l.in.size() - at}, m, wrong);) {
       at += sizeof(Frame32) + m.size();
       if (l.id == kNobody) {
-        Hello hello;
-        if (m.size() != sizeof hello) return refuse("it did not say who it is");
-        memcpy(&hello, m.data(), sizeof hello);
+        Hello hello{};  // An older version may have said less.
+        if (m.size() < offsetof(Hello, life) || m.size() > sizeof hello) return refuse("it did not say who it is");
+        memcpy(&hello, m.data(), m.size());
         if (hello.version != kVersion) return refuse("it runs version " + std::to_string(hello.version) + ", and this is version " + std::to_string(kVersion));
+        if (m.size() != sizeof hello) return refuse("it did not say who it is");
         l.id = hello.id;
-        // A peer that dials again has restarted. Our old connection to it may
-        // lead nowhere, and the first message to find out would be lost.
-        if (l.id < 3 && now() - peer_[l.id].dialed > 500'000'000) peer_[l.id].link.hang_up();
+        // A peer that has restarted, or that has heard nothing from us for long. Our old connection to
+        // it may lead nowhere, and nobody would tell us. If it is the same one and we have dialed just now, then
+        // this is its answer to that, and we would go on for ever. The new one is there at once: next in line may
+        // be a question about a vote, and an answer that got lost here cost a whole round of the election.
+        if (l.id < 3 && l.id != me_ && (peer_[l.id].life != hello.life || now() - peer_[l.id].dialed > 500'000'000)) {
+          peer_[l.id].life = hello.life;
+          peer_[l.id].link.hang_up();
+          dial(l.id);
+        }
       } else if (!l.dialed) {
         if (l.id >= 3 && !sensible(m)) return refuse("it is not made of whole log records");
         node.receive(*this, l.id, m);
@@ -218,6 +227,7 @@ class Outside : public World {
   }
 
   const NodeId me_;
+  const u64 life_ = u64(now_ns());
   Journal& journal_;
   int listener_;
   Peer peer_[3];
