@@ -496,6 +496,7 @@ class Pair : public Node {
     if (p.seal.seq != m.seq || p.seal.term != m.seq_term || body.size() < p.seal.clients * sizeof(Newest) + p.seal.reigns * sizeof(Reign)) return;
     const auto clients = take_list<Newest>(body, p.seal.clients);
     const auto reigns = take_list<Reign>(body, p.seal.reigns);
+    if (reigns.empty() || reigns.back().first > m.seq || reigns.back().term != m.seq_term) return;  // Not a list that ends with its last record. If we stored it, our next start would refuse it.
     // It takes the place of all that we have, so what we had released has to be in it.
     if (!log_.same_to(std::min(released_, m.seq), reigns)) throw std::logic_error(kReplaced);
     const bool have = log_.had(m.seq, m.seq_term);  // Rule 9. A late piece must not take away what came after it.

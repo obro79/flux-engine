@@ -18,7 +18,10 @@
 #include <vector>
 
 #include "fuzz_help.hpp"
+#include "log.hpp"
+#define private public  // To know who led in its log. The standard headers come before this.
 #include "pair.hpp"
+#undef private
 using namespace flux;
 using namespace flux::pair;
 
@@ -155,8 +158,13 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
           std::string all(bytes_of(m));
           if (m.kind == Say::Snapshot) {
             const std::string whole(10 + b % 30, 'o');
-            const Piece p{{m.seq, m.seq_term, whole.size(), crc32(whole.data(), whole.size()), m.sum, 1}, a % 2 * 10u};
-            all.append(bytes_of(p)).append(bytes_of(Newest{m.seq, from, 0})).append(whole.substr(p.from, 10 + b % 3 * 10));
+            // Who led before is true most of the time, or it would stop at once.
+            std::vector<Reign> reigns = x.node->log_.reigns_to(b % 16 ? x.node->released() : last);
+            if (reigns.empty() || reigns.back().term != m.seq_term) reigns.push_back({m.seq_term, m.seq, m.sum, 0});
+            const Piece p{{m.seq, m.seq_term, whole.size(), crc32(whole.data(), whole.size()), m.sum, 1, u32(reigns.size())}, a % 2 * 10u};
+            all.append(bytes_of(p)).append(bytes_of(Newest{m.seq, from, 0}));
+            for (auto& r : reigns) all.append(bytes_of(r));
+            all.append(whole.substr(p.from, 10 + b % 3 * 10));
           }
           for (int n = step / 64; n--;) {
             const u8 c = in.number();
@@ -168,7 +176,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       }
     }
   } catch (const std::logic_error& e) {  // The three things it stops for. A person has to look.
-    MUST(e.what() == std::string("asked to replace a released record") || e.what() == std::string(kForgot) || e.what() == std::string("a leader lacks a released record"));
+    MUST(e.what() == std::string(kReplaced) || e.what() == std::string(kForgot) || e.what() == std::string("a leader lacks a released record"));
   }
   return 0;
 }
