@@ -161,6 +161,7 @@ struct Two : Machine {
   u64 read = 0;
   const i64 every;  // A snapshot so often, or 0 for never.
   i64 due = 0;
+  std::function<void()> released;  // Whoever watches reads now. A snapshot of these records lets the machine forget them at once.
   Two(NodeId id, pair::Config c, i64 snapshots) : node(id, c, kRoom, 3), every(snapshots) {}
   void start(World& w, std::string_view stored) override {
     Machine::start(w, stored);
@@ -174,6 +175,7 @@ struct Two : Machine {
     if (!every || w.now() < due) return;
     due = w.now() + every;
     if (read == node.applied()) return;
+    if (released) released();
     while (read < node.applied()) {
       const Command c = node.command(++read);
       shelf.restore(c), changes.follow(c, true);
@@ -497,7 +499,9 @@ Scenario scenario(std::string name, const Setting set) {
         if (sim.lives(kMachine + i) && sim.disk(kMachine + i).empty()) pc.blank = ++disks;
         auto some = [&](u64 which, u64 most) { return mix(seed, 0xF0, which) % most; };
         if (set.forgets) pc.max_bytes = 8000 + some(1, 12'000), pc.keep_bytes = some(2, 8000), pc.part_bytes = 1000 + some(3, 6000), pc.piece = 1500 + some(4, 20'000);
-        return std::make_unique<Two>(i, pc, set.forgets ? 20 * kMs + i64(some(5, 130)) * kMs : 0);
+        auto m = std::make_unique<Two>(i, pc, set.forgets ? 20 * kMs + i64(some(5, 130)) * kMs : 0);
+        m->released = [&] { truth.look(); };
+        return m;
       }, [&, i](std::string_view stored) { return mend(i, stored); });
     }
     if (set.two) sim.add("witness", [] { return std::make_unique<Witness>(); }, [&](std::string_view stored) { return mend(2, stored); });
