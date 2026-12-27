@@ -172,7 +172,7 @@ Values options_of(bool from_client, std::string_view m) {
   return all;
 }
 // Of an order or a mass cancel.
-std::string symbol(std::string_view m) { return m[0] == 'O' ? trimmed(m.substr(10, 8)) : m[0] == 'C' ? trimmed(m.substr(9, 8)) : ""; }
+std::string symbol(std::string_view m) { return m.size() < 17 ? "" : m[0] == 'O' ? trimmed(m.substr(10, 8)) : m[0] == 'C' ? trimmed(m.substr(9, 8)) : ""; }
 bool in(std::string_view listed, char c) { return listed.find(c) != listed.npos; }
 bool is_name(std::string_view s) { return std::all_of(s.begin(), s.end(), [](char c) { return c == ' ' || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }); }
 bool is_firm(std::string_view s, std::string_view firm) { return s == "    " || s == firm; }  // Spaces: the account's own.

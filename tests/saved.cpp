@@ -307,6 +307,7 @@ void no_sense() {
       {"a time that no message could say", put(open - 24, u64(1) << 48)},
       {"a clock that is years away", put(open - 48, i64(1) << 62)},
       {"a clock that was looked at years ago", put(open - 40, std::numeric_limits<i64>::min())},
+      {"a midnight that is days away", put(open - 32, -(i64(1) << 48))},
       {"a midnight that is years away", put(open - 32, std::numeric_limits<i64>::min())},
       {"a session without a name", put(session, ' ')},
       {"a session whose name no listener takes", put(session, '\n')},
