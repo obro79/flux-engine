@@ -22,7 +22,7 @@
 //
 // So that it can run all day, a thread takes snapshots as in venue.cpp, and what they cover
 // is forgotten. What stays, give or take a file or two:
-//   in memory  the orders since the last snapshot, or --behind-mb of them (at most half of
+//   in memory  the orders since the last snapshot, or --behind-mb of them (at most 7/8 of
 //              --max-mb) while the other machine lacks some. If it lacks more it gets a snapshot. --keep-reports for
 //              each trader and --keep-changes.
 //   on disk    two snapshots, and the journal and R since the older one. And --keep-mb of R
@@ -143,9 +143,11 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
   const size_t changes = size_t(args.num("keep-changes"));
   Repair helper(int(args.num("repair-port")), dir, 'R', [&](const Rec&, const Command& c) { return c.t == mine; }, saved, changes);
   Finished finished;
+  std::atomic<bool> hurry{false};
   std::vector<snapshot::Written> offered;
   snapshot::Choice choice{u64(args.num("keep-reports")), changes, args.num("snapshot-ms") * 1'000'000, false};
   choice.hand_over = [&](const snapshot::Written& w) { finished.add(w); };
+  choice.hurry = &hurry;
   choice.log_most = config.max_bytes / 8;  // In memory the log takes about twice that, and it must never fill up while it waits for one.
   fprintf(stderr, "safe %u: started with %llu records, %llu of them from a snapshot\n", me, (unsigned long long)venue.pair().last(), (unsigned long long)venue.pair().begin());
   Snapshots snapshots(dir, 'R', std::move(saved), choice, helper, [](const char*) {});
@@ -173,6 +175,7 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
     world.shelf.reads = helper.file();
     for (auto& w : finished.take()) offered.push_back(w);  // After R has all that happened: now the pair may forget it.
     std::erase_if(offered, [&](auto& w) { return venue.have_snapshot(world, w.at.seq, w.size, w.sum); });
+    hurry = venue.pair().uncovered() > config.max_bytes / 2;
     status.look(venue.pair(), config.quiet);
     if (std::string what = venue.take_refusal(); !what.empty()) world.complain(what);
   }
@@ -194,7 +197,7 @@ int main(int argc, char** argv) try {
   config.keep_bytes = size_t(args.num("behind-mb")) << 20;
   config.part_bytes = size_t(args.num("file-mb")) << 20;  // As R: a snapshot is taken for each file of that.
   if (args.num("keep-reports") < 1 || args.num("keep-changes") < 1) throw std::runtime_error("at least 1 has to be kept");
-  if (args.num("max-mb") < 4 * args.num("file-mb")) fprintf(stderr, "safe %u: --max-mb is small. The log can be full before a snapshot lets anything go\n", me);
+  if (args.num("max-mb") < 4 * args.num("file-mb")) fprintf(stderr, "safe %u: --max-mb is small. Snapshots will come in the middle of log files, and orders can be refused until one is stored\n", me);
   const bool memory = args.str("store") == "memory";
   if (!memory && args.str("store") != "disk") throw std::runtime_error("--store is disk or memory");
 

@@ -4,7 +4,7 @@
     python3 tests/snapshot_bugs.py lock sync  only bugs whose name has one of these words
 
 Each bug replaces one piece of text in a copy of src/. Then one of build/snapshot,
-build/snapshot_files, build/feed and build/match must fail.
+build/feed, build/match and build/snapshot_files must fail.
 """
 
 # ruff: noqa: E501  A table of source lines reads best with one line for each.
@@ -105,10 +105,10 @@ BUGS = [
     (
         "its place is one record too far",
         SNAP,
-        "    const Place before = log_.place();\n    Rec r;\n    const char* p;\n    if (!log_.next(r, p)) return false;",
-        "    Place before = log_.place();\n    const u64 was = before.file;\n    Rec r;\n    const char* p;\n    if (!log_.next(r, p)) return false;\n    if (log_.place().file != was) before = log_.place(), before.file--;",
+        "now_ns() >= due_) take(before, repair_reads, false);",
+        "now_ns() >= due_) {\n      Place far = log_.place();\n      far.file--;\n      take(far, repair_reads, false);\n    }",
     ),
-    ("the same one again counts as two", SNAP, "before.seq > saved_.seq && now_ns()", "before.seq && now_ns()"),
+    ("the same one again counts as two", SNAP, "before.seq > saved_.seq && now_ns() >= due_)", "before.seq && now_ns() >= due_)"),
     (
         "gives up after a bad one",
         SNAP,
@@ -155,8 +155,8 @@ BUGS = [
     (
         "a failed snapshot counts",
         SNAP,
-        "        const Written w = save(dir_, name_, {before, state_of(venue_), state_of(repair_), {}}, step_);\n        older_ = std::exchange(saved_, before),",
-        "        older_ = std::exchange(saved_, before);\n        const Written w = save(dir_, name_, {before, state_of(venue_), state_of(repair_), {}}, step_);",
+        "    const Written w = save(dir_, name_, {end, state_of(venue_), state_of(repair_), {}}, step_);\n    older_ = std::exchange(saved_, end), weight_ = w.size;",
+        "    older_ = std::exchange(saved_, end);\n    const Written w = save(dir_, name_, {end, state_of(venue_), state_of(repair_), {}}, step_);\n    weight_ = w.size;",
     ),
     (
         "a failed snapshot keeps its room",
@@ -166,7 +166,7 @@ BUGS = [
     ),
     ("reads what another version wrote", SNAP, "if (magic != kMagic) throw", "if (false) throw"),
     ("the new name is not on the disk", DISK, "  sync_disk(File(to.substr(0, to.rfind('/')), O_RDONLY).fd);\n", ""),
-    ("no pause between two snapshots", SNAP, "due_ = began + choice_.every;", "due_ = 0;"),
+    ("no pause between two snapshots", SNAP, "due_ = soonest_ = began + choice_.every;", "due_ = soonest_ = 0;"),
     ("falls behind if saving is slow", SNAP, "if (choice_.every) due_ = std::max(due_, now + (now - began));", "(void)now;"),
     ("old files only go after a new snapshot", SNAP, "if (older_.seq) delete_old(", "if (false) delete_old("),
     ("after a restart old files only go after a new snapshot", SNAP, "older_ = s->at;", "older_ = {};"),
@@ -207,6 +207,12 @@ BUGS = [
         "return true;",
     ),
     ("a heavy snapshot lets the log grow without end", SNAP, "std::min(weight_, choice_.log_most)", "weight_"),
+    ("no hurry when memory is full", SNAP, "return choice_.hurry && *choice_.hurry;", "return false;"),
+    ("in a hurry it takes one after another", SNAP, " && now_ns() >= soonest_) take", ") take"),
+    ("in a hurry it takes the same one again", SNAP, "in_a_hurry() && before.seq > saved_.seq", "in_a_hurry()"),
+    ("in a hurry it takes one at each end of a file", SNAP, "return in_a_hurry() ? grown / 8 >= choice_.log_most : ", "return "),
+    ("in a hurry it takes one long before all is read", SNAP, "grown / 8 >= choice_.log_most", "grown / 2 >= choice_.log_most"),
+    ("in a hurry it takes none until all is read", SNAP, "in_a_hurry() ? grown / 8 >= choice_.log_most", "in_a_hurry() ? false"),
     (
         "after a start the weight of the last snapshot is not known",
         SNAP,
@@ -226,7 +232,9 @@ def check(bug):
         text = (box / "src" / file).read_text()
         assert text.count(right) == 1, f"{name}: its text is there {text.count(right)} times"
         (box / "src" / file).write_text(text.replace(right, wrong))
-        for program in ("snapshot", "snapshot_files", "feed", "match"):
+        # snapshot_files last: about once in ten runs it fails with nothing planted, with "file 1 is missing".
+        # Its life() takes the newest snapshot away for a moment, and the log writer may sync the folder just then.
+        for program in ("snapshot", "feed", "match", "snapshot_files"):
             # Without warnings as errors: a bug can leave a name unused.
             command = ["make", "-C", box, "CXXFLAGS=-O2 -Wno-error", f"build/{program}"]
             made = subprocess.run(command, capture_output=True, text=True)

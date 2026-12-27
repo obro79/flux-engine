@@ -6,7 +6,7 @@
 Each bug replaces one piece of text in a copy of src/. sim_safe must fail within 5,000
 runs of one of its parts, or 20,000 for how a machine forgets. Prints how many runs that took and which check it was.
 The same for the exchange on one machine and sim_feed.
-For the program around the Node, one test of safe.py must fail.
+For the program around the Node, one test of safe.py or closely.py must fail.
 """
 
 # ruff: noqa: E501  A table of source lines reads best with one line for each.
@@ -89,9 +89,9 @@ REAL = [
     ("a synced journal still counts as not synced", PROGRAM, "  if (!memory) std::filesystem::remove(dir + \"/not-synced\");", "", "synced"),
     ("a second start changes the folder before it is refused", PROGRAM, "  const Lock only(dir,", "  if (false) Lock(dir,", "synced"),
     ("a new leader can not begin when the log is full", SAFE, "stored(c, whole), is_session_mark(c));", "stored(c, whole));", "full"),
-    ("does not mind the journal of another machine", PAIR, "if (state_.whose != me_) throw", "if (false) throw", "swapped"),
+    ("does not mind the journal of another machine", PAIR, "if (state_.whose != me_) throw", "if (false) throw", "other_folder"),
     ("no snapshot counts", PROGRAM, "    for (auto& w : finished.take()) offered.push_back(w);", "", "forget"),
-    ("the journal goes on in one file for ever", PROGRAM, "config.part_bytes = size_t(args.num(\"file-mb\")) << 20;", "", "forget"),
+    ("the journal goes on in one file for ever", PROGRAM, "config.part_bytes = size_t(args.num(\"file-mb\")) << 20;", "", "parts"),
     ("deletes nothing of the released log", SNAP, "if (bytes <= keep) return;", "return;", "shelf"),
     ("deletes what the older snapshot needs of the released log", SHELF, "std::min(file, reads), most_", "std::max(file, reads), most_", "shelf"),
     ("reads the snapshot that was under that name before", SHELF, "if (open_ != seq || !from)", "if (open_ != seq)", "shelf"),
@@ -102,16 +102,16 @@ REAL = [
     ("a new part of the journal begins before the old one is on the disk", "pair_files.hpp", "  void add_part(std::string_view first) {\n    flush();", "  void add_part(std::string_view first) {\n    write_out();", "shelf"),
     ("the name of a new part of the journal is not synced", "pair_files.hpp", "    if (std::exchange(unnamed_, false)) sync_folder();\n", "", "shelf"),
     ("deletes a snapshot that the pair has not heard of", SHELF, "if (seq < newest) bin_.take", "bin_.take", "shelf"),
-    ("after a snapshot, the released log begins with nothing before it", "pair_files.hpp", "  if (from.seq) {\n    std::filesystem::create_directory(made);", "  if (false) {\n    std::filesystem::create_directory(made);", "forget"),
+    ("after a snapshot, the released log begins with nothing before it", "pair_files.hpp", "  if (from.seq) {\n    std::string front(", "  if (false) {\n    std::string front(", "forget"),
     ("the repair service does not begin with the snapshot", PROGRAM, "return c.t == mine; }, saved, changes);", "return c.t == mine; }, nullptr, changes);", "forget"),
     ("starts again as a machine with a new disk", PROGRAM, "blank_ok = false, config.blank = 0)", ")", "forget"),
     ("a new session is ahead of the clock", VENUE, "now >= least ? now : least +", "now >= least && now == w.now() ? now : std::max(now, least) +", "feed"),
     ("prices in the first of two packets count as new", VENUE, "end < md_.size() ? std::min(sure, md_[end].t) : sure;", "sure;", "feed"),
     ("a login lost with the lead is waited for", VENUE, "    for (auto& t : trader_) t.asks = 0;\n", "", "feed"),  # In sim_safe a program always comes back, and then it does no harm.
     ("waits for a login that was not taken", VENUE, "        if (!put_forward(w, c)) t.asks = 0;  //", "        put_forward(w, c);  //", "feed"),
-    ("the program does not say what it had released", PROGRAM, "  venue.known_released(log.seq());\n", "", "lied"),
-    ("a snapshot may replace what was released", PAIR, "if (!log_.same_to(std::min(released_, m.seq), reigns)) throw", "if (false) throw", "rewritten"),
-    ("lets in one trader for each round", DOOR, "n < kAtOnce && (fd =", "n < 1 && (fd =", "crowd"),
+    ("the program does not say what it had released", PROGRAM, "  venue.known_released(log.seq());\n", "", "lied_safe"),
+    ("a snapshot may replace what was released", PAIR, "if (!log_.same_to(std::min(released_, m.seq), reigns)) throw", "if (false) throw", "by_snapshot"),
+    ("lets in one trader for each round", DOOR, "n < kAtOnce && (fd =", "n < 1 && (fd =", "feed"),
 ]  # fmt: skip
 
 
@@ -136,12 +136,14 @@ def found(box, program="sim_safe", *options):
     with subprocess.Popen(
         [box / "build" / program, "--runs", RUNS, *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     ) as p:
+        said = ""  # The last words of a program that ends by itself.
         for line in p.stdout:
+            said = line.split("what():")[1].strip() if "what():" in line else said
             if hit := re.search(r"^(.*?)(?:: seed (\d+))? FAILS: (.*)", line):
                 p.kill()  # It would go on to cut the failure down.
                 return f"{hit[1]}, run {int(hit[2] or 1):,}: {hit[3]}"
             if "crashed while" in line:
-                return "crashed"
+                return f"crashed: {said}"
     return None
 
 
@@ -150,26 +152,33 @@ def found_for_real(box, test):
         ran = subprocess.run([box / "build" / test], capture_output=True, text=True)
         said = re.search(r"^(?:FAIL |tests/)(.*)", ran.stdout + ran.stderr, re.M)
         return ran.returncode and f"{test}: {said[1] if said else 'crashed'}"
-    ran = subprocess.run([sys.executable, "-B", box / "tests/safe.py", test], capture_output=True, text=True)
+    script = "power_linux.py" if test == "power" and sys.platform == "linux" else "closely.py" if test in ("lied_safe", "by_snapshot", "other_folder", "parts") else "safe.py"
+    ran = subprocess.run([sys.executable, "-B", box / "tests" / script, test], capture_output=True, text=True)
     for kept in re.findall(r"^  kept (.*)", ran.stdout, re.M):
         shutil.rmtree(kept)
     why = json.loads(ran.stdout.splitlines()[0]).get("why", "") if ran.stdout else "it did not run"
-    return ran.returncode and f"safe.py {test}: {why[:130]}"
+    return ran.returncode and f"{script} {test}: {why[:300]}"
+
+
+def check(bug):
+    """What noticed the bug, or nothing."""
+    name, file, right, wrong, *test = bug
+    one = "sim_feed" if bug in ONE else "sim_safe"
+    programs = test if test in (["shelf"], ["feed"]) else ("safe", "pair", "venue", "venue_client") if bug in REAL else (one,)
+    box = plant(name, file, right, wrong, *programs)
+    forgets = ["--from", "18", "--runs", "20000"] if bug in FORGETS else []  # One needs up to 12,000.
+    said = found_for_real(box, *test) if bug in REAL else found(box, one, *forgets)
+    shutil.rmtree(box)
+    return said
 
 
 def main():
     bugs = [b for b in BUGS + FORGETS + ONE + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
     missed = 0
     for bug in bugs:
-        name, file, right, wrong, *test = bug
-        one = "sim_feed" if bug in ONE else "sim_safe"
-        programs = test if test in (["shelf"], ["feed"]) else ("safe", "pair", "venue", "venue_client") if bug in REAL else (one,)
-        box = plant(name, file, right, wrong, *programs)
-        forgets = ["--from", "18", "--runs", "20000"] if bug in FORGETS else []  # One needs up to 12,000.
-        said = found_for_real(box, *test) if bug in REAL else found(box, one, *forgets)
-        shutil.rmtree(box)
+        said = check(bug)
         missed += not said
-        print(f"{name}\n    {said or 'NOT FOUND'}", flush=True)
+        print(f"{bug[0]}\n    {said or 'NOT FOUND'}", flush=True)
     print(f"{len(bugs) - missed} of {len(bugs)} found")
     return missed
 

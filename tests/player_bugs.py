@@ -78,7 +78,9 @@ def found(box):
         stderr=subprocess.STDOUT,
         text=True,
     ) as p:
+        said = ""  # The last words of a program that ends by itself.
         for line in p.stdout:
+            said = line.split("what():")[1].strip() if "what():" in line else said
             if line.startswith("by hand, FAILS"):
                 p.kill()
                 return line.strip()
@@ -86,18 +88,24 @@ def found(box):
                 p.kill()  # It would go on to cut the failure down.
                 return f"{hit[1]}, run {int(hit[2]):,}: {hit[3]}"
             if "crashed while" in line:
-                return "crashed"
+                return f"crashed: {said}"
     return None
+
+
+def check(bug):
+    """What noticed the bug, or nothing."""
+    outside = bug[1] == PROGRAM
+    box = plant(*bug, *(("player", "venue", "safe", "pair") if outside else ("sim_player",)))
+    said = found_outside(box) if outside else found(box)
+    shutil.rmtree(box)
+    return said
 
 
 def main():
     bugs = [b for b in BUGS if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
     missed = 0
     for bug in bugs:
-        outside = bug[1] == PROGRAM
-        box = plant(*bug, *(("player", "venue", "safe", "pair") if outside else ("sim_player",)))
-        said = found_outside(box) if outside else found(box)
-        shutil.rmtree(box)
+        said = check(bug)
         missed += not said
         print(f"{bug[0]}\n    {said or 'NOT FOUND'}", flush=True)
     print(f"{len(bugs) - missed} of {len(bugs)} found")

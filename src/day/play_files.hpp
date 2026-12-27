@@ -11,8 +11,8 @@
 
 namespace flux::day {
 // A file of rows that grows, with its space really set aside. The first write to a page of it can wait
-// for the disk, and while the exchange writes a lot that was up to 4 s, in which we sent nothing and
-// heard nothing. So a thread does that first write, a little ahead of us.
+// for the disk, and while the exchange writes a lot that can be long. Meanwhile we would send nothing and
+// hear nothing. So a thread does that first write, a little ahead of us.
 template <class T>
 class NoteRows {
   std::string path_;

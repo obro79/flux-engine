@@ -5,8 +5,9 @@
 // one record, and the place of that record. Whoever takes one follows the log like
 // any other reader. The thread that takes orders knows nothing of it.
 //
-// It is taken when a log file is full, never in the middle of one. The full file is
+// It is taken when a log file is full, not in the middle of one. The full file is
 // written to no more, so it can be forced onto the disk without holding up anyone.
+// Except on two machines when the log fills their memory: see Choice::hurry.
 //
 //   1  the full log file goes to the disk
 //   2  the snapshot is written under another name and goes to the disk
@@ -24,6 +25,7 @@
 // What the disk lost of the log before a good snapshot costs nothing: a restart does not
 // read it. Nor does it find out. Only a replay of the whole log does (--audit).
 #pragma once
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -251,6 +253,12 @@ struct Choice {
   // one. Then nothing is deleted here.
   std::function<void(const Written&)> hand_over = {};
   u64 log_most = ~u64(0);  // After so many bytes of log one is taken in any case.
+  // Only a snapshot makes room in the memory of two machines, and it is getting full. Then one is taken
+  // as soon as the log is read to its end, wherever that is. Once memory is full no order is taken, so the
+  // log file never gets full, and to wait for that would be to wait for ever.
+  // One takes long to store, so it had better cover all there is: file ends on the way there are passed
+  // by, unless there are too many of them.
+  const std::atomic<bool>* hurry = nullptr;
 };
 // Follows the log with nodes of its own and takes the snapshots.
 class Taker {
@@ -263,7 +271,7 @@ class Taker {
   Place saved_;  // Of the last good snapshot. A start from there gives what we have.
   Place older_;  // Of the good one before that. Or the start of the log.
   LogReader log_;
-  i64 due_ = 0;
+  i64 due_ = 0, soonest_ = 0;
   u64 weight_ = 0;  // Bytes of the last one.
 
   // A snapshot of a full book is many times as large as a log file. One for each file, in both copies, and
@@ -272,7 +280,29 @@ class Taker {
   bool worth_it(const Place& end) const {
     if (!choice_.every) return true;
     const u64 grown = (end.file - (saved_.seq ? saved_.file : 0)) * std::filesystem::file_size(log_path(dir_, name_, end.file));
-    return grown >= std::min(weight_, choice_.log_most);
+    return in_a_hurry() ? grown / 8 >= choice_.log_most : grown >= std::min(weight_, choice_.log_most);
+  }
+  bool in_a_hurry() const { return choice_.hurry && *choice_.hurry; }
+  // Of all up to `end`, which is the last record that the nodes have seen. `surely`: also if it is not worth it.
+  void take(const Place& end, u64 repair_reads, bool surely) try {
+    if (!surely && !worth_it(end)) return;  // That looks at the log file, and somebody may have deleted it.
+    // Perhaps we could not delete last time: somebody was reading, or we were killed. On
+    // a full disk there is no room for a new snapshot before the old files are gone.
+    if (older_.seq) delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, choice_.keep_bytes, step_);
+    const i64 began = now_ns();
+    due_ = soonest_ = began + choice_.every;
+    const Written w = save(dir_, name_, {end, state_of(venue_), state_of(repair_), {}}, step_);
+    older_ = std::exchange(saved_, end), weight_ = w.size;
+    if (choice_.hand_over) choice_.hand_over(w), older_ = {};
+    else delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, choice_.keep_bytes, step_);
+    // Then reads on for as long as that took. If saving takes longer than filling a file,
+    // and we did it after each one, we would fall behind for ever.
+    const i64 now = now_ns();
+    if (choice_.every) due_ = std::max(due_, now + (now - began));
+  } catch (const std::exception& e) {  // Perhaps a full disk. The last one is still good.
+    std::error_code none;
+    std::filesystem::remove(path_of(dir_, name_, 0) + ".new", none);  // The log needs the room more.
+    fprintf(stderr, "snapshot: %s. Will try again after another log file\n", e.what());
   }
 
  public:
@@ -289,33 +319,12 @@ class Taker {
     const Place before = log_.place();
     Rec r;
     const char* p;
-    if (!log_.next(r, p)) return false;
+    if (!log_.next(r, p)) {
+      if (in_a_hurry() && before.seq > saved_.seq && now_ns() >= soonest_) take(before, repair_reads, true);
+      return false;
+    }
     // Is this the first record of another file? The nodes have not seen it yet.
-    if (log_.place().file != before.file && before.seq > saved_.seq && now_ns() >= due_) try {
-        if (!worth_it(before)) return take(r, p);  // Looks at the file, and somebody may have deleted it.
-        // Perhaps we could not delete last time: somebody was reading, or we were killed. On
-        // a full disk there is no room for a new snapshot before the old files are gone.
-        if (older_.seq) delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, choice_.keep_bytes, step_);
-        const i64 began = now_ns();
-        due_ = began + choice_.every;
-        const Written w = save(dir_, name_, {before, state_of(venue_), state_of(repair_), {}}, step_);
-        older_ = std::exchange(saved_, before), weight_ = w.size;
-        if (choice_.hand_over) choice_.hand_over(w), older_ = {};
-        else delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, choice_.keep_bytes, step_);
-        // Then reads on for as long as that took. If saving takes longer than filling a file,
-        // and we did it after each one, we would fall behind for ever.
-        const i64 now = now_ns();
-        if (choice_.every) due_ = std::max(due_, now + (now - began));
-      } catch (const std::exception& e) {  // Perhaps a full disk. The last one is still good.
-        std::error_code none;
-        std::filesystem::remove(path_of(dir_, name_, 0) + ".new", none);  // The log needs the room more.
-        fprintf(stderr, "snapshot: %s. Will try again after another log file\n", e.what());
-      }
-    return take(r, p);
-  }
-
- private:
-  bool take(const Rec& r, const char* p) {
+    if (log_.place().file != before.file && before.seq > saved_.seq && now_ns() >= due_) take(before, repair_reads, false);
     const Command c = command_in(r, p);
     venue_.restore(c), repair_.follow(c, true);
     return true;

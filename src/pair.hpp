@@ -110,6 +110,9 @@ class Pair : public Node {
     if (seq <= begin()) throw std::logic_error("record " + std::to_string(seq) + " was asked for, and it is forgotten");
     return log_.at(seq);
   }
+  size_t uncovered() const {  // Bytes of memory that no snapshot can free yet, because it is of records after the newest one.
+    return log_.bytes(seals_.empty() ? begin() : std::clamp(seals_.back().seq, begin(), last()), last());
+  }
   const Note& note() const { return state_.note; }
   bool blank() const { return state_.blank != 0; }
   bool alone() const { return role_ == Leader && state_.note.only == me_; }  // Only one machine surely has the newest records.
@@ -496,10 +499,9 @@ class Pair : public Node {
     if (p.seal.seq != m.seq || p.seal.term != m.seq_term || body.size() < p.seal.clients * sizeof(Newest) + p.seal.reigns * sizeof(Reign)) return;
     const auto clients = take_list<Newest>(body, p.seal.clients);
     const auto reigns = take_list<Reign>(body, p.seal.reigns);
+    if (reigns.empty() || reigns.back().first > m.seq || reigns.back().term != m.seq_term) return;  // Not a list that ends with its last record. If we stored it, our next start would refuse it.
     // It takes the place of all that we have, so what we had released has to be in it.
     if (!log_.same_to(std::min(released_, m.seq), reigns)) throw std::logic_error(kReplaced);
-    // It has to say who led first. An older version did not. We would store it, and refuse our own journal at the next start.
-    if (std::none_of(reigns.begin(), reigns.end(), [&](const Reign& r) { return r.first <= m.seq; })) return;
     const bool have = log_.had(m.seq, m.seq_term);  // Rule 9. A late piece must not take away what came after it.
     if (have && m.seq >= log_.begin() && log_.sum_at(m.seq) != p.seal.log) throw std::logic_error(kForgot);
     bool whole = false;
@@ -532,7 +534,9 @@ class Pair : public Node {
     if (!seals_.empty()) {
       u64 end = seals_.back().seq;
       // Never so much that it fills the log. Then no order would be taken until the other copy is back.
-      if (role_ == Leader && log_.bytes() <= std::min(config_.keep_bytes, config_.max_bytes / 2)) end = std::min(end, std::max(match_, giving_.seal.seq));
+      // But not much less: with half of it under a flood of orders, a copy that got a snapshot found the
+      // records after it gone again, each time.
+      if (role_ == Leader && log_.bytes() <= std::min(config_.keep_bytes, config_.max_bytes - config_.max_bytes / 8)) end = std::min(end, std::max(match_, giving_.seal.seq));
       log_.forget(std::min(end, log_.begin() + 10'000));
       probe_ = std::max(probe_, log_.begin());
       if (giving_.seal.seq < log_.begin()) giving_ = {};  // No use any more. If its receiver is dead, it would hold on to old files for ever.

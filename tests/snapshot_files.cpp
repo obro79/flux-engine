@@ -360,6 +360,56 @@ void pause_between(i64 every, u32 saving, u32 filling, size_t most) {
     if (n % kFile == 0) usleep(filling);
   CHECK(saves && saves <= most);
 }
+// Memory is getting full, and the log file is not. A snapshot comes all the same, once everything is read,
+// and only one as long as nothing new comes. A start from the middle of a file gives the same as ever.
+void hurry() {
+  Machine m;
+  LogWriter log(m.dir, 'V', 64 << 10);
+  std::atomic<bool> full{false};
+  snapshot::Choice choice = m.choice;
+  choice.every = 1, choice.delete_logs = false, choice.hurry = &full;
+  const auto read_all = [&](snapshot::Taker& taker) {
+    while (taker.next(99)) {}
+    usleep(1000);
+    taker.next(99);
+  };
+  std::optional<snapshot::Taker> taker(std::in_place, m.dir, 'V', nullptr, choice, quiet);
+  add(m, log, 100);
+  read_all(*taker);
+  CHECK(snapshot::all(m.dir, 'V').empty());
+  full = true;
+  read_all(*taker), read_all(*taker);
+  CHECK(snapshot::all(m.dir, 'V') == Numbers{100});
+  add(m, log, kFile + 50);
+  taker.emplace(m.dir, 'V', snapshot::newest(m.dir, 'V'), choice, quiet);
+  read_all(*taker);
+  CHECK(snapshot::newest(m.dir, 'V')->at.seq == kFile + 50);
+  Both nodes(choice);
+  CHECK(m.start(nodes, kFile + 50) && nodes.state() == m.whole_state());
+  // The pause between two of them counts here as well.
+  choice.every = 3'600'000'000'000;
+  taker.emplace(m.dir, 'V', snapshot::newest(m.dir, 'V'), choice, quiet);
+  add(m, log, kFile + 60), read_all(*taker);
+  add(m, log, kFile + 70), read_all(*taker);
+  CHECK(snapshot::newest(m.dir, 'V')->at.seq == kFile + 60);
+}
+// In a hurry, and much is left to read. The ends of files on the way there are passed by, but not all of
+// them: whoever reads too slowly to get to the end would never take one.
+void hurry_on_the_way() {
+  Machine m;
+  LogWriter log(m.dir, 'V', 64 << 10);
+  std::atomic<bool> full{true};
+  std::vector<u64> places;
+  snapshot::Choice choice = m.choice;
+  choice.every = 1, choice.delete_logs = false, choice.hurry = &full, choice.log_most = (64 << 10) / 2;
+  choice.hand_over = [&](const snapshot::Written& w) { places.push_back(w.at.seq); };
+  snapshot::Taker taker(m.dir, 'V', nullptr, choice, quiet);
+  add(m, log, 6 * kFile + 5);
+  for (u32 n = 0; n < 6 * kFile + 5; n++) CHECK(taker.next(99));
+  CHECK(places == Numbers{4 * kFile});
+  for (int i = 0; i < 3; i++) usleep(1000), taker.next(99);  // One, and not the same again.
+  CHECK((places == Numbers{4 * kFile, 6 * kFile + 5}));
+}
 // The book is large and grows, so each snapshot is larger than the log files since the last one. All but the
 // last together must weigh no more than the log, also when the program starts again in between. But if
 // that would let the log grow too far, one is taken after `most` files.
@@ -423,6 +473,7 @@ int main(int argc, char** argv) {
     lost_page(5, 5, 5 * kFile + 500), lost_page(3, 2, 2 * kFile + 85);
     leftovers(false), leftovers(true);
     failed_snapshot(), file_is_gone();
+    hurry(), hurry_on_the_way();
     pause_between(1, 100'000, 0, 6), pause_between(3'600'000'000'000, 0, 10'000, 1);
     for (bool restart : {false, true})
       for (u64 most : {1000, 3}) no_heavier_than_the_log(restart, most);

@@ -28,6 +28,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
@@ -35,7 +36,7 @@ from pathlib import Path
 import pair
 import reference
 import venue
-from safe_rig import CONT, KILL, STOP, Rig, Trader
+from safe_rig import CONT, KILL, STOP, Archive, Rig, Trader
 
 
 def now():
@@ -62,13 +63,13 @@ def manners(rig):
     s = venue.call(rig.ports[i])
     s.sendall(venue.command(venue.LOGIN, 0, 77, program=5))
     assert venue.hear(s).what == venue.WELCOME
-    assert rig.follower.asked_of(rig.repair[i]), "the leader does not answer about prices"
+    assert rig.follower.asked_of([rig.repair[i]]), "the leader does not answer about prices"
     i = 1 - i
     s = venue.call(rig.ports[i])
     s.settimeout(2)  # It closes silent connections after five.
     s.sendall(venue.command(venue.LOGIN, 0, 77))
     assert venue.hear(s).why == venue.NOT_LOGGED_IN and venue.gone(s)
-    before = rig.follower.asked_of(rig.repair[i])
+    before = rig.follower.asked_of([rig.repair[i]])
     assert before is None, f"the machine that follows answered a question about prices: {before}"
 
 
@@ -211,6 +212,22 @@ def full(rig, rnd):
         rig.start(old)
         rig.whole()
     return {"takeovers_when_full": 2}
+
+
+def narrow(rig, rnd):
+    """The memory for the log is full long before a file of the log is. The exchange once stood still for good
+    then: no room without a snapshot, no snapshot before the file is full, no full file without orders."""
+    rig.trade(rnd)
+    count = lambda: sum(len(t.told) for t in rig.crowd)  # noqa: E731
+    for _ in range(10):
+        before = count()
+        rig.rest(1)
+        assert count() > before, "nobody got an answer for a second"
+    newest = [max((int(p.stem[2:]) for p in (rig.dir / str(i)).glob("R-*.snapshot")), default=0) for i in range(2)]
+    assert min(newest) > 0, "a machine took no snapshot"
+    rig.signal(rig.led_agreed(), KILL)  # And both can start with what they have.
+    rig.rest(1)
+    return rig.finish()
 
 
 def disk_full(rig, rnd):
@@ -380,6 +397,9 @@ def freeze(rig, rnd, times=10):
         rig.rest(rnd.uniform(0, 0.6))
         rig.signal(old, CONT)
         rig.whole()
+    # It knows, and says so. Or nobody could tell afterwards why the first answer took so long.
+    said = len(rig.stalls())
+    assert said >= times, f"frozen {times} times, but it says so {said} times"
     return {"frozen": times, **rig.finish()}
 
 
@@ -660,13 +680,15 @@ def rewritten(rig, rnd):
 
 
 ALL = (kill, stocks, version_1, crowd, freeze, cut, witness, together, chaos, forget, half_way, rewritten, power, no_power, synced, full, swapped)
-ALL += (disk_full, wild, lied)
+ALL += (narrow, disk_full, wild, lied)
 TESTS = {test.__name__: test for test in ALL}
 # The others are run either way. A kill of all three at once is the harder test without syncs.
 STORE = dict(power="disk", swapped="disk", rewritten="disk", together="memory", no_power="memory", synced="memory", full="memory")
 MORE = {  # Options for both machines.
-    "full": ["--max-mb", 2],
-    "half_way": ["--file-mb", 1, "--keep-mb", 4, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
+    "full": ["--max-mb", 2, "--snapshot-ms", 3_600_000],  # One snapshot, and then it stays full.
+    "narrow": ["--file-mb", 64, "--max-mb", 32],
+    # 4096 changes are gone after 60 ms under this load, before our follower has asked twice. See below.
+    "half_way": ["--file-mb", 1, "--keep-mb", 4, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 32_768],
     "forget": ["--file-mb", 1, "--keep-mb", 4, "--behind-mb", 2, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
 }
 
@@ -674,6 +696,36 @@ MORE["rewritten"] = MORE["forget"]
 # For --small: the same, but for --keep-changes. Our follower asks now and then and uses no snapshots of
 # prices. When all machines die at once it would find that what it missed is gone.
 SMALL = [x for i, x in enumerate(MORE["forget"]) if "--keep-changes" not in MORE["forget"][max(0, i - 1) : i + 1]]
+
+
+def archive_keeps_all():
+    """Our own archive of the released log. A spare file goes, and the file that comes in its place gets the
+    same inode number, as Linux likes to do. The archive once took it for the empty one and threw it away."""
+    with tempfile.TemporaryDirectory(prefix="flux-archive-") as top:
+        top = Path(top)
+        (top / "0").mkdir(), (top / "1").mkdir(), (top / "all").mkdir()
+        archive = Archive([top / "0", top / "1"], top / "archive")
+        archive.over = True  # Here we say when it looks.
+        archive.join()
+        file, name = top / "0" / "R-00000001.log", "R-00000001.log"
+        (top / "1" / name).write_bytes(bytes(100))
+        file.write_bytes(bytes(100))
+        number = file.stat().st_ino
+        archive.scan()
+        file.unlink()
+        archive.scan()
+        for n in range(1000):
+            file.write_bytes(b"x" * 100)
+            if file.stat().st_ino == number:
+                break
+            file.rename(top / f"other{n}")  # Still there, so the next one gets another number.
+        else:
+            file.write_bytes(b"x" * 100)  # This disk never gives a number twice.
+        archive.scan()
+        file.unlink()
+        archive.scan()
+        archive.link_all(top / "all")
+        assert (top / "all" / name).read_bytes() == b"x" * 100, "the archive lost a file"
 
 
 def watched(build):
@@ -758,6 +810,7 @@ if __name__ == "__main__":
     if options.tests == ["speed"]:
         speed(options.rounds, options.build)
         sys.exit()
+    archive_keeps_all()
     failed = False
     for name in options.tests or TESTS:
         if name == "power" and sys.platform != "darwin":

@@ -1,0 +1,355 @@
+Written by tests/run_bugs.py every_order: 82 of 82 bugs tried. 51 found by every_order, 31 not, as expected and with the reason, 0 not as expected.
+
+votes twice in one term
+    case 5, 844 states: two leaders in one term
+    case 6, 844 states: two leaders in one term
+    case 9, 844 states: two leaders in one term
+    case 2, 922 states: two leaders in one term
+    case 11, 1,690 states: two leaders in one term
+    case 4, 1,690 states: two leaders in one term
+    case 10, 1,712 states: two leaders in one term
+    case 3, 1,712 states: two leaders in one term
+    case 12, 1,960 states: two leaders in one term
+    case 7, 7,280 states: two leaders in one term
+    case 8, 7,645 states: two leaders in one term
+    case 1, 8,615 states: two leaders in one term
+vote not stored
+    case 11, 976 states: two leaders in one term
+    case 4, 976 states: two leaders in one term
+    case 12, 978 states: two leaders in one term
+    case 6, 1,022 states: two leaders in one term
+    case 9, 1,022 states: two leaders in one term
+    case 2, 1,163 states: two leaders in one term
+    case 10, 1,180 states: two leaders in one term
+    case 3, 1,180 states: two leaders in one term
+    case 5, 1,489 states: two leaders in one term
+    case 7, 4,091 states: two leaders in one term
+    case 8, 6,112 states: two leaders in one term
+    case 1, 6,817 states: two leaders in one term
+counts a vote from an old term
+    case 6, 327 states: two leaders in one term
+    case 9, 327 states: two leaders in one term
+    case 5, 329 states: two leaders in one term
+    case 2, 333 states: two leaders in one term
+    case 11, 713 states: two leaders in one term
+    case 4, 713 states: two leaders in one term
+    case 12, 715 states: two leaders in one term
+    case 10, 734 states: two leaders in one term
+    case 3, 734 states: two leaders in one term
+    case 1, 2,752 states: two leaders in one term
+    case 7, 3,429 states: two leaders in one term
+    case 8, 3,781 states: two leaders in one term
+votes against the note
+    case 6, 21,691 states: the newest leader lacks a released record
+    case 7, 22,416 states: the newest leader lacks a released record
+    case 1, 31,128 states: the newest leader lacks a released record
+    case 3, 39,028 states: the newest leader lacks a released record
+    case 9, 40,271 states: the newest leader lacks a released record
+    case 4, 46,684 states: the newest leader lacks a released record
+    case 2, 48,959 states: the newest leader lacks a released record
+    case 10, 53,568 states: the newest leader lacks a released record
+    case 5, 112,428 states: the newest leader lacks a released record
+    case 8, 368,3
+believes an older note that is shown
+    case 6, 21,535 states: the newest leader lacks a released record
+    case 7, 22,413 states: the newest leader lacks a released record
+    case 1, 31,126 states: the newest leader lacks a released record
+    case 3, 38,869 states: the newest leader lacks a released record
+    case 9, 39,168 states: the newest leader lacks a released record
+    case 4, 46,233 states: the newest leader lacks a released record
+    case 2, 48,735 states: the newest leader lacks a released record
+    case 10, 53,145 states: the newest leader lacks a released record
+    case 5, 110,376 states: the newest leader lacks a released record
+    case 8, 363,3
+does not look at a newer note that is shown
+    not found in 51,011,692 states. It can only make things slower or stop them, and every_order does not look at that. A voter says no more often, as if its vote was lost.
+notes compared without their term
+    case 3, 780,479 states: the newest leader lacks a released record
+    case 10, 1,463,977 states: the newest leader lacks a released record
+    case 2, 2,110,329 states: the newest leader lacks a released record
+an older note replaces a newer one
+    case 6, 434,509 states: the newest leader lacks a released record
+    case 3, 536,024 states: the newest leader lacks a released record
+    case 10, 1,034,723 states: the newest leader lacks a released record
+    case 9, 1,257,724 states: the newest leader lacks a released record
+    case 2, 1,273,448 states: the newest leader lacks a released record
+    case 4, 1,372,067 states: the newest leader lacks a released record
+    case 7, 1,960,465 states: the newest leader lacks a released record
+    case 1, 2,419,998 states: the newest leader lacks a released record
+    case 8, 6,486,101 states: the newest leader lacks a release
+follower does not store the note
+    case 6, 13,770 states: the newest leader lacks a released record
+    case 3, 19,596 states: the newest leader lacks a released record
+    case 2, 20,396 states: the newest leader lacks a released record
+    case 7, 22,156 states: the newest leader lacks a released record
+    case 1, 27,492 states: the newest leader lacks a released record
+    case 9, 31,727 states: the newest leader lacks a released record
+    case 10, 31,955 states: the newest leader lacks a released record
+    case 4, 51,190 states: the newest leader lacks a released record
+    case 5, 116,079 states: the newest leader lacks a released record
+    case 8, 261,7
+leader does not store the note
+    case 6, 22,007 states: the newest leader lacks a released record
+    case 9, 22,777 states: the newest leader lacks a released record
+    case 2, 63,275 states: the newest leader lacks a released record
+    case 5, 79,236 states: the newest leader lacks a released record
+    case 1, 502,252 states: the newest leader lacks a released record
+new leader starts at either
+    case 3, 4,692,268 states: the newest leader lacks a released record
+    case 2, 6,407,039 states: the newest leader lacks a released record
+    case 10, 7,129,591 states: the newest leader lacks a released record
+says either without the old leader's records
+    case 2, 1,480,226 states: the newest leader lacks a released record
+says either at once
+    case 6, 85,895 states: the newest leader lacks a released record
+    case 9, 135,899 states: the newest leader lacks a released record
+    case 7, 182,610 states: the newest leader lacks a released record
+    case 3, 288,717 states: the newest leader lacks a released record
+    case 2, 292,598 states: the newest leader lacks a released record
+    case 1, 326,975 states: the newest leader lacks a released record
+    case 4, 348,557 states: the newest leader lacks a released record
+    case 10, 368,207 states: the newest leader lacks a released record
+    case 5, 436,619 states: the newest leader lacks a released record
+    case 1
+releases alone before the witness agrees
+    case 1, 9,264 states: the newest leader lacks a released record
+    case 7, 9,772 states: the newest leader lacks a released record
+    case 6, 12,548 states: the newest leader lacks a released record
+    case 3, 19,732 states: the newest leader lacks a released record
+    case 2, 20,267 states: the newest leader lacks a released record
+    case 4, 40,473 states: the newest leader lacks a released record
+    case 10, 50,940 states: the newest leader lacks a released record
+    case 9, 58,539 states: the newest leader lacks a released record
+    case 5, 91,890 states: the newest leader lacks a released record
+    case 8, 535,640
+an old agreement counts for a new note
+    case 6, 108,532 states: the newest leader lacks a released record
+    case 3, 177,639 states: the newest leader lacks a released record
+    case 10, 315,475 states: the newest leader lacks a released record
+    case 2, 324,002 states: the newest leader lacks a released record
+    case 9, 334,325 states: the newest leader lacks a released record
+    case 4, 389,650 states: the newest leader lacks a released record
+    case 7, 518,809 states: the newest leader lacks a released record
+    case 1, 795,587 states: the newest leader lacks a released record
+    case 8, 2,239,140 states: the newest leader lacks a released record
+releases before the partner confirms
+    case 1, 9,456 states: the newest leader lacks a released record
+    case 7, 10,090 states: the newest leader lacks a released record
+    case 6, 13,683 states: the newest leader lacks a released record
+    case 3, 20,982 states: the newest leader lacks a released record
+    case 2, 21,442 states: the newest leader lacks a released record
+    case 4, 46,558 states: the newest leader lacks a released record
+    case 10, 71,026 states: the newest leader lacks a released record
+    case 9, 81,625 states: the newest leader lacks a released record
+    case 5, 99,492 states: the newest leader lacks a released record
+    case 8, 828,475
+leader calls its records stored before the sync
+    case 6, 9,679 states: the newest leader lacks a released record
+    case 9, 13,241 states: the newest leader lacks a released record
+    case 2, 16,843 states: the newest leader lacks a released record
+    case 3, 17,773 states: the newest leader lacks a released record
+    case 4, 19,400 states: the newest leader lacks a released record
+    case 10, 21,188 states: the newest leader lacks a released record
+    case 5, 30,623 states: the newest leader lacks a released record
+    case 7, 49,472 states: the newest leader lacks a released record
+    case 11, 93,788 states: the newest leader lacks a released record
+    case 1, 99,663
+confirms records before storing them
+    case 6, 46,266 states: the newest leader lacks a released record
+    case 7, 71,581 states: the newest leader lacks a released record
+    case 1, 111,455 states: the newest leader lacks a released record
+    case 9, 116,593 states: the newest leader lacks a released record
+    case 2, 124,606 states: the newest leader lacks a released record
+    case 3, 161,486 states: the newest leader lacks a released record
+    case 10, 287,116 states: the newest leader lacks a released record
+    case 4, 289,837 states: the newest leader lacks a released record
+    case 5, 643,324 states: the newest leader lacks a released record
+    case 8,
+copies onto a different past
+    case 6, 23,560 states: a copy was asked to replace a released record
+    case 9, 43,943 states: a copy was asked to replace a released record
+    case 3, 48,201 states: a copy was asked to replace a released record
+    case 2, 58,623 states: a copy was asked to replace a released record
+    case 4, 62,318 states: a copy was asked to replace a released record
+    case 10, 66,986 states: a copy was asked to replace a released record
+    case 5, 124,257 states: a copy was asked to replace a released record
+    case 1, 217,303 states: a copy was asked to replace a released record
+    case 7, 249,694 states: a copy was asked to r
+keeps its own record where the leader has another
+    case 6, 81,637 states: a released record was replaced
+    case 9, 177,787 states: a released record was replaced
+    case 5, 225,456 states: a copy was asked to replace a released record
+    case 2, 282,195 states: a released record was replaced
+    case 1, 1,122,247 states: a released record was replaced
+follower calls records final that it lacks
+    case 6, 7,859 states: a copy released more than it has
+    case 9, 8,091 states: a copy released more than it has
+    case 7, 10,340 states: a copy released more than it has
+    case 1, 11,333 states: a copy released more than it has
+    case 2, 13,570 states: a copy released more than it has
+    case 4, 14,250 states: a copy released more than it has
+    case 3, 15,331 states: a copy released more than it has
+    case 10, 15,751 states: a copy released more than it has
+    case 11, 16,307 states: a copy released more than it has
+    case 5, 19,249 states: a copy released more than it has
+    case 12, 28,006 states: a copy released
+counts a confirmation from an old term
+    case 3, 1,499,685 states: the newest leader lacks a released record
+takes a repeated record twice
+    case 6, 1,800 states: a client's records came out twice, not at all or out of order
+    case 9, 1,800 states: a client's records came out twice, not at all or out of order
+    case 2, 2,004 states: a client's records came out twice, not at all or out of order
+    case 10, 3,537 states: a client's records came out twice, not at all or out of order
+    case 3, 3,537 states: a client's records came out twice, not at all or out of order
+    case 11, 9,444 states: a client's records came out twice, not at all or out of order
+    case 4, 9,444 states: a client's records came out twice, not at all or out of order
+    case 7, 10
+takes a record after a lost one
+    case 4, 4,494 states: a client's records came out twice, not at all or out of order
+    case 11, 5,201 states: a client's records came out twice, not at all or out of order
+a dropped record cannot come again
+    not found in 53,143,726 states. From reading only: to do harm it needs two records of one client, one of the other, and three terms.
+does not sync at restart
+    case 1, 27,980 states: two leaders in one term
+    case 7, 45,361 states: two leaders in one term
+    case 6, 106,845 states: two leaders in one term
+    case 9, 106,845 states: two leaders in one term
+    case 2, 109,840 states: two leaders in one term
+    case 10, 155,215 states: two leaders in one term
+    case 3, 155,215 states: two leaders in one term
+    case 11, 230,628 states: two leaders in one term
+    case 4, 230,628 states: two leaders in one term
+    case 5, 271,316 states: two leaders in one term
+    case 12, 358,081 states: two leaders in one term
+    case 8, 1,910,178 states: two leaders in one term
+synced mark written before the sync
+    not found in 53,058,016 states. The mark is only for finding damage on a disk, and here no disk is damaged.
+a blank disk may vote
+    case 1, 11,326 states: two leaders in one term
+a blank disk may lead
+    case 1, 3,742 states: two leaders in one term
+    case 7, 4,161 states: two leaders in one term
+a blank disk is let in by any note
+    case 7, 373,536 states: the newest leader lacks a released record
+    case 1, 576,220 states: the newest leader lacks a released record
+a blank disk is let in half filled
+    case 1, 1,215,498 states: a released record was replaced
+a blank disk is let in without the witness
+    case 1, 2,628,890 states: a released record was replaced
+what a blank disk stores counts at once
+    case 1, 1,100,178 states: a released record was replaced
+the lost disk's confirmations still count
+    case 1, 2,124,128 states: a released record was replaced
+all new disks get the same name
+    not found in 53,058,016 states. It needs two blank disks and four notes. `every_order 2 4 1 0 2 0` finds it, in 16 minutes.
+does not notice that a new disk was replaced again
+    not found in 53,058,016 states. It needs two blank disks. `every_order 2 3 1 0 2 0` does not find it, and more notes did not fit in 14 GB.
+does not store that the disk was refilled
+    not found in 53,064,118 states. It can only make things slower or stop them, and every_order does not look at that. The copy does not vote or lead for longer than it has to.
+helps to replace a leader it can hear
+    not found in 53,058,016 states. It can only make things slower or stop them, and every_order does not look at that. And no poll is sent here: a copy may stand for election at any moment.
+what a silent copy confirmed before still counts
+    not found in 49,618,097 states. It needs a disk that loses what it said it had synced. Here only a blank disk does.
+says only me though it hears nobody
+    not found in 53,121,148 states. It can only make things slower or stop them, and every_order does not look at that. Alone it releases nothing before the witness agrees.
+does not listen again after a silence of both
+    not found in 53,063,654 states. It can only make things slower or stop them, and every_order does not look at that. And here a clock may say anything.
+excuses a dead copy after each silence of the witness
+    not found in 112,985,778 states. It can only make things slower or stop them, and every_order does not look at that. And here a clock may say anything.
+releases alone while it hears nobody
+    case 1, 9,624 states: the newest leader lacks a released record
+    case 7, 10,190 states: the newest leader lacks a released record
+    case 6, 13,930 states: the newest leader lacks a released record
+    case 3, 21,259 states: the newest leader lacks a released record
+    case 2, 21,745 states: the newest leader lacks a released record
+    case 10, 63,828 states: the newest leader lacks a released record
+    case 9, 72,752 states: the newest leader lacks a released record
+    case 4, 73,307 states: the newest leader lacks a released record
+    case 5, 157,238 states: the newest leader lacks a released record
+    case 8, 721,19
+takes any answer for a sign that a batch was lost
+    not found in 53,058,016 states. It can only make things slower or stop them, and every_order does not look at that. Here a leader may take a batch for lost at any moment.
+never notices that a batch was lost
+    not found in 53,058,016 states. It can only make things slower or stop them, and every_order does not look at that. Here a leader may take a batch for lost at any moment.
+waits for a batch from an earlier lead
+    not found in 53,058,016 states. It can only make things slower or stop them, and every_order does not look at that. Here a leader may take a batch for lost at any moment.
+a follower takes records too
+    case 11, 54,425 states: a copy was asked to replace a released record
+    case 4, 54,425 states: a copy was asked to replace a released record
+    case 5, 161,293 states: a copy was asked to replace a released record
+    case 12, 186,387 states: a copy was asked to replace a released record
+    case 6, 213,299 states: the newest leader lacks a released record
+    case 9, 365,527 states: the newest leader lacks a released record
+    case 7, 441,984 states: the newest leader lacks a released record
+    case 3, 491,688 states: the newest leader lacks a released record
+    case 10, 594,779 states: the newest leader lacks a relea
+logs that differ under one term are taken for the same
+    not found in 53,058,016 states. It needs a disk that loses what it said it had synced. Here only a blank disk does.
+forgets what no snapshot covers
+    case all, 0 states: the program crashed
+never sends a snapshot
+    not found in 18,718,459 states. It can only make things slower or stop them, and every_order does not look at that. The other copy stays behind for ever.
+old storage goes with the newest snapshot, not the one before
+    not found in 24,670,914 states. It needs a snapshot that has gone bad, and here none does. Only then is the one before it used.
+old storage goes before the disk has the note of the snapshot
+    not found in 34,427,386 states. It needs a snapshot that has gone bad, and here none does. After a power cut the disk still names the one before, and that one is good.
+takes a snapshot that is older than what it has
+    not found in 0 states. The search has no end: the copy takes the same snapshot over and over.
+takes half a snapshot for all of it
+    case 8, 67,843 states: a copy cannot start from its own disk
+begins with a snapshot that has gone bad
+    not found in 24,670,914 states. It needs a snapshot that has gone bad, and here none does.
+says that it has a snapshot before it is stored
+    case 7, 21,959 states: a copy cannot start from its own disk
+a new part of the storage lacks the clients' last numbers
+    case 7, 277,425 states: a client's records came out twice, not at all or out of order
+a snapshot comes with the clients' numbers at the end of the log
+    not found in 24,670,914 states. It can only make things slower or stop them, and every_order does not look at that. A client's next record is refused for ever.
+a blank disk counts as full once it has a snapshot
+    not found in 24,716,225 states. It needs two records and a blank disk. `every_order 2 3 2 0 1 1 1` finds it, in 7 minutes. Without the bug that has no end in 20.
+the leader takes a snapshot that arrived for a confirmation
+    case 7, 173,162 states: the newest leader lacks a released record
+keeps its own records after a snapshot that says otherwise
+    case 7, 2,841,052 states: a released record was replaced
+does not know the term of the last record it forgot
+    case 7, 22,079 states: a copy was asked to replace a released record
+a new part of the storage lacks votes and notes
+    case 7, 63,611 states: two leaders in one term
+the records in a new part of the storage are left out
+    case 8, 120,831 states: the newest leader lacks a released record
+still counts on a snapshot that has gone bad
+    not found in 24,670,914 states. It needs a snapshot that has gone bad, and here none does.
+does not know that what a snapshot covers was released
+    case 7, 8,487 states: a copy began with a snapshot of other records
+says that it lacks what it has forgotten
+    case 7, 21,980 states: a copy was asked to replace a released record
+stores a record again that it has forgotten
+    case 11, 16,484 states: a copy was asked to replace a released record
+begins after a snapshot without the checksum of the log
+    case 7, 21,982 states: a copy was asked to replace a released record
+forgets the checksum of the log together with the records
+    case 7, 22,079 states: a copy was asked to replace a released record
+holds more for a copy that is away than fits in the log
+    not found in 24,670,914 states. It can only make things slower or stop them, and every_order does not look at that. The log is full until the other copy is back.
+holds on to a snapshot that was half sent
+    not found in 24,833,591 states. It only keeps files for ever.
+sends a bad snapshot again and again
+    not found in 24,688,510 states. It needs a snapshot that has gone bad, and here none does.
+begins no new part of the storage while much is waiting
+    not found in 24,670,914 states. It only keeps files for ever.
+begins with the older snapshot, and says it was the newest
+    not found in 24,901,750 states. It needs a snapshot that has gone bad, and here none does. The older one is as good as the newer, and the log still goes on from it.
+forgets the clients' numbers together with the records
+    case 12, 5,108,038 states: a client's records came out twice, not at all or out of order
+a snapshot may replace what was released
+    not found in 24,670,914 states. It needs a disk that loses what it said it had synced. Here only a blank disk does. Otherwise no leader has a snapshot of anything else. `forget` tells the story.
+a snapshot does not say who led before it
+    case 7, 21,959 states: a copy cannot start from its own disk
+two leaders of one term look the same
+    not found in 24,670,914 states. It needs a disk that loses what it said it had synced. Here only a blank disk does. Only a forgotten vote makes two leaders in one term.
+a new part of the storage does not say who led before it
+    case 7, 21,959 states: a copy cannot start from its own disk
+a leader whose records were dropped still counts
+    case 9, 181,576 states: a copy was asked to replace a released record
+does not say that other records are in the place of forgotten ones
+    not found in 24,670,914 states. It needs a disk that loses what it said it had synced. Here only a blank disk does. Otherwise no leader has other records in the place of released ones.

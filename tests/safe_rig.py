@@ -5,12 +5,16 @@ and share no code with the C++ ones.
 """
 
 import collections
+import contextlib
 import gc
 import json
 import os
+import re
+import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,6 +29,7 @@ from venue import CHANGE, NOT_LOGGED_IN, REFUSED
 
 KILL, STOP, CONT = signal.SIGKILL, signal.SIGSTOP, signal.SIGCONT
 DATA, HEARTBEAT, _, ASK_RANGE, _ = range(5)
+HANDED = struct.Struct("<BH")  # Which line a packet came from, and its length.
 
 
 class Trader(venue.Trader):
@@ -45,18 +50,51 @@ class Trader(venue.Trader):
         return r
 
 
+def hand_on(out, *lines):
+    """A program of its own, see Follower. Empties both lines at once, and hands on all of it as fast as it is taken."""
+    out, lines, waiting = socket.socket(fileno=out), [socket.socket(fileno=s) for s in lines], bytearray()
+    out.setblocking(False)
+    while True:
+        ready, _, _ = select.select([*lines, out], [out] if waiting else [], [])
+        if out in ready:
+            return  # It never says anything, so it is gone.
+        for i, s in enumerate(lines):
+            with contextlib.suppress(BlockingIOError):
+                for _ in range(200):
+                    m = s.recv(2048)
+                    waiting += HANDED.pack(i, len(m)) + m
+        with contextlib.suppress(BlockingIOError, BrokenPipeError):
+            while waiting:
+                del waiting[: out.send(memoryview(waiting)[: 1 << 20].tobytes())]
+
+
 class Follower(threading.Thread):
-    """Collects every change by number, from both lines and both repair services."""
+    """Collects every change by number, from both lines and both repair services.
+
+    Under full load that is too much for a thread that shares Python with three traders and all the
+    lines between the machines. It fell so far behind that the changes it had missed were forgotten.
+    So another program does nothing but empty the lines."""
 
     def __init__(self, line_ports, repair_ports):
         super().__init__(daemon=True)
-        self.lines = [self.listen(i, p) for i, p in enumerate(line_ports)]
+        lines = [self.listen(i, p) for i, p in enumerate(line_ports)]
+        self.lines, theirs = socket.socketpair()
+        # Large pieces, because after each one we wait for our turn among the other threads.
+        theirs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
+        self.lines.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+        fds = [s.fileno() for s in (theirs, *lines)]
+        code = f"import safe_rig; safe_rig.hand_on(*{fds})"
+        self.helper = subprocess.Popen([sys.executable, "-c", code], cwd=Path(__file__).parent, pass_fds=fds)
+        for s in (theirs, *lines):
+            s.close()
+        self.lines.settimeout(0.001)
+        self.half = b""  # Of what was handed on.
         self.repair_ports = repair_ports
         self.changes, self.next, self.newest = {}, 1, 0
         self.session, self.last_sent = 0, {}
         self.again = self.asked = 0
         self.from_line = collections.Counter()
-        self.over, self.error = False, None
+        self.over, self.error, self.quiet = False, None, False
         self.start()
 
     def listen(self, line, port):
@@ -76,22 +114,32 @@ class Follower(threading.Thread):
     def run(self):
         try:
             while not self.over:
-                if not any([self.drain(s) for s in self.lines]):
-                    time.sleep(0.001)
+                self.quiet = self.drain() < 1 << 16  # There are signs of life all the time.
                 if self.next <= self.newest and time.monotonic() > self.again:
                     self.again = time.monotonic() + 0.05
                     self.ask()
         except Exception as e:  # Shown by the main thread.
             self.error = e
+        self.lines.close()  # And the helper ends.
+        self.helper.wait()
 
-    def drain(self, s):
-        for n in range(200):
-            try:
-                self.take(s.recv(2048), True)
-                self.from_line[s] += 1
-            except BlockingIOError:
-                return n
-        return 200
+    def drain(self):
+        try:
+            new = self.lines.recv(4 << 20)
+        except TimeoutError:
+            return 0
+        assert new, "the program that empties the lines has ended"
+        got = self.half + new
+        at = 0
+        while at + HANDED.size <= len(got):
+            line, size = HANDED.unpack_from(got, at)
+            if at + HANDED.size + size > len(got):
+                break
+            self.take(got[at + HANDED.size : at + HANDED.size + size], True)
+            self.from_line[line] += 1
+            at += HANDED.size + size
+        self.half = got[at:]
+        return len(new)
 
     def take(self, m, live):
         if not m:
@@ -117,18 +165,29 @@ class Follower(threading.Thread):
         count = 1
         while count < 4096 and self.next + count <= self.newest and self.next + count not in self.changes:
             count += 1
-        for port in self.repair_ports:
-            if answer := self.asked_of(port, self.next, count):
-                self.take(answer, False)
+        if answer := self.asked_of(self.repair_ports, self.next, count):
+            self.take(answer, False)
 
-    def asked_of(self, port, first=1, count=1):
-        """What one machine answers when asked for some changes, or None."""
+    def asked_of(self, ports, first=1, count=1):
+        """What the first of these machines to answer says when asked for some changes, or None. All at once: one
+        after the other, we waited 0.1 s for the wrong one, and after a takeover under full load the right one had
+        by then forgotten."""
+        asked, answer, end = [], None, time.monotonic() + 0.1
         try:
-            with socket.create_connection(("127.0.0.1", port), 0.05) as s:
-                s.settimeout(0.1)
-                return venue.ask(s, venue.question(ASK_RANGE, first, count, self.session))
-        except (OSError, AssertionError):
-            return None
+            for port in ports:
+                with contextlib.suppress(OSError):
+                    asked.append(s := socket.create_connection(("127.0.0.1", port), 0.05))
+                    s.sendall(venue.question(ASK_RANGE, first, count, self.session))
+            while asked and not answer and time.monotonic() < end:
+                for s in select.select(asked, [], [], 0.01)[0]:
+                    asked.remove(s)
+                    with s, contextlib.suppress(OSError, AssertionError):  # It hung up without a word.
+                        s.settimeout(0.1)
+                        answer = venue.ask(s, b"")
+        finally:
+            for s in asked:
+                s.close()
+        return answer
 
 
 class Archive(threading.Thread):
@@ -175,7 +234,7 @@ class Archive(threading.Thread):
                 for c in gone:
                     if c != best or self.filled[c] == 0:
                         self.seen.discard(c.stat().st_ino)
-                        del self.filled[c]  # Linux may give its number to the next file, which is not empty for ever.
+                        del self.filled[c]  # A new file may get the same number, and so the same name here.
                         c.unlink()
                         copies.remove(c)
 
@@ -336,6 +395,7 @@ class Rig:
             assert not t.is_alive(), f"trader {t.who} never got all its answers: {self.log()}"
         self.look()
         time.sleep(1)  # For the last of the prices.
+        self.wait("our follower to read all it got", lambda: self.follower.quiet or self.follower.error, 60)
         self.watch.terminate()
         assert self.watch.wait(20) == 0
         self.follower.over = True
@@ -361,14 +421,22 @@ class Rig:
         for old, new in zip(truth.sessions, truth.sessions[1:], strict=False):
             assert f.last_sent.get(old, 0) < new, "an old leader called its prices fresh after another one won"
         reports = sum(len(t.told) for t in self.crowd)
+        stalls = self.stalls()
         return {
             "commands": truth.count,
             "sessions": len(truth.sessions),
             "reports_checked": reports,
             "changes_checked": f.next - 1,
             "asked_for_repair": f.asked,
+            "stood_still_ms": {"count": len(stalls), "worst": max(stalls, default=0)},
             **(venue.by_reference(truth) if by_reference else {}),
         }
+
+    def stalls(self):
+        """How long a machine or the witness did nothing for more than 100 ms, each time. A slow first answer with
+        nothing here is the fault of the exchange. Otherwise it was the disk, or this computer was busy."""
+        said = [(self.dir / f"stderr{i}").read_text() for i in range(3)]
+        return [int(ms) for text in said for ms in re.findall(r"stood still for (\d+) ms", text)]
 
     def audit(self, i):
         t = types.SimpleNamespace(build=self.build, dir=self.dir / f"truth{i}")

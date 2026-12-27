@@ -18,7 +18,10 @@
 #include <vector>
 
 #include "fuzz_help.hpp"
+#include "log.hpp"
+#define private public  // To know who led in its log. The standard headers come before this.
 #include "pair.hpp"
+#undef private
 using namespace flux;
 using namespace flux::pair;
 
@@ -169,7 +172,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             const std::string whole(10 + b % 30, 'o');
             const Piece p{{m.seq, m.seq_term, whole.size(), crc32(whole.data(), whole.size()), m.sum, 1, u32(reigns.size())}, a % 2 * 10u};
             all.append(bytes_of(p)).append(bytes_of(Newest{m.seq, from, 0}));
-            for (auto& r : reigns) all += bytes_of(r);
+            for (auto& r : reigns) all.append(bytes_of(r));
             all.append(whole.substr(p.from, 10 + b % 3 * 10));
           }
           for (int n = step / 64; n--;) {

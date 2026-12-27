@@ -187,7 +187,7 @@ Scenario scenario(Bug bug, u32 broken = 0, u32 without = 0) {
   s.plan.wild = 1u << kClient;
   s.plan.kinds = (s.plan.kinds | broken) & ~without;
   if (broken) s.name += broken == only({Jump}) ? ", clocks that jump" : ", the backup has a bad disk";
-  // An alarm waits for as long as a clock went back, so there has to be time for that.
+  // An alarm waits for as long as a clock went back, so there has to be time for that. It can go back twice.
   s.plan.max_jump = 16 * kSec;
   if (broken == only({Jump})) s.plan.calm = 20 * kSec;
   const bool honest = !(broken & only({Lie, Rot}));
@@ -214,7 +214,7 @@ Scenario scenario(Bug bug, u32 broken = 0, u32 without = 0) {
     sim.add("backup", [bug] { return std::make_unique<Copier>(false, bug); }, mend);
     sim.add("client", [&] { return std::make_unique<Client>(sim); });
     u64 seen = 0;  // Look after each death, and each time the client was told something.
-    while (sim.step(plan.active + plan.calm)) {
+    while (sim.step(plan.active + std::max(plan.calm, 4 * kSec + sim.set_back()))) {
       auto* client = sim.node<Client>(kClient);
       if (const u64 now = sim.deaths() * 1000 + (client ? client->done : 0); std::exchange(seen, now) != now) inspect(sim, honest);
     }
@@ -223,6 +223,17 @@ Scenario scenario(Bug bug, u32 broken = 0, u32 without = 0) {
     // A bad place may still wait for the next start. But what the backup has in memory is made up for.
     sim.check(sim.node<Copier>(kBackup)->ids == sim.node<Copier>(kPrimary)->ids, "it healed but the backup lacks something");
     sim.check(sim.node<Client>(kClient)->done == kItems, "it healed but never finished");
+  };
+  return s;
+}
+// The primary's clock goes back twice, further than the calm is long, and the backup misses an item in between.
+Scenario back_twice() {
+  Scenario s = scenario(None, only({Jump}));
+  s.name = "correct code, a clock goes back twice";
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, u64 n) { return i64(mix(seed, k) % n) * kMs; };
+    const i64 first = kSec + r(1, 500), dies = 2 * kSec + r(2, 500), second = 3 * kSec + r(3, 500);
+    return std::vector<Fault>{{Jump, kPrimary, 0, first, first, -12 * kSec - r(4, 4000), 0}, {Kill, kBackup, 0, dies, dies + 100 * kMs, 0, mix(seed, 5)}, {Jump, kPrimary, 0, second, second, -12 * kSec - r(6, 4000), 0}};
   };
   return s;
 }
@@ -256,7 +267,9 @@ int main(int n, char** a) {
   if (bug >= kBugs) return fprintf(stderr, "there are bugs 1 to %d, and 0 for the correct code\n", kBugs - 1), 2;
   Options o(n - one, a + one);
   if (one) return explore(scenario_of(bug), o);
-  int bad = explore(scenario(None), o) + explore(scenario(None, only({Lie, Rot})), o) + explore(scenario(None, only({Jump})), o);
+  Options few = o;
+  few.runs = std::min<u64>(o.runs, 500);
+  int bad = explore(back_twice(), few) + explore(scenario(None), o) + explore(scenario(None, only({Lie, Rot})), o) + explore(scenario(None, only({Jump})), o);
   for (int b = 1; b < kBugs; b++) {
     Tally t = search(scenario_of(u64(b)), o.first, o.runs, o.threads);
     if (t.failure.empty()) printf("bug %d was NOT found in %llu runs: %s\n", b, (unsigned long long)t.runs, kBugName[size_t(b)]), bad++;

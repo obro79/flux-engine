@@ -13,6 +13,7 @@ numbered logs on both machines must match what it was given, byte for byte.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import random
@@ -46,9 +47,9 @@ def framed(message):
     return head + struct.pack("<I", zlib.crc32(head)) + message
 
 
-def hello(who, version=4):
-    """What everybody says first."""
-    return framed(struct.pack("<II", version, who))
+def hello(who, version=4, life=0):
+    """What everybody says first. Before version 4 nobody said which life of the program it is."""
+    return framed(struct.pack("<II", version, who) + (struct.pack("<Q", life) if version > 3 else b""))
 
 
 class Proxy(threading.Thread):
@@ -775,7 +776,8 @@ def refusals(rig, rnd):
     # A machine that was not updated. Before there were versions it only said its number, in a shorter frame.
     old = struct.pack("<I", 1)
     for first, answer in (
-        (hello(1, 3), "it runs version 3, and this is version 4"),  # It knows no orders from outside.
+        (hello(1, 2), "it runs version 2, and this is version 4"),  # It knows no snapshots between the copies.
+        (hello(1, 3), "it runs version 3, and this is version 4"),
         (hello(1, 5), "it runs version 5, and this is version 4"),
         (framed(old), "it did not say who it is"),
         (struct.pack("<II", 4, zlib.crc32(old)) + old, "wrong checksum at its first word, so it may run an old version"),
@@ -814,6 +816,63 @@ def refusals(rig, rnd):
     said = start_another(2, "--rejoin", "yes")
     assert "may not vote again" in said, f"a witness without its votes was let in: {said}"
     return {}
+
+
+def answers(rig, rnd, times=5):
+    """The witness answers on a connection of its own. When we ask for a vote, that one may just be hung up,
+    because we dialed again. Or it leads to our life before, if we were away for only a moment, and nobody
+    says so. The answer has to come at once all the same, or the election takes another round."""
+    heard, over = [], threading.Event()  # Everything it said: when, the number of the connection, the kind.
+    ours, count = socket.create_server(("127.0.0.1", 0)), 0
+    port = free_ports(1)[0]
+    at = ["--listen", f"127.0.0.1:{port}", "--peers", f"127.0.0.1:{ours.getsockname()[1]},127.0.0.1:1,127.0.0.1:1"]
+    witness = subprocess.Popen([rig.build / "pair", "--id", "2", "--dir", rig.dir / "alone", "--new", "yes", *at], stderr=rig.errors[2])
+
+    def listen(n, s):
+        with contextlib.suppress(OSError), s:
+            while data := s.recv(1 << 16):
+                while data:  # Few and small, so they come in one piece each.
+                    size = struct.unpack_from("<I", data)[0]
+                    heard.append((time.monotonic(), n, data[12] if size == 80 else 0))
+                    data = data[12 + size :]
+
+    def accept():
+        nonlocal count
+        with contextlib.suppress(OSError):
+            while not over.is_set():
+                s = ours.accept()[0]
+                count += 1
+                threading.Thread(target=listen, args=(count, s), daemon=True).start()
+
+    def ask(life):
+        """Dials, and asks if it would vote for us, in one go. Gives the connection that the answer came on."""
+        before = len(heard)
+        lines.append(s := socket.create_connection(("127.0.0.1", port)))
+        s.sendall(hello(0, life=life) + framed(struct.pack("<BB6x9Q", 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0)))
+        rig.wait("an answer from the witness", lambda: any(kind == 2 for _, _, kind in heard[before:]), 0.9)
+        return next(n for _, n, kind in heard[before:] if kind == 2)
+
+    threading.Thread(target=accept, daemon=True).start()
+    lines = []
+    try:
+        rig.wait("the witness to dial", lambda: heard, 5)
+        ask(7)
+        for life in range(8, 8 + times):
+            time.sleep(0.7)
+            ask(life - 1)  # We have heard nothing for a while. It hangs up, because perhaps we did not get it.
+            known = count
+            time.sleep(0.05)
+            assert ask(life) > known, "the answer went to the life before"
+            known = count
+            assert ask(life) == known == count, "it dials again although it has only just done so"
+    finally:
+        over.set()
+        ours.close()
+        for s in lines:
+            s.close()
+        witness.kill()
+        witness.wait()
+    return {"times": times}
 
 
 def altered(rig, rnd, times=12):
@@ -1105,6 +1164,7 @@ TESTS |= {"blank": blank, "unsynced": unsynced, "torn": torn, "big": big, "witne
 TESTS |= {"readers": readers, "old_files": old_files, "slow_line": slow_line, "refusals": refusals}
 TESTS |= {"returns": returns, "slow_reader": slow_reader, "two_clients": two_clients, "torn_twice": torn_twice}
 TESTS |= {"bad_client": bad_client, "long_old_log": long_old_log, "altered": altered, "lied": lied}
+TESTS |= {"answers": answers}
 WATCHED = ("unsynced", "torn")  # These hold back a disk sync. slow_sync.h can only do that on macOS.
 
 

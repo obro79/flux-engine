@@ -26,6 +26,7 @@ static u64 allocations = 0;
   throw std::bad_alloc();
 }
 void* operator new(size_t n, const std::nothrow_t&) noexcept { return allocations++, malloc(n); }  // std::stable_sort on Linux.
+// Not inline, or gcc sees a free() for a new and thinks it is a mistake.
 [[gnu::noinline]] void operator delete(void* p) noexcept { free(p); }
 [[gnu::noinline]] void operator delete(void* p, size_t) noexcept { free(p); }
 
