@@ -108,6 +108,7 @@ BUGS = [
     ("a time that can not be is taken", EDGE, "if (s.wall >= midnight_ && (itch_ ? s.wall - midnight_ <= kLatest : s.wall < i64(1) << 62)) wall_", "wall_"),
     ("believes a count of its commands that it never sent", GATE, " && edge_.newest().n <= said_", ""),
     ("the public hears a text that is not what the command says", EDGE, "if (!t.ignored && bytes(t.c) == bytes(c)) return m;", "return m;"),
+    ("takes a state with an account that the exchange does not have", EDGE, "if (Io::kReads && !book_.is_outside(trader)) throw", "if (false) throw"),
     ("takes a state whose time no message can say", EDGE, "!midnight || time_ > kLatest ||", "!midnight ||"),
 ]  # fmt: skip
 LIVE = [
