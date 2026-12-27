@@ -30,8 +30,10 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 import nasdaq_trade
@@ -631,9 +633,17 @@ def main():
     parser.add_argument("which", nargs="*", default=list(TESTS))
     parser.add_argument("--seed", type=int, default=1)
     a = parser.parse_args()
+    failed = []
     for which in a.which:
         began = time.monotonic()
-        print(f"ok   {which}: {TESTS[which](a)} ({time.monotonic() - began:.0f} s)", flush=True)
+        try:
+            said = TESTS[which](a)
+            print(f"ok   {which}: {said} ({time.monotonic() - began:.0f} s)", flush=True)
+        except Exception:  # The others are still worth knowing.
+            traceback.print_exc()
+            print(f"FAIL {which}", flush=True)
+            failed.append(which)
+    sys.exit(len(failed) > 0)
 
 
 if __name__ == "__main__":
