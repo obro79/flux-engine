@@ -23,6 +23,7 @@ All logs have forgotten their first file by then. At the end every client gets e
 """
 
 import argparse
+import contextlib
 import random
 import re
 import shutil
@@ -43,6 +44,7 @@ NATIVE = 1  # The stock of those who use the exchange's own format. No setup her
 nasdaq_trade.STOCKS = {9: "AAPL", 2: "MSFT", 7: "BRK.A", 300: "ZVZZT"}
 NO_WAY = "no way to begin on this machine"
 ENOUGH = 300  # Seconds. What takes longer is stuck.
+PIECES = 25_000  # Orders of a day whose messages are more than one piece of 1 MB for the other gateway.
 
 
 class Machines(World):
@@ -299,11 +301,21 @@ def giver(a):
 
 
 class Held(Slow):
-    """A slow line that can also stand still."""
+    """A slow line that can also stand still, or be cut. What was on its way is lost then, as when a machine dies."""
 
-    hold = False
+    def __init__(self, to, rate):
+        self.hold, self.links = False, []
+        super().__init__(to, rate)
+
+    def cut(self):
+        for s in self.links:
+            with contextlib.suppress(OSError):
+                s.shutdown(socket.SHUT_RDWR)
+        self.links.clear()
 
     def carry(self, a, b, rate):
+        self.links += (a, b)
+
         class Waits:
             """Our end of the line. It reads nothing while the line stands still."""
 
@@ -339,7 +351,7 @@ class Line:
 
 
 def dies(a):
-    with Two(a) as t:
+    with Two(a, orders=PIECES) as t:
         world, carried = t.world, []
         for whole in (False, True):
             before, i = t.told(), 1 - world.led()
@@ -351,6 +363,7 @@ def dies(a):
             line.until(t.rnd.uniform(0.1, 0.8))
             for table in (world.gate, world.up)[: 1 + whole]:
                 world.kill(table, other)
+            line.slow.cut()
             carried.append(line.slow.carried / line.size)
             if whole:
                 world.wait(f"machine {i} to lead alone", lambda: world.leader() == i)
@@ -369,7 +382,7 @@ def dies(a):
 
 
 def expired(a):
-    with Two(a) as t:
+    with Two(a, orders=PIECES) as t:
         world = t.world
         before, i = t.told(), 1 - world.led()
         other = 1 - i
@@ -382,6 +395,7 @@ def expired(a):
         too_old = world.newest_file(i)
         world.forget(lambda: world.log_begins(i) > too_old)
         world.kill(world.gate, other)
+        line.slow.cut()
         time.sleep(t.rnd.uniform(0, 0.5))
         world.start_gate(other)
         line.slow.hold = False
@@ -509,9 +523,11 @@ def lost(a):
         line = Line(world, i, 20)
         line.start_gate()
         line.until(0.2)
+        line.slow.hold = True
         way = t.rnd.choice(["disk", "both"])
         if way == "disk":  # The only one that had the day, while the other one has a part of it.
             world.new_disk(1 - i)
+            line.slow.cut()
         else:
             for k in (0, 1):
                 world.away[k] = float("inf")
@@ -559,13 +575,13 @@ def file(a):
 
 
 def damaged(a):
-    with Two(a) as t:
+    with Two(a, orders=12_000) as t:
         world = t.world
         before = {user: raw(world, user) for user in (*TRADERS, "FLOOD")}
         name, count = world.listener.session, world.listener.next - 1
         day = ask_all(world, 0, name, count)
         assert day == ask_all(world, 1, name, count)
-        size, apart = min((world.streams(i) / "messages").stat().st_size for i in (0, 1)), 60_000  # A block is far smaller.
+        size, apart = min((world.streams(i) / "messages").stat().st_size for i in (0, 1)), 30_000  # No block is so large.
         for i in (0, 1):
             with (world.streams(i) / "messages").open("r+b") as f:
                 for at in range(1000 + i * apart, size, 2 * apart):
@@ -591,7 +607,12 @@ def damaged(a):
         same_story(world, before, world.led())
         t.settle()
         world.whole()
-        t.leads_alone(1 - world.led(), before)
+        # The other machine's bad places in what only one client can ask for. Nobody has yet, so its gateway must not be alone.
+        world.other_leads(world.led())
+        same_story(world, before, world.led())
+        t.settle()
+        world.whole()
+        t.leads_alone(world.led(), before)
         t.all_the_same()
         return f"{size // apart} bad places on two disks, and nobody was told one"
 
