@@ -570,6 +570,8 @@ class Pair : public Node {
     const auto p = take<Part>(body);
     const auto clients = take_list<Newest>(body, p.clients);
     const auto reigns = take_list<Reign>(body, p.reigns);
+    // Its layout is the same but for that. Without the list a snapshot would seem to replace what we released.
+    if (p.seq && reigns.empty()) throw std::runtime_error("this journal is from an older version, which did not note who led. Begin with new folders on both machines");
     state_ = p.state;
     seals_ = take_list<Seal>(body, p.seals);
     if (parts_.empty()) parts_.push_back(0);

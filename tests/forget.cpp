@@ -65,13 +65,16 @@ struct Town {
     for (NodeId i = 0; i < 3; i++) m[i].town = this, m[i].id = i, boot(i);
     go(1000);
   }
-  void boot(NodeId i) {
+  void boot(NodeId i, u64 blank = 0) {
     std::string all;
     for (auto& p : m[i].parts) all += p;
-    m[i].pair = std::make_unique<Pair>(i, config);
+    auto c = config;
+    c.blank = blank;
+    m[i].pair = std::make_unique<Pair>(i, c);
     m[i].pair->start(m[i], all);
     m[i].pair->known_released(m[i].released);
   }
+  void new_disk(NodeId i) { kill(i), m[i].parts = {""}, m[i].snapshots.clear(), m[i].released = 0, m[i].stopped.clear(), boot(i, 77); }
   void kill(NodeId i) { m[i].pair.reset(), m[i].due = INT64_MAX; }
   // Each step takes 1 ms, and so does each message.
   void step() {
@@ -179,6 +182,27 @@ void a_bad_snapshot_is_not_sent_for_ever() {
   t.trade(2000), t.go(500);
   expect(t.leader() == 0 && !t.m[0].pair->alone() && t.m[1].pair->released() == t.made, "after a bad snapshot the other machine gets the next one");
 }
+// A machine gets a snapshot, and long after that the same messages once more, from a slow line. By then
+// it has forgotten those records itself. It must not go back to that snapshot: it has confirmed what came later.
+void an_old_snapshot_comes_again() {
+  Town t(small());
+  t.kill(1);
+  t.go(500), t.trade(500);
+  std::vector<Town::Letter> pieces;
+  t.lost = [&](const Town::Letter& l) {
+    if (pair::Say(l.text[0]) == pair::Say::Snapshot) pieces.push_back(l);
+    return false;
+  };
+  t.boot(1), t.go(100), t.trade(500), t.go(100);
+  t.lost = [](const Town::Letter&) { return false; };
+  const u64 had = t.m[1].pair->last(), forgotten = t.m[1].pair->begin();
+  pair::Msg first;
+  memcpy(&first, pieces.at(0).text.data(), sizeof first);
+  expect(pieces.size() > 3 && forgotten > first.seq && had == t.made, "a machine that got a snapshot goes on, and forgets more");
+  bool back = false;
+  for (auto& l : pieces) t.sent = {l}, t.step(), back |= t.m[1].pair->last() < had || t.m[1].pair->begin() < forgotten;
+  expect(!back && t.trade(100) == 0 && t.m[1].stopped.empty(), "an old snapshot that comes again changes nothing");
+}
 // More orders come than can be copied, for long. The storage must begin new parts all the same.
 void too_many_orders_do_not_fill_the_disk() {
   auto c = small();
@@ -198,9 +222,13 @@ void too_many_orders_do_not_fill_the_disk() {
 // still has the orders that it wrote in their place or only a snapshot of them, and whether it
 // has forgotten its own or not. And it must say the same each time it is started. `first`: they go back to
 // before the first election, and have the same term again.
-void nobody_replaces_what_it_released(bool first, int lost, int then, const char* what) {
+// Then somebody puts a new disk into one of them. In the one that stopped, all goes on. In the other
+// one that does not help: the notes let nobody else lead. Nothing goes on, but nothing wrong is said either.
+// `power`: copy 0 lost its power, and with it the released log, which nobody syncs. The journal still says
+// that all before its newest part was released, also what came after the last snapshot.
+void nobody_replaces_what_it_released(bool first, int lost, int then, NodeId new_disk, const char* what, bool power = false) {
   Town t(small());
-  if (!first) t.trade(320);
+  if (!first) t.trade(320), t.go(10);
   std::deque<std::string> parts[3]{{}, {""}, {""}};
   std::map<u64, std::string> snapshots;
   if (!first)
@@ -210,19 +238,54 @@ void nobody_replaces_what_it_released(bool first, int lost, int then, const char
   t.trade(lost), t.go(100);
   const u64 had = t.m[0].pair->released();
   for (NodeId i : {0u, 1u, 2u}) t.kill(i);
+  if (power) t.m[0].released = 0;
   for (NodeId i : {1u, 2u}) t.m[i].parts = parts[i];
   t.m[1].snapshots = snapshots, t.m[1].released = made, t.made = made;
   t.sent.clear(), t.boot(1), t.boot(2);
   t.go(1000), t.trade(then, 90);
-  bool good = t.leader() == 1 && had > made + 20 && t.m[1].pair->released() > made;
+  bool good = t.leader() == 1 && had == made + u64(lost) && t.m[1].pair->released() > made;
   const u64 leaders = t.m[1].pair->released(), forgotten = t.m[1].pair->begin();
   for (int i = 0; i < 2; i++) {
     t.m[0].stopped.clear(), t.boot(0), t.go(300);
     good &= t.m[0].stopped == pair::kReplaced || (first && t.m[0].stopped == pair::kForgot);
   }
   good &= t.trade(100) == 0 && t.m[1].pair->released() > leaders;
-  printf("     it had released %llu, up to %llu that are lost, and the others came to %llu and forgot %llu\n", (unsigned long long)had, (unsigned long long)(had - made), (unsigned long long)leaders, (unsigned long long)forgotten);
+  printf("     it had released %llu, the last %llu are lost, and the others came to %llu and forgot %llu\n", (unsigned long long)had, (unsigned long long)(had - made), (unsigned long long)leaders, (unsigned long long)forgotten);
   expect(good, what);
+  if (!new_disk) {
+    t.new_disk(0), t.go(1000);
+    expect(t.leader() == 1 && t.trade(100) == 0 && t.m[0].pair && !t.m[0].pair->blank() && t.m[0].stopped.empty(), "with a new disk it follows the other one");
+  } else {
+    t.kill(1), t.boot(0), t.new_disk(1), t.go(3000);
+    expect(t.leader() == -1 && t.m[0].pair->released() == had && !t.m[1].pair->released(), "with a new disk in the other one instead, nobody leads");
+  }
+}
+// The version before the lists of who led has the same layout, with nothing where their length is now.
+// Two such journals would seem to go on, until one machine gets a snapshot and is told that its
+// released records were replaced, although nothing was. So the start has to say what is wrong.
+void an_older_journal_is_refused() {
+  Town t(small());
+  t.trade(320), t.kill(0);
+  for (auto& part : t.m[0].parts) {
+    std::string older;
+    pair::each_stored(part, [&](u64 what, std::string_view body) {
+      std::string b(body);
+      if (what == pair::kPart) {
+        pair::Part p = pair::take<pair::Part>(body);
+        b.erase(sizeof p + p.clients * sizeof(pair::Newest), std::exchange(p.reigns, 0) * sizeof(pair::Reign));
+        b.replace(0, sizeof p, pair::bytes_of(p));
+      }
+      older += pair::stored_form(what, b);
+    });
+    part = older;
+  }
+  std::string said;
+  try {
+    t.boot(0);
+  } catch (const std::runtime_error& e) {
+    said = e.what();
+  }
+  expect(said.find("older version") != said.npos, "a journal that does not say who led is refused at the start");
 }
 }  // namespace
 
@@ -230,13 +293,17 @@ int main() try {
   a_full_log_forgets();
   half_a_snapshot_is_let_go();
   a_bad_snapshot_is_not_sent_for_ever();
+  an_old_snapshot_comes_again();
   too_many_orders_do_not_fill_the_disk();
-  nobody_replaces_what_it_released(false, 30, 10, "a copy stops when it is asked to replace what it released");
-  nobody_replaces_what_it_released(false, 400, 30, "also when it has forgotten those records itself");
-  nobody_replaces_what_it_released(false, 30, 500, "also when all it can get is a snapshot");
-  nobody_replaces_what_it_released(false, 400, 1000, "also when both have forgotten them");
-  nobody_replaces_what_it_released(true, 30, 10, "also when the others have the same term as its own leader had");
-  nobody_replaces_what_it_released(true, 30, 500, "also when that shows only in a snapshot");
+  nobody_replaces_what_it_released(false, 30, 10, 0, "a copy stops when it is asked to replace what it released");
+  nobody_replaces_what_it_released(false, 400, 30, 1, "also when it has forgotten those records itself");
+  nobody_replaces_what_it_released(false, 30, 500, 0, "also when all it can get is a snapshot");
+  nobody_replaces_what_it_released(false, 400, 1000, 1, "also when both have forgotten them");
+  nobody_replaces_what_it_released(true, 30, 10, 0, "also when the others have the same term as its own leader had");
+  nobody_replaces_what_it_released(true, 30, 500, 0, "also when that shows only in a snapshot");
+  nobody_replaces_what_it_released(false, 1, 500, 0, "also when a snapshot differs in nothing but the very last record that it released");
+  nobody_replaces_what_it_released(false, 45, 10, 0, "also when only its journal still says what it released", true);
+  an_older_journal_is_refused();
   return bad != 0;
 } catch (const std::exception& e) {
   return printf("FAIL %s\n", e.what()), 1;
