@@ -78,8 +78,8 @@ inline void put_in_place(const std::string& from, const std::string& to) {
   sync_disk(File(to.substr(0, to.rfind('/')), O_RDONLY).fd);
 }
 
-// Deletes files on a thread of its own. Giving back the space of ten large ones took up to 0.2 s, and an
-// exchange that is silent for so long loses the lead. The name is free at once: the file first
+// Deletes files on a thread of its own. Giving back the space of ten large ones takes long, and an
+// exchange that is silent for long loses the lead. The name is free at once: the file first
 // gets another one, that begins with `prefix`. What a program that was killed left of those goes at the start.
 class Bin {
   const std::string prefix_;
