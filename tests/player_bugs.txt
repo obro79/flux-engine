@@ -23,7 +23,7 @@ believes an old leader that everything was heard
 does not ask at the end whether a report is missing
     by hand, FAILS: a machine that led before the newest one said that nothing more happened, and was believed
 does not see that a report is missing
-    crashed
+    crashed: trader 1 got an answer to something else than its oldest order
 the plan moves when a line is late
     player, a machine leads twice, run 16: the plan was moved
 a line goes out a little early

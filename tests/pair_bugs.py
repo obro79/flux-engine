@@ -191,12 +191,14 @@ def runs_until_found(box, first, *options):
     with subprocess.Popen(
         [box / "build/sim_pair", "--first", str(first), *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     ) as p:
+        said = ""  # The last words of a program that ends by itself.
         for line in p.stdout:
+            said = line.split("what():")[1].strip() if "what():" in line else said
             if found := re.search(r"^(.*): seed (\d+) FAILS: (.*)", line):
                 p.kill()  # It would go on to cut the failure down.
                 return int(found[2]) - first + 1, f"{found[1]}: {found[3]}"
             if "crashed while" in line:
-                return 1, "crashed"
+                return 1, f"crashed: {said}"
     return None, "NOT FOUND"
 
 

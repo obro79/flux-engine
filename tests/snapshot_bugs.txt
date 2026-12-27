@@ -115,7 +115,7 @@ keeps what only a later part of the snapshot had
 a book counts as whole before the changes up to its newest part are in it
     feed: tests/feed.cpp:857: books_of(feed) == at->second (seed 1)
 room for each order only once
-    snapshot_files: seed 15: log V: file 1 is missing or cannot be read (record 0)
+    feed: tests/feed.cpp:862: books_of(feed) == books_of(truth) && most > kFew && most <= 2 * kFew && (snapshots == 1) == fits && whole (seed 1)
 no look whether there is room
     feed: tests/feed.cpp:862: books_of(feed) == books_of(truth) && most > kFew && most <= 2 * kFew && (snapshots == 1) == fits && whole (seed 1)
 takes a part that is older than the first

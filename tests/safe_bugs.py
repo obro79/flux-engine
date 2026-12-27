@@ -136,12 +136,14 @@ def found(box, program="sim_safe", *options):
     with subprocess.Popen(
         [box / "build" / program, "--runs", RUNS, *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     ) as p:
+        said = ""  # The last words of a program that ends by itself.
         for line in p.stdout:
+            said = line.split("what():")[1].strip() if "what():" in line else said
             if hit := re.search(r"^(.*?)(?:: seed (\d+))? FAILS: (.*)", line):
                 p.kill()  # It would go on to cut the failure down.
                 return f"{hit[1]}, run {int(hit[2] or 1):,}: {hit[3]}"
             if "crashed while" in line:
-                return "crashed"
+                return f"crashed: {said}"
     return None
 
 
