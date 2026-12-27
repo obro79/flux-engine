@@ -234,9 +234,9 @@ def one_exchange(rnd, *options, one=True):
             follower.hold_up(0.3)
             for n in range(8):
                 time.sleep(rnd.uniform(0.2, 0.6))
-                run.going()
                 follower.stand_still = 0.3  # As on a busy computer. Nobody may blame the exchange for that.
                 time.sleep(0.4)
+                run.still_due()
                 # One is always a long freeze. After a kill it can be back in 40 ms, and that is no stop to the judge.
                 if n != 4 and rnd.random() < 0.6:
                     over = faults.kill("exchange", rig.venue, rig.kill)
@@ -247,7 +247,7 @@ def one_exchange(rnd, *options, one=True):
                     rig.venue.send_signal(CONT)
                 over()
 
-        run, result = player.play(rig, rnd, rig.port, trouble, *options, lines=30_000, seconds=20)
+        run, result = player.play(rig, rnd, rig.port, trouble, *options, lines=30_000, seconds=40)  # 16 s, and the faults need some 7.
         follower.end(rig.dir / "seen")
         rig.venue.terminate()
         assert rig.venue.wait(20) == 0, rig.log()
@@ -262,7 +262,7 @@ def one_exchange(rnd, *options, one=True):
 def two_machines(rnd, *options, one=True, day=None):
     rig, faults = safe_rig.Rig(BUILD, "memory", proxies=False), Faults()
     try:
-        how = day(rig, rnd) if day else {"lines": 30_000, "seconds": 20}
+        how = day(rig, rnd) if day else {"lines": 30_000, "seconds": 35}  # 14 s, and the faults need some 6.
         follower = Follower(rig.lines, rig.repair)
 
         def trouble(run):
@@ -270,7 +270,7 @@ def two_machines(rnd, *options, one=True, day=None):
             for _ in range(5):
                 time.sleep(rnd.uniform(0.2, 0.6))
                 leader = rig.led_agreed()
-                run.going()
+                run.still_due()
                 if rnd.random() < 0.6:
                     over = faults.kill(f"copy{leader + 1}", rig.up[leader], lambda who=leader: rig.signal(who, KILL))
                     time.sleep(rnd.uniform(0.3, 0.6))
@@ -316,7 +316,7 @@ def two_many(rnd):
 
 
 def day_of_nasdaq(rig, rnd):
-    """A made-up day in Nasdaq's format, cut by build/day. 200 stocks, seven hours in some 9 seconds."""
+    """A made-up day in Nasdaq's format, cut by build/day. 200 stocks, seven hours in some 14 seconds."""
     day, _ = make_itch_day.make(rnd.randrange(10**6), 200, 60_000, rare=False)
     (rig.dir / "itch").write_bytes(day.out)
     cut = [BUILD / "day", "cut", "--file", rig.dir / "itch", "--out", rig.dir / "tape", "--from", "09:00"]
@@ -327,7 +327,7 @@ def day_of_nasdaq(rig, rnd):
     _, lines, trades, *_ = player.HEAD.unpack_from(tape)
     assert trades > 1000
     end = player.HEAD.size + lines * player.LINE.size
-    return {"tape": list(player.LINE.iter_unpack(tape[player.HEAD.size : end])), "speed": 2800}
+    return {"tape": list(player.LINE.iter_unpack(tape[player.HEAD.size : end])), "speed": 1800}
 
 
 def cut(rnd):
