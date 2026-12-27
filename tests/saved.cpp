@@ -328,6 +328,13 @@ void not_yet() {
   CHECK(!find(f, now, &other, 100));
   log.end = 800;
   CHECK(find(f, now, &other, 10)->at.seq == 800);
+  // It is ahead for so long that a newer one was asked for. There is none, and later this one is just right.
+  mine = {}, log.end = 700;
+  Finder late(mine, [&](const Place& p) { return log.has(p); }, true, false);
+  CHECK(!find(late, now, &other, 3000));
+  log.end = 800;
+  const auto now_right = find(late, now, &other, 3000);
+  CHECK(now_right && now_right->at.seq == 800);
   mine = {}, theirs.messages[50] ^= 1;
   Finder g(mine, [&](const Place& p) { return log.has(p); }, true, false);
   CHECK(!find(g, now, &other, 3000) && g.complaint == "the other gateway has damaged messages" && mine.kept.empty());
