@@ -155,6 +155,7 @@ int main(int argc, char** argv) try {
 
   need_files(2 * Door::kMost + 64);  // The 64 are for the log and its readers, the price lines and the doors.
   std::filesystem::create_directories(dir);
+  refuse_old_log(dir, 'V');
   auto saved = args.yes("snapshots") ? snapshot::newest(dir, 'V') : nullptr;
   // Also cuts off a half-written last record, or all from the first damage after the snapshot.
   LogWriter log(dir, 'V', u64(args.num("file-mb")) << 20, saved ? saved->at : Place{});
@@ -192,6 +193,7 @@ int main(int argc, char** argv) try {
   while (!stopping) {
     world.door.serve(spin ? 0 : until(world.alarm), take);
     if (now_ns() >= world.alarm) venue.wake(world), world.save();
+    venue.tell_gate(world);
     world.door.flush();
     world.die("after-send");
   }

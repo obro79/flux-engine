@@ -175,6 +175,7 @@ struct Player : flux::World {
   std::vector<std::vector<i64>> session;  // Of each trader: the session of every report heard.
   u64 changes = 0;
   bool good = false;
+  bool away = false, again = false;  // The second follower fell too far behind, and began again with a new book.
 
   Player(const Day& d, bool many, u64 seed) : day(d), r(seed), answered(d.lines.size() + 1), session(256) {
     run.tape = d.bytes(), run.many = many;
@@ -191,7 +192,7 @@ struct Player : flux::World {
     log.push_back(c);
   }
   void see(size_t who, const Seen& s) {
-    if (who == 0 || !run.seen[1].empty()) put(run.seen[who], s);
+    if (who == 0 || (!run.seen[1].empty() && !away)) put(run.seen[who], s);
   }
   void send(flux::NodeId to, std::string_view m) override {
     if (dead) return;
@@ -237,7 +238,8 @@ struct Player : flux::World {
     for (size_t who = 0; who < run.seen.size(); who++) see(who, {clock, changes, 0, 0, 0, 0, 0, now_good ? Good : NotGood, 0, 0, 0, 0});
   }
   void join() {
-    if (run.seen.empty() || !run.seen[1].empty()) return;
+    if (run.seen.empty() || (!run.seen[1].empty() && !away)) return;
+    away = false;
     std::string levels;
     u32 n = 0;
     venue->book().each_level_from(0, [&](u16 stock, u8 side, u32 price, u64 qty, u32 orders) { return put(levels, Seen{clock, changes, 0, qty, price, orders, stock, PictureLevel, 0, side, 0, 0}), n++, true; });
@@ -305,7 +307,9 @@ struct Player : flux::World {
       }
       clock += i64(r.below(4)) * 100'000;
       venue->wake(*this);
-      if (n > lines / 2) join();
+      if (n > lines / 2 && !away) join();
+      if (n > lines / 3 * 2 && !again && !run.seen.empty() && !run.seen[1].empty()) see(1, {clock, changes, 0, 0, 0, 0, 0, NotGood, 0, 0, 0, 0}), away = again = true;
+      if (n > lines / 4 * 3) join();
     }
     for (auto& c : log) run.log.push_back(logged(c));
     run.copy = run.log;

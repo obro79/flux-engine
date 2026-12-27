@@ -197,9 +197,9 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         const Pack kind = Pack(a % 5);
         if (b & 8) h.session = 1, h.first = 1 + h.first % 16;
         else if (b & 4) h.session = e.session.name, h.asked = x.asked;  // Or it would nearly always be thrown away.
-        h.magic = kPacketMagic, h.kind = kind, h.count = b % 4, h.crc = packet_crc(h, body);
+        h.magic = kPacketMagic, h.kind = kind, h.count = b % 4, seal(h, body);
         x.receive(x, from, std::string(bytes(h)) + body);
-        if (kind >= Pack::AskRange) h.count = in.number(), h.crc = packet_crc(h, "");  // A question has a count, but nothing follows it.
+        if (kind >= Pack::AskRange) h.count = in.number(), seal(h, "");  // A question has a count, but nothing follows it.
         repairer.question(std::string(bytes(h)) + body);
       }
     }

@@ -79,6 +79,10 @@ class Tape:
         return most, len(traders)
 
 
+# When there is trading in the day of make_itch_day. In between it is quiet, and a fault there would show nothing.
+BUSY = (("09:32", "09:58"), ("10:21", "10:58"), ("11:07", "12:58"), ("13:31", "15:48"))
+
+
 def many_stocks(path, build, seed, stocks):
     """A made-up day in Nasdaq's own file format, and build/day cuts 9:30 to 16:00 out of it. It has everything
     that such a file has: orders that wait at the start, cancels in part, replaces, halts."""

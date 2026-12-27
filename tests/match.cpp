@@ -19,14 +19,15 @@ using namespace flux;
 // Counts every allocation in the program, so "no allocation once warm" is
 // checked and not just claimed.
 static u64 allocations = 0;
-void* operator new(size_t n) {
+// Not inline: gcc 13 sees only one half of a pair then, and warns that the other half does not fit.
+[[gnu::noinline]] void* operator new(size_t n) {
   allocations++;
   if (void* p = malloc(n)) return p;
   throw std::bad_alloc();
 }
 void* operator new(size_t n, const std::nothrow_t&) noexcept { return allocations++, malloc(n); }  // std::stable_sort on Linux.
-void operator delete(void* p) noexcept { free(p); }
-void operator delete(void* p, size_t) noexcept { free(p); }
+[[gnu::noinline]] void operator delete(void* p) noexcept { free(p); }
+[[gnu::noinline]] void operator delete(void* p, size_t) noexcept { free(p); }
 
 #define CHECK(x) \
   do { \
@@ -438,18 +439,18 @@ struct Quoting {
   }
 };
 
-// A trader picks ids that would all be in one chain if no secret were mixed in.
-// Looking for one more must not walk past all of them.
-void chosen_ids() {
+// A trader picks ids that would all be in one chain if no secret were mixed in, or, close
+// together, only a small one. Looking for one more must not walk past all of them.
+void chosen_ids(int apart) {
   Orders orders(1 << 16);  // As many chains.
   u64 back = 1;
   while (back * 0x9E3779B97F4A7C15u != 1) back *= 2 - back * 0x9E3779B97F4A7C15u;  // Undoes the first step.
   auto key = [&](u64 n) { return (n ^ n >> 32) * back; };                          // The first step makes n of it.
-  for (u64 n = 1; n <= 30'000; n++) orders.insert(key(n << 16));  // Times 1 instead of the secret, all below 2^48: chain 0.
+  for (u64 n = 1; n <= 30'000; n++) orders.insert(key(n << apart));  // Below 2^48 after the secret, all are in chain 0. Times 1 they are, and close ones also times 2^32.
   i64 best = 1'000'000'000;
   for (int i = 0; i < 100; i++) {
     const i64 before = now_ns();
-    CHECK(orders.find(key(30'001 << 16)) == 0);
+    CHECK(orders.find(key(30'001ull << apart)) == 0);
     best = std::min(best, now_ns() - before);
   }
   CHECK(best < 3'000);  // Walking past 30,000 takes several times as long.
@@ -715,7 +716,7 @@ int main(int argc, char** argv) {
   u64 millions = argc > 1 ? strtoull(argv[1], nullptr, 10) : 4, seed = argc > 2 ? strtoull(argv[2], nullptr, 10) : 1;
   by_hand();
   huge_orders(seed);
-  chosen_ids();
+  chosen_ids(16), chosen_ids(0);
   carried(seed), copied(seed), in_pieces(seed);
   full_house();
   compare(millions * 500'000, seed, 1024, 8, 24);          // Busy and tight, few traders: many own-order meetings.

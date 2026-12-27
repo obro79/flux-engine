@@ -37,11 +37,16 @@ struct User {
 //
 //   stock 1 AAPL                     The exchange's number for a stock, and its name.
 //   account MEMBR1 secret 7 FRMA     User name, password, trader, firm. One account for each trader.
-//   end-of-day                       When this line is there the day ends, and can not begin again.
+//   end-of-day                       When this line is there the day ends. The next one needs new folders, for the exchange too.
 //
 // It is read at the start and at every SIGHUP. Stocks and accounts can be added during the
 // day. The log keeps the names, but never a password. If a line for an account goes or
-// changes, everybody has to log in again. Its orders stay.
+// changes, everybody has to log in again.
+//
+// The log remembers an account all day, also when its line is gone. So its firm and its user name can not
+// go to another trader before the next day. Its orders stay in the book: the other machine may have
+// an older setup, and orders must not go because of that. Whoever wants them gone puts the line back
+// with a new password, logs in, and sends a mass cancel.
 struct Setup {
   std::map<u16, std::string> stocks;
   std::map<u16, User> users;
@@ -71,7 +76,6 @@ struct Setup {
         must(n && *n && *n < end, "a number that is not there");
         return u16(*n);
       };
-      auto plain = [&](const std::string& t, size_t most) { return t.size() <= most && std::all_of(t.begin(), t.end(), [](char c) { return c > ' ' && c <= '~' && !(c >= 'a' && c <= 'z'); }); };
       if (w.empty()) continue;
       if (w[0] == "stock" && w.size() == 3) {
         must(plain(w[2], 8), "a stock has up to 8 letters, none of them small");
@@ -103,7 +107,7 @@ class Gate {
     i64 linger = 10'000'000'000;    // From the end of the day to the end of the session, to come back for what one missed.
     soup::Times soup;
   };
-  static constexpr u64 kOnTheWay = 1000;  // Commands that are not in the log yet. With more, nobody is listened to.
+  static constexpr u64 kOnTheWay = 4000;  // Commands that are not in the log yet. With more, nobody is listened to.
   static constexpr u64 kAgain = 1000;     // Messages that a new leader sends once more on the lines.
   static constexpr size_t kLongest = 512;  // Bytes. No message of OUCH with every option once is that long.
   using Send = std::function<void(std::string_view packet)>;  // On lines A and B.
@@ -127,7 +131,7 @@ class Gate {
   // ---- The log.
   void follow(const Command& c, std::string_view tails) {
     edge_.follow(c, tails);
-    if (from_outside(c) && edge_.newest().gate == name_ && edge_.newest().n > logged_) logged_ = edge_.newest().n, moved_ = now_;
+    if (from_outside(c) && edge_.newest().gate == name_ && edge_.newest().n > logged_ && edge_.newest().n <= said_) logged_ = edge_.newest().n, moved_ = now_;
   }
   // There was nothing more to read.
   void at_end(i64 now) {
@@ -213,7 +217,7 @@ class Gate {
   // ---- Often: after everything above, and some times in each ping.
   // `midnight` gives the one before a time, in New York. Both in nanoseconds since 1970.
   template <class Midnight>
-  void tick(i64 now, i64 wall, Midnight midnight, const Send& send) {
+  void tick(i64 now, i64 wall, Midnight midnight) {
     now_ = now;
     if (connected_ && (now - heard_ > times_.give_up || (welcome_ && now - sure_ > times_.give_up) || (said_ > logged_ && now - moved_ > times_.give_up))) exchange_lost();
     if (connected_ && now - pinged_ >= times_.ping) ping(now);
@@ -226,6 +230,9 @@ class Gate {
       for (auto& [trader, a] : edge_.accounts()) a.stream->end();
     }
     for (auto& [id, c] : clients_) c->tick(now);
+  }
+  // The prices, right after tick(). Orders and answers go first: those are one send, and this is two for each packet.
+  void publish(i64 now, const Send& send) {
     if (ready_ && edge_.begun()) lines(now, send);
   }
   // Anybody may ask, and either machine answers. True if there is an answer.
@@ -287,7 +294,13 @@ class Gate {
     Command c{};
     c.magic = kOutsideMagic;
     auto put = [&](Act act, std::string_view text) { c.act = act, say(c, wall, text); };
-    if (edge_.over()) return;
+    if (edge_.over()) {
+      if (!setup_.end) complaints_.push_back("the day in this log is over, and no other can begin in it. The next day needs new folders, for the exchange too");
+      return;
+    }
+    // One of two clocks is wrong, and the log does not say which. Time does not go back, so it stands still.
+    if (const i64 ahead = edge_.last() - wall; edge_.begun() && ahead > 1'000'000'000)
+      complaints_.push_back("the newest message is from " + std::to_string(ahead / 1'000'000'000) + " s after what this machine's clock says. All messages have that time until the clock is there");
     if (!edge_.begun()) {
       // The name is new each time: it is the time, in microseconds, in digits from 0 to Z.
       DayText d{midnight(wall), {}, {}};
@@ -309,10 +322,17 @@ class Gate {
         if (a->user != u.login.user || a->firm != u.firm) complaints_.push_back("trader " + std::to_string(trader) + " can not be " + u.login.user + " today: the log has another name or firm for it");
         continue;
       }
-      if (edge_.book().waiting(trader)) complaints_.push_back("trader " + std::to_string(trader) + " has orders in the exchange's own format, so it can not be an account");
+      if (auto* a = edge_.find(u.login.user, u.firm)) {
+        complaints_.push_back("trader " + std::to_string(trader) + " can not be " + u.login.user + " of " + u.firm + " today: the log has trader " + std::to_string(a->trader) + " as " + a->user + " of " + a->firm);
+        continue;
+      }
+      if (edge_.book().waiting(trader) && !edge_.is_outside(trader)) complaints_.push_back("trader " + std::to_string(trader) + " has orders in the exchange's own format, so it can not be an account");
       c.trader = trader, put(Act::Account, soup::pad_right(u.login.user, sizeof(AccountText::user)) + soup::pad_right(u.firm, sizeof(AccountText::firm)));
     }
     c.trader = 0;
+    for (auto& [trader, a] : edge_.accounts())
+      if (const u32 n = edge_.book().waiting(trader); n && !setup_.users.contains(trader))
+        complaints_.push_back(a.user + " is not in the setup any more, and has " + std::to_string(n) + " orders that wait. To cancel them put its line back, with a new password");
     if (!edge_.opened()) put(Act::OpenDay, "");
     if (setup_.end) put(Act::EndDay, "");
   }

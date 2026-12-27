@@ -214,14 +214,14 @@ inline std::shared_ptr<const Saved> newest(const std::string& dir, char name, u6
 
 // Deletes log files before this one, oldest first. The last `keep` bytes of them stay for programs
 // that read the log from outside, such as nasdaq_gate. One that died can not fill the disk.
-inline void delete_logs(const std::string& dir, char name, u64 before, u64 keep, const Step& step) {
+inline void delete_logs(const std::string& dir, char name, u64 before, u64 keep, const std::function<void(const std::string& path)>& remove) {
   std::vector<std::pair<u64, u64>> old;
   u64 bytes = 0;
   for (u64 file : log_files(dir, name))
     if (file < before) old.push_back({file, std::filesystem::file_size(log_path(dir, name, file))}), bytes += old.back().second;
   for (auto [file, size] : old) {
     if (bytes <= keep) return;
-    std::filesystem::remove(log_path(dir, name, file)), bytes -= size, step("log-deleted");
+    remove(log_path(dir, name, file)), bytes -= size;
   }
 }
 // Steps 4 and 5. `kept` are the places of the last two, older first. An older one
@@ -237,7 +237,7 @@ inline void delete_old(const std::string& dir, char name, const std::array<Place
   }
   for (u64 seq : all(dir, name))
     if (seq != kept[0].seq && seq != kept[1].seq) std::filesystem::remove(path_of(dir, name, seq)), step("snapshot-deleted");
-  if (logs) delete_logs(dir, name, std::min(kept[0].file, read), keep, step);
+  if (logs) delete_logs(dir, name, std::min(kept[0].file, read), keep, [&](const std::string& path) { std::filesystem::remove(path), step("log-deleted"); });
 }
 
 struct Choice {

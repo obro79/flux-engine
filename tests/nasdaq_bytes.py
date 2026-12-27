@@ -53,6 +53,7 @@ ITCH = {
 }  # fmt: skip
 TEXT = {"event", "side", "sym", "tif", "disp", "cap", "sweep", "cross", "state", "cl", "liq", "aiq", "firm", "cat", "fin", "only", "kind", "sub", "auth", "short", "ipo", "luld", "etp", "inv", "kept"}
 MARKET = 0x7FFFFFFF, 2_000_000_000
+LOCATED = [b"Y"] * 6 + [b"N"] * 3 + [b"y", b" ", b"\0"]  # Option 25. The last three are not in the document.
 
 
 def field(name, raw, code):
@@ -143,6 +144,8 @@ class Client:
                 assert not body
                 self.over, self.s = True, None
                 return
+            elif kind == b"+":  # A Debug packet, which the exchange may send at any time. Ours does it for what it ignores.
+                assert any(k[-1] == "M" and not all(map(located, v)) for k, v in self.asked.items()), body
             else:
                 assert kind == b"H" and not body, (kind, body)
         if time.monotonic() - self.beat > 0.8:
@@ -177,13 +180,13 @@ class Client:
             f["n"] = self.last[channel]
         if kind == "O":
             f |= dict(side=r.choice("BBSTE"), sym=r.choice([*rig.STOCKS.values()] * 9 + ["NOPE"]).ljust(8), cap=r.choice("APRO"), sweep=r.choice("N" * 40 + "Y"), cross=r.choice("N" * 40 + "O"))
-            for tag, value in (12, b"P"), (24, struct.pack(">H", r.randrange(3))), (25, b"Y"), (29, b"W"), (4, b"N"), (2, self.firm.encode()), (3, bytes(4)), (6, b"L"), (30, b"**"):
-                if r.random() < 0.12:
+            for tag, value in (12, b"P"), (24, struct.pack(">H", r.randrange(3))), (25, r.choice(LOCATED)), (29, b"W"), (4, b"N"), (2, self.firm.encode()), (3, bytes(4)), (6, b"L"), (30, b"**"):
+                if r.random() < (0.5 if tag == 24 else 0.12):
                     options.append((tag, value))
             m = struct.pack(">cIcI8sQccccc14s", b"O", f["n"], f["side"].encode(), qty, f["sym"].encode(), price, tif.encode(), disp.encode(), f["cap"].encode(), f["sweep"].encode(), f["cross"].encode(), f["cl"].encode())
         elif kind == "U":
-            for tag, value in (12, b"P"), (29, b"*"), (27, r.choice([b"S", b"T", b"E", b"B"])), (3, bytes(4)):
-                if r.random() < 0.1:
+            for tag, value in (12, b"P"), (29, b"*"), (25, r.choice(LOCATED)), (27, r.choice([b"S", b"T", b"E", b"B"])), (3, bytes(4)):
+                if r.random() < (0.4 if tag == 27 else 0.1):
                     options.append((tag, value))
             f |= dict(old=old)
             m = struct.pack(">cIIIQccc14s", b"U", old, f["n"], qty, price, tif.encode(), disp.encode(), b"N", f["cl"].encode())
@@ -192,14 +195,14 @@ class Client:
             m = struct.pack(">cII", b"X", old, f["qty"])
         elif kind == "M":
             if r.random() < 0.3:
-                options += [(25, b"Y"), (26, b"BRKR")]
+                options += [(25, r.choice(LOCATED)), (26, b"BRKR")]
             f |= dict(n=old, side=r.choice("BSTE"), qty=r.randrange(200))
             m = struct.pack(">cIcI", b"M", old, f["side"].encode(), f["qty"])
         elif kind == "C":
             if r.random() < 0.5:
                 options.append((24, struct.pack(">H", r.randrange(3))))
             if r.random() < 0.3:
-                options.append((27, r.choice([b"B", b"S", b"T"])))
+                options.append((27, r.choice([b"B", b"S", b"T", b"E"])))
             f |= dict(sym=r.choice(["", "AAPL", "MSFT"]).ljust(8), firm=self.firm)
             m = struct.pack(">cI4s8s", b"C", f["n"], self.firm.encode(), f["sym"].encode())
         elif kind in "DE":
@@ -220,6 +223,11 @@ class Client:
         self.write(m)
 
 
+def located(f):
+    """Whether option 25 is one of the two that there are. If not, an order is refused, and a modify is ignored."""
+    return f["options"].get(25, b"N") in (b"Y", b"N")
+
+
 def cost_of_refusal(f, blocked):
     """The reject codes that this order can get. Every one is in the documents' list."""
     all_ = set()
@@ -228,6 +236,7 @@ def cost_of_refusal(f, blocked):
     if f["tif"] in "56": all_.add(0x0F)
     if f["tif"] == "E": all_.add(0x2E)
     if f["options"].get(12) == b"P" and (f["tif"] == "3" or f["price"] in MARKET): all_.add(0x0F)
+    if not located(f): all_.add(0x0F)
     if f.get("sweep") == "Y": all_.add(0x08)
     if f.get("cross", "N") != "N": all_.add(0x14)
     if f.get("sym") == "NOPE    ": all_.add(0x17)
@@ -245,7 +254,7 @@ class Check:
 
     def account(self, c):
         """Works out what this account's orders are now, and stops at the first field that can not be."""
-        orders, t, blocked, over, used = {}, 0, False, False, collections.Counter()
+        orders, t, blocked, over, used, going = {}, 0, False, False, collections.Counter(), set()
         replaced = {(q["channel"], q["old"]) for q in (v[1] for k, v in c.asked.items() if len(k) == 2 and k[1] != "Q") if q["kind"] == "U"}
         for i, m in enumerate(c.heard):
             f = read_ouch(m)
@@ -263,6 +272,8 @@ class Check:
             key = channel, f["n"]
             others = {k: v for k, v in f["options"].items() if k != 28}
             o = orders.get(key)
+            # Behind the answer to a mass cancel come those that it takes, and nothing else before the last of them.
+            assert not going or code == "C" and key in going and (f["why"], f["t"]) == ("U", went), (where, going)
             if code in "AUJXGK":  # These use up a number, and it has to be a higher one.
                 assert f["n"] > used[channel], where
                 used[channel] = f["n"]
@@ -292,13 +303,16 @@ class Check:
                 orders[key] = self.refs[f["ref"]] = new
             elif code == "J":
                 q = c.asked[key][1]
-                reasons = {0x15} if q["kind"] == "U" else {0x02} if over else cost_of_refusal(q, blocked)
+                reasons = {0x15} if q["kind"] == "U" else cost_of_refusal(q, False) or {0x02} if over else cost_of_refusal(q, blocked)
                 assert q["kind"] in "OU" and f["cl"] == q["cl"] and f["why"] in reasons and not others, (where, q)
                 assert q["kind"] == "O" or blocked, where
             elif code in "XGK":
                 q = c.asked[key][1]
                 assert q["kind"] == {"X": "C", "G": "D", "K": "E"}[code] and f["firm"] == q["firm"] and others == {k: v for k, v in q["options"].items() if k != 28}, (where, q)
                 assert code != "X" or f["sym"] == q["sym"], where
+                if code == "X":
+                    going, went = {k for k, w in orders.items() if w["open"] and self.meant(q, w)}, t
+                    self.count["mass cancels of a group"] += 24 in q["options"] and len(going)
                 blocked = code == "G" or blocked and code != "K"
             elif code == "Q":
                 assert (channel, "Q") in c.asked, where
@@ -331,19 +345,27 @@ class Check:
                         assert not o["open"], where
                     if f["why"] == "U":
                         asks = c.asked.get((*key, "X"), [])
-                        assert any(q["qty"] == max(0, o["traded"] + o["open"]) or q["qty"] <= o["traded"] and not o["open"] for q in asks) or not o["open"] and self.count["OUCH X"], (where, o)
+                        assert any(q["qty"] == max(0, o["traded"] + o["open"]) or q["qty"] <= o["traded"] and not o["open"] for q in asks) or not o["open"] and key in going, (where, o)
+                        going.discard(key)
                     self.moves[o["ref"]].append((t, "less", f["qty"]))
                 elif code == "M":
-                    asks = [q for q in c.asked.get((*key, "M"), []) if q["side"] == f["side"] and {k: v for k, v in q["options"].items() if k != 28} == others]
+                    asks = [q for q in c.asked.get((*key, "M"), []) if q["side"] == f["side"] and located(q) and {k: v for k, v in q["options"].items() if k != 28} == others]
                     assert (f["side"] == "B") == (o["side"] == "B") and any(f["qty"] == max(0, q["qty"] - o["traded"]) for q in asks), (where, o, asks)
                     if f["qty"] != o["open"]:
                         self.moves[o["ref"]].append((t, "less", o["open"] - f["qty"]))
                     o["open"], o["side"] = f["qty"], f["side"]
+        assert not going, f"{c.user}: a mass cancel left {going}"
         for o in orders.values():
             assert not o["open"] or o["tif"] == "0" and o["price"] not in MARKET, f"it should not wait: {o}"
             if o["open"]:
                 self.live[o["ref"]] = o
         assert not over or not any(o["open"] for o in orders.values()), f"{c.user}: an order outlived the day"
+
+    @staticmethod
+    def meant(q, o):
+        """Whether this mass cancel takes this order. Its group is that of the first order of its chain, its side the newest one."""
+        group, side = q["options"].get(24), q["options"].get(27)
+        return q["sym"] in (o["sym"], " " * 8) and group in (None, o["group"]) and side in (None, o["side"].encode())
 
     def public(self, messages):
         """The public stream against what the owners were told."""

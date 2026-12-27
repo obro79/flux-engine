@@ -71,7 +71,8 @@
 // remember. But if the copy that forgot decides an election before it was filled up again,
 // what was released may be gone, and there may even be two leaders in one term. Nobody can
 // prevent that. So each message of a leader carries a running checksum of its log. A copy
-// whose log differs under the same number and term stops and says so.
+// whose log differs under the same number and term stops and says so. And so does one that is
+// asked to replace what it has released, by other records or by a snapshot of them.
 //
 // This file only decides. It has no sockets, files, threads or clocks.
 #pragma once
@@ -80,6 +81,7 @@
 namespace flux::pair {
 inline constexpr u64 kReaderWindow = 8192;  // Records sent to a reader that it has not yet acknowledged.
 
+inline constexpr const char* kReplaced = "asked to replace a released record. A disk has forgotten something that it had confirmed, and the other copy went on without it. Nobody can say which of the two logs should count";
 inline constexpr const char* kForgot = "two leaders in one term. A disk has forgotten a vote that it had confirmed, and the two logs may differ";
 
 struct Config {
@@ -121,6 +123,9 @@ class Pair : public Node {
   u64 newest_from(NodeId client) const { return log_.newest_from(client); }  // Its last record here, released or not.
   std::string take_refusal() { return std::exchange(refused_, {}); }  // A client record it would not take, and why.
 
+  // For a program that stores the released records too, right after start(). So it may know that more
+  // were released than anybody has told this node yet. Those may never be replaced.
+  void known_released(u64 seq) { released_ = std::max(released_, std::min(seq, last())); }
   // Puts record `n` of a client into the log. Only a leader takes one, and each
   // client's records in order, once. False if it was not taken. Clients get here by
   // message. A program in the same Node may call it, and after each call to the pair
@@ -141,7 +146,7 @@ class Pair : public Node {
   // released, and World::keep() has it under that number.
   void have_snapshot(World& w, u64 seq, u64 size, u32 sum) {
     if (seq > released_ || seq < log_.begin()) throw std::logic_error("a snapshot of records that are not final, or long forgotten");
-    seals_.push_back({seq, log_.term_at(seq), size, sum, log_.sum_at(seq), 0});
+    seals_.push_back({seq, log_.term_at(seq), size, sum, log_.sum_at(seq), 0, 0});
     if (seals_.size() > 2) seals_.erase(seals_.begin());
     store(w, stored_form(kSeal, bytes_of(seals_.back())));
     flush(w);
@@ -425,20 +430,19 @@ class Pair : public Node {
     if (state_.blank && m.blank == state_.blank && m.note.only == kNobody) state_.blank = 0, save(w);  // Refilled.
     reply.note = state_.note;
     reply.blank = state_.blank;
-    // What we have forgotten was released, so this leader has the same there.
-    reply.yes = me_ == kWitness || m.seq < log_.begin() || log_.has(m.seq, m.seq_term);
+    reply.yes = me_ == kWitness || log_.had(m.seq, m.seq_term);
+    if (!reply.yes && m.seq < log_.begin()) throw std::logic_error(kReplaced);  // What we have forgotten was released.
     if (me_ != kWitness && reply.yes) {
       if (m.seq >= log_.begin() && log_.sum_at(m.seq) != m.sum) throw std::logic_error(kForgot);
       reply.seq = m.seq;
       each_entry(body, [&](const EntryHead& h, std::string_view data) {
         u64 seq = ++reply.seq;
-        if (seq < log_.begin()) return;  // Already have it, and forgot it.
-        if (log_.has(seq, h.term)) {     // Already have it.
+        if (log_.had(seq, h.term)) {  // Already have it.
           if (seq > log_.begin() && log_.at(seq).data != data) throw std::logic_error(kForgot);
           return;
         }
         // Ours differs, so it came from a dead leader and was never released.
-        if (seq <= released_) throw std::logic_error("asked to replace a released record");
+        if (seq <= released_) throw std::logic_error(kReplaced);
         log_.cut(seq);
         durable_ = std::min(durable_, last());
         put(w, h, data);
@@ -457,8 +461,9 @@ class Pair : public Node {
   // a piece at a time. A piece was lost if it answers something that was asked later.
   void begin_to_give() {
     if (seals_.empty() || (giving_.seal.seq && giving_.seal.seq >= log_.begin())) return;  // Nothing to give, or at work on it.
-    giving_ = {seals_.back(), log_.newest_at(seals_.back().seq), 0, 0};
-    giving_.seal.clients = giving_.clients.size();
+    const u64 seq = seals_.back().seq;
+    giving_ = {seals_.back(), log_.newest_at(seq), log_.reigns_to(seq), 0, 0};
+    giving_.seal.clients = u32(giving_.clients.size()), giving_.seal.reigns = u32(giving_.reigns.size());
   }
   bool can_give() const { return giving_.seal.seq && answered_ >= giving_.asked; }
   void give(World& w) {
@@ -471,6 +476,7 @@ class Pair : public Node {
     m.asked = giving_.asked = asked_ = std::max(asked_ + 1, u64(w.now()));
     std::string body(bytes_of(Piece{giving_.seal, giving_.from}));
     for (auto& c : giving_.clients) body += bytes_of(c);
+    for (auto& r : giving_.reigns) body += bytes_of(r);
     say(w, other_, m, body.append(bytes));
   }
   void got(const Msg& m) {
@@ -487,9 +493,12 @@ class Pair : public Node {
     heard_leader_ = w.now();
     be_patient(w);
     const Piece p = take<Piece>(body);
-    if (p.seal.seq != m.seq || p.seal.term != m.seq_term || body.size() / sizeof(Newest) < p.seal.clients) return;
-    const auto clients = take_list<Newest>(body, u32(p.seal.clients));
-    const bool have = m.seq < log_.begin() || log_.has(m.seq, m.seq_term);  // Rule 9. A late piece must not take away what came after it.
+    if (p.seal.seq != m.seq || p.seal.term != m.seq_term || body.size() < p.seal.clients * sizeof(Newest) + p.seal.reigns * sizeof(Reign)) return;
+    const auto clients = take_list<Newest>(body, p.seal.clients);
+    const auto reigns = take_list<Reign>(body, p.seal.reigns);
+    // It takes the place of all that we have, so what we had released has to be in it.
+    if (!log_.same_to(std::min(released_, m.seq), reigns)) throw std::logic_error(kReplaced);
+    const bool have = log_.had(m.seq, m.seq_term);  // Rule 9. A late piece must not take away what came after it.
     if (have && m.seq >= log_.begin() && log_.sum_at(m.seq) != p.seal.log) throw std::logic_error(kForgot);
     bool whole = false;
     if (!have) {
@@ -507,7 +516,7 @@ class Pair : public Node {
     say(w, from, reply);  // No promise, only what to send next. What counts is what we confirm after the start.
     if (!whole) return;
     w.keep(m.seq, coming_.bytes);
-    log_.begin_at(m.seq, m.seq_term, p.seal.log, clients);
+    log_.begin_at(m.seq, m.seq_term, p.seal.log, clients, reigns);
     seals_ = {p.seal};
     new_part(w, m.seq);
     flush(w);
@@ -534,8 +543,10 @@ class Pair : public Node {
   // Whoever has this part and a snapshot of all up to `seq` or further needs nothing from before.
   void new_part(World& w, u64 seq) {
     const auto clients = log_.newest_at(seq);
-    std::string all(bytes_of(Part{state_, seq, log_.term_at(seq), log_.sum_at(seq), u32(clients.size()), u32(seals_.size()), 0}));
+    const auto reigns = log_.reigns_to(seq);
+    std::string all(bytes_of(Part{state_, seq, log_.term_at(seq), log_.sum_at(seq), u32(clients.size()), u32(seals_.size()), u32(reigns.size())}));
     for (auto& c : clients) all += bytes_of(c);
+    for (auto& r : reigns) all += bytes_of(r);
     for (auto& s : seals_) all += bytes_of(s);
     for (u64 i = seq + 1; i <= last(); i++) log_.add_to(all, i);
     all = stored_form(kPart, all);
@@ -558,10 +569,13 @@ class Pair : public Node {
   void read_part(std::string_view body) {
     const auto p = take<Part>(body);
     const auto clients = take_list<Newest>(body, p.clients);
+    const auto reigns = take_list<Reign>(body, p.reigns);
+    // Its layout is the same but for that. Without the list a snapshot would seem to replace what we released.
+    if (p.seq && reigns.empty()) throw std::runtime_error("this journal is from an older version, which did not note who led. Begin with new folders on both machines");
     state_ = p.state;
     seals_ = take_list<Seal>(body, p.seals);
     if (parts_.empty()) parts_.push_back(0);
-    if (!log_.has(p.seq, p.term)) log_.begin_at(p.seq, p.term, p.log, clients), parts_.clear();
+    if (!log_.has(p.seq, p.term)) log_.begin_at(p.seq, p.term, p.log, clients, reigns), parts_.clear();
     if (p.seq < last()) log_.cut(p.seq + 1);
     parts_.push_back(p.seq), part_size_ = 0;
     released_ = p.seq;  // A part never begins before that. So nobody can have us replace it.
@@ -668,6 +682,7 @@ class Pair : public Node {
   struct {
     Seal seal;
     std::vector<Newest> clients;
+    std::vector<Reign> reigns;
     u64 from, asked;  // The next byte to send, and the number of the message with the last ones.
   } giving_{};  // The snapshot that the other copy gets from us, if it needs one.
   bool agreed_ = false;  // The witness has stored the current note.

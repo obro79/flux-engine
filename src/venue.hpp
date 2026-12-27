@@ -120,6 +120,7 @@ class VenueNode : public Node {
   Session session_;
   i64 beat_ = 0;
   i64 newest_t_ = 0;  // The highest time on any command.
+  bool gate_waits_ = false;  // Something has happened, and nasdaq_gate was not told.
   NodeId gate_ = 0;   // The connection of nasdaq_gate, or 0,
   u64 gate_name_ = 0;  // and which one it is. A later one has a higher name.
   std::string packet_;
@@ -208,6 +209,7 @@ class VenueNode : public Node {
   // A command is in the log for good, so now it happens. Results leave in wake().
   void happened(World& w, const Command& c) {
     apply(c, true);
+    gate_waits_ = true;
     Trader& t = trader_[c.trader];
     if (t.asks && c.t == t.login) VenueNode::receive(w, std::exchange(t.asks, 0), bytes(c));  // Its login can be answered now.
     w.wake_at(w.now());
@@ -319,9 +321,11 @@ class VenueNode : public Node {
       if (t.waiting) waiting_[left++] = who;
     }
     waiting_.resize(left);
+    // Whoever has only the first of several packets has old prices from the next change on.
     for (size_t at = 0; at < md_.size(); at += kMdPerPacket) {
-      u32 n = u32(std::min<size_t>(kMdPerPacket, md_.size() - at));
-      write_packet(packet_, Pack::Data, session_, sure, md_first_ + at, &md_[at], n);
+      const size_t end = std::min<size_t>(at + kMdPerPacket, md_.size());
+      const i64 fresh = end < md_.size() ? std::min(sure, md_[end].t) : sure;
+      write_packet(packet_, Pack::Data, session_, fresh, md_first_ + at, &md_[at], u32(end - at));
       w.send(kLineA, packet_), w.send(kLineB, packet_);
     }
     md_first_ += md_.size();
@@ -332,6 +336,11 @@ class VenueNode : public Node {
       beat_ = now + kBeat;
     }
     w.wake_at(left ? now : beat_);
+  }
+  // For whoever writes the log that nasdaq_gate reads, once all that has happened is in there. Then it need
+  // not look again and again. It is what a Gate command gets too, so to miss one does no harm.
+  void tell_gate(World& w) {
+    if (std::exchange(gate_waits_, false) && gate_) tell(w, gate_, 0, What::Welcome, Why::None, sure_at(w));
   }
   i64 session() const { return session_.name; }
   u64 changes() const { return md_first_ - 1 + md_.size(); }
@@ -410,7 +419,7 @@ class RepairNode : public Node {
       write_packet(packet_, Pack::Heartbeat, session_, w.now(), last_ + 1, nullptr, 0, ask.sent);
       return w.send(from, packet_);
     }
-    u32 n = u32(std::min<u64>(std::min(ask.count, kMaxAsk), last_ - ask.first + 1));
+    u32 n = u32(std::min<u64>(std::min<u32>(ask.count, kMaxAsk), last_ - ask.first + 1));
     answer_.clear();
     for (u32 i = 0; i < n; i++) answer_.push_back(kept_[(ask.first + i) & (kept_.size() - 1)]);
     write_packet(packet_, Pack::Data, session_, w.now(), ask.first, answer_.data(), n, ask.sent);

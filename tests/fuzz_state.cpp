@@ -141,7 +141,8 @@ std::string live(const Made& made, PretendDisk& disk, const Beginning& b, Input 
   gate.exchange_opened(now, 5);
   u64 packets = 0;
   auto tick = [&] {
-    gate.tick(now += 60'000'000, 40'000 * kSecond, [](i64) { return i64(0); }, [&](std::string_view p) {
+    gate.tick(now += 60'000'000, 40'000 * kSecond, [](i64) { return i64(0); });
+    gate.publish(now, [&](std::string_view p) {
       mold::Header h;
       MUST(mold::read_header(p, h) && packets++ < 100'000);
     });
@@ -162,10 +163,15 @@ std::string live(const Made& made, PretendDisk& disk, const Beginning& b, Input 
         soup::put(login, soup::LoginRequest{"USER" + std::to_string(id), std::string(1, char('a' + id - 1)), "", 1});
         gate.client_said(id, now, 40'000 * kSecond, login);
       }
-    for (int i = 0; i < 3; i++) {
+    int more = 3;
+    for (int i = 0; more; i++, more--) {
+      MUST(i < 1000);
       tick();
       for (u32 id = 1; id <= 4; id++)
-        if (auto* c = gate.client(id)) c->sent(now, c->output().size());
+        if (auto* c = gate.client(id)) {
+          c->sent(now, c->output().size());
+          if (c->behind()) more = 3;  // It gets one piece after the other.
+        }
     }
     for (u32 id = 1; id <= 4; id++) gate.client_closed(id);
     std::string answer;

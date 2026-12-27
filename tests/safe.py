@@ -33,6 +33,7 @@ import zlib
 from pathlib import Path
 
 import pair
+import reference
 import venue
 from safe_rig import CONT, KILL, STOP, Rig, Trader
 
@@ -108,6 +109,7 @@ def stocks(rig, rnd, times=5):
 def version_1(rig, rnd):
     """Both machines are started again with journals from before there were stocks. They say so and stop, and do
     not go on as if the old commands meant something else."""
+    said = lambda i: (rig.dir / f"stderr{i}").read_text()  # noqa: E731
     rig.trade(rnd, 1)
     rig.rest(0.5)
     for i in range(3):
@@ -126,8 +128,25 @@ def version_1(rig, rnd):
             at += 16 + size
         path.write_bytes(made)
         rig.start(i)
-        assert rig.up[i].wait(10) == 1 and "this log is from before there were stocks" in rig.log(), rig.log()
+        assert rig.up[i].wait(10) == 1 and "this log is from before there were stocks" in said(i), rig.log()
         assert path.read_bytes() == made, "it changed a journal that it can not read"
+    # Without syncs, and the computer was restarted. Such a journal is put aside and a blank one begun, so
+    # nobody would ever read it. The released log says it as well.
+    rig.store = "memory"
+    for i in range(2):
+        folder = rig.dir / str(i)
+        records = [reference.record(venue.old_command(r[-1]), *r[:7]) for r in reference.records(folder, "R")]
+        for f in folder.glob("R-*.log"):
+            f.unlink()
+        (folder / "R-00000001.log").write_bytes(b"".join(records) + bytes(1 << 20))
+        (folder / "not-synced").write_text("1")
+        rig.computer_restarted(i)
+        everything = lambda: {f.name: f.read_bytes() for f in folder.iterdir() if f.is_file() and f.name != "boot"}  # noqa: E731, B023
+        before = everything()
+        rig.errors[i].truncate(0)
+        rig.start(i)
+        assert rig.up[i].wait(10) == 1 and "this log is from before there were stocks" in said(i), rig.log()
+        assert everything() == before, "it changed what it can not read"
     return {"journal_bytes": len(made)}
 
 
@@ -219,12 +238,52 @@ def disk_full(rig, rnd):
     return {"it_said": said, "back_after_ms": round(ms), **rig.finish()}
 
 
+def lied(rig, rnd):
+    """One machine's disk confirmed more than it kept, and that one then leads alone. Nothing can bring back what
+    it lacks. But the other machine still has it when it returns. It must stop and say so, and not take new
+    orders under the numbers of old ones: the two would then send different prices."""
+    count = {}
+
+    def trade(who, orders):
+        s = login(rig, who, who, patience=1)
+        for n in range(1, orders + 1):
+            s.sendall(venue.command(venue.LIMIT, n, who, price=1000 * who + n, stock=1 + n * 997 % 10_000, program=who))
+            assert venue.hear(s).what == venue.ACCEPTED
+        count[who] = orders
+
+    b = 1 - rig.led_agreed()
+    trade(4, 10)
+    rig.whole()
+    rig.signal(b, KILL)
+    kept = (rig.dir / str(b) / "journal").read_bytes()
+    rig.start(b)
+    rig.whole()
+    trade(5, 50)
+    rig.whole()
+    for i in (b, 1 - b):
+        rig.signal(i, KILL)
+    before = list(reference.records(rig.dir / str(1 - b), "R"))
+    assert len(before) >= sum(count.values()), "the log lacks orders that were answered"
+    (rig.dir / str(b) / "journal").write_bytes(kept)
+    rig.start(b)
+    rig.wait("the machine that forgot to lead", lambda: rig.leader() == b)
+    trade(6, 100)
+    for _ in range(2):  # Whoever starts it again gets the same answer.
+        rig.start(1 - b)
+        assert rig.up[1 - b].wait(20) == 1, "the other machine goes on"
+        said = (rig.dir / f"stderr{1 - b}").read_text().splitlines()[-1]
+        assert "asked to replace a released record" in said, f"it does not say why it stopped: {said}"
+        assert list(reference.records(rig.dir / str(1 - b), "R")) == before, "its released log was changed"
+    trade(7, 10)
+    return {"it_said": said, "lost_with_the_disk": count[5]}
+
+
 def wild(rig, rnd):
     """One trader's program has gone wild. It sends orders and cancels as fast as it can, 50,000 at a time.
     The others go on trading, also when the leader dies in the middle of that."""
     rig.trade(rnd)
     rig.rest(0.5)
-    command = [rig.build / "venue_client", "--role", "load", "--trader", 19, "--seed", 9, "--window", 50_000]
+    command = [rig.build / "venue_client", "--role", "load", "--trader", 19, "--seed", 9, "--window", 50_000, "--stocks", 10_000]
     command += ["--count", 10**9, "--most", 200_000, *rig.client_ports()]
     rig.loads.append(subprocess.Popen([str(x) for x in command], stderr=rig.errors[3]))
 
@@ -476,13 +535,16 @@ def forget(rig, rnd, times=6):
         rig.rest(rnd.uniform(0, 0.5))
         disk.append(max(size_of(rig.dir / str(i)) for i in range(2)) >> 20)
         memory.append(max(memory_of(rig, i) for i in range(2)) >> 10)
+    # At least 100 bytes each, see --max-mb below. A slow computer needs longer for so many.
+    enough = 2 * (16 << 20) // 100
+    rig.wait("more records than fit in memory", lambda: min(newest(i) for i in range(2)) > enough, 60)
     assert min(oldest(i) for i in range(2)) > 10, "no old file was deleted"
     assert max(disk) < 120, f"the files of a machine take {disk} MB"
     parts = [int(pair.newest_journal(rig.dir / str(i)).name[8:] or 1) for i in range(2)]
     assert min(parts) > 1 and max(parts) > 5, f"the journals go on in one file: parts {parts}"  # A new disk counts from 1 again.
     assert memory[-1] < memory[1] * 1.5, f"the memory of a machine grows: {memory} MB"
     records = min(newest(i) for i in range(2))
-    assert records * 100 > 2 * (16 << 20), f"{records} records would have fitted in memory"  # At least 100 bytes each, see --max-mb below.
+    assert records * 100 > 2 * (16 << 20), f"{records} records would have fitted in memory"
     return {"times_away": times, "records": records, "snapshots_taken_over": rig.snapshots_taken_over(), "disk_mb": disk, "memory_mb": memory, **rig.finish()}
 
 
@@ -535,8 +597,8 @@ def half_way(rig, rnd, times=3):
 def rewritten(rig, rnd):
     """Two of the three disks lose the last orders, although they had said that they have them. The third
     machine has them, in its journal and in its released log. The two go on without it and put
-    others in their place. Nobody can save the old ones. But when the third is back it has to notice that
-    its released log says something else, and write it again."""
+    others in their place. Nobody can save the old ones. But when the third is back it has to stop and say so,
+    also when the others are so far ahead that all it can get is a snapshot. With a new disk it may come back."""
 
     def orders(who, n):
         client = [rig.build / "venue_client", "--role", "load", "--trader", who, "--seed", who, "--window", 200, "--count", n]
@@ -564,34 +626,51 @@ def rewritten(rig, rnd):
         (rig.dir / f"before{i}").rename(rig.dir / str(i))
         rig.start(i)
     rig.wait("the two to go on", lambda: rig.leader() == 1 - odd)
-    orders(12, 10_000)
-    rig.start(odd)
+
+    def released():  # Each start also makes the next file, still empty.
+        files = {f.name: f.read_bytes().rstrip(b"\0") for f in (rig.dir / str(odd)).glob("R-*.log")}
+        return {name: data for name, data in files.items() if data}
+
+    snapshots = lambda: [int(f.stem[2:]) for f in (rig.dir / str(1 - odd)).glob("R-*.snapshot")]  # noqa: E731
+    before = released()
+    for who, more in ((12, 10_000), (13, 300_000)):
+        orders(who, more)
+        time.sleep(0.5)  # For the leader to forget what is in its snapshots.
+        for _ in range(2):  # Whoever starts it again gets the same answer.
+            rig.start(odd)
+            assert rig.up[odd].wait(20) == 1, "the third machine goes on"
+            said = (rig.dir / f"stderr{odd}").read_text().splitlines()[-1]
+            # The second: if both leaders were elected under one number, which it sees first then.
+            why = ("asked to replace a released record", "two leaders in one term")
+            assert any(w in said for w in why), f"it does not say why it stopped: {said}"
+            assert released() == before, "its released log was changed"
+    assert min(snapshots()) > 40_000, "the leader still had all records, so there was no snapshot"
+    rig.start(odd, *rig.lose(odd, rnd))
     rig.whole()
-    orders(13, 1_000)
+    orders(14, 1_000)
     rig.whole()
     time.sleep(0.5)  # For the last release to get there.
-    said = (rig.dir / f"stderr{odd}").read_text()
     for i in range(3):
         rig.signal(i, signal.SIGTERM)
     for p in rig.up.values():
         assert p.wait(20) == 0, rig.log()
-    logs = [(rig.audit(i).dir / "truth.commands").read_bytes() for i in range(2)]
-    assert logs[0] == logs[1], "the released logs of the two machines differ"
-    assert "found other records in its released log" in said, "it did not notice, so this tests nothing"
-    return {"commands": len(logs[0]) // venue.COMMAND.size}
+    logs = sorted(((rig.audit(i).dir / "truth.commands").read_bytes() for i in range(2)), key=len)
+    assert logs[0] and logs[1].endswith(logs[0]), "the released logs of the two machines differ"
+    return {"it_said": said, "commands": len(logs[1]) // venue.COMMAND.size}
 
 
 ALL = (kill, stocks, version_1, crowd, freeze, cut, witness, together, chaos, forget, half_way, rewritten, power, no_power, synced, full, swapped)
-ALL += (disk_full, wild)
+ALL += (disk_full, wild, lied)
 TESTS = {test.__name__: test for test in ALL}
 # The others are run either way. A kill of all three at once is the harder test without syncs.
-STORE = dict(power="disk", swapped="disk", together="memory", no_power="memory", synced="memory", full="memory")
+STORE = dict(power="disk", swapped="disk", rewritten="disk", together="memory", no_power="memory", synced="memory", full="memory")
 MORE = {  # Options for both machines.
     "full": ["--max-mb", 2],
     "half_way": ["--file-mb", 1, "--keep-mb", 4, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
     "forget": ["--file-mb", 1, "--keep-mb", 4, "--behind-mb", 2, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
 }
 
+MORE["rewritten"] = MORE["forget"]
 # For --small: the same, but for --keep-changes. Our follower asks now and then and uses no snapshots of
 # prices. When all machines die at once it would find that what it missed is gone.
 SMALL = [x for i, x in enumerate(MORE["forget"]) if "--keep-changes" not in MORE["forget"][max(0, i - 1) : i + 1]]

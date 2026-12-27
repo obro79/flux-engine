@@ -500,9 +500,36 @@ void files() {
   CHECK(bad == int(kEach));
   printf("ok   a kill between any two steps leaves a state to go on from, and a bad place is noticed\n");
 }
+// What a state has to know of an order that waits. Some of it is told again only when the order is replaced.
+void orders_in_a_state() {
+  using ouch::Side, ouch::Display, ouch::Capacity;
+  Day day(1, 0);
+  const auto order = [&](u32 number, Side side, Display shown, Capacity who, u16 group) {
+    ouch::EnterOrder m{number, side, 50, "AAPL", side == Side::Buy ? 1000u : 1100u, ouch::TimeInForce::Day, shown, who, ouch::YesNo::No, ouch::CrossType::Continuous, "", {}};
+    if (group) m.options.set<ouch::Tag::GroupId>(group);
+    day.ask(1, m);
+  };
+  order(1, Side::Buy, Display::Attributable, Capacity::Agency, 1), order(2, Side::Sell, Display::Visible, Capacity::Riskless, 2);
+  order(3, Side::SellShort, Display::Attributable, Capacity::Other, 1), order(4, Side::SellShortExempt, Display::Visible, Capacity::Principal, 0);
+  day.ask(2, ouch::DisableEntryRequest{1, "FRM2", {}});
+  PretendDisk disk;
+  Gateway before(disk, {});
+  before.follow(day, day.log.size());
+  Gateway after(disk, {before.place(), before.state()});
+  // Each is replaced as it is, then those of one group go, and somebody who is blocked asks for something.
+  for (u32 n = 1; n <= 4; n++)
+    day.ask(1, ouch::ReplaceOrder{n, 10 + n, 40, n == 1 ? 1000u : 1100u, ouch::TimeInForce::Day, n % 2 ? Display::Attributable : Display::Visible, ouch::YesNo::No, "", {}});
+  ouch::MassCancelRequest some{20, "", "", {}};
+  some.options.set<ouch::Tag::GroupId>(1), some.options.set<ouch::Tag::Side>(Side::SellShort), day.ask(1, some);
+  day.ask(2, ouch::EnterOrder{2, Side::Buy, 50, "AAPL", 1100, ouch::TimeInForce::Day, Display::Visible, Capacity::Agency, ouch::YesNo::No, ouch::CrossType::Continuous, "", {}});
+  after.follow(day, day.log.size());
+  same(after.edge, day.edge);
+  CHECK(day.edge.book().waiting(1) == 3 && day.edge.prices().at(day.edge.prices().next() - 1)[0] == 'D');
+  printf("ok   a state knows of each order whose it is, what it is, and what the public was told\n");
+}
 }  // namespace
 
 int main() {
-  streams(), goes_on(), own_ways(), from_the_other(), not_yet(), no_sense(), lies(), files();
+  streams(), goes_on(), own_ways(), from_the_other(), not_yet(), no_sense(), lies(), files(), orders_in_a_state();
   return 0;
 }

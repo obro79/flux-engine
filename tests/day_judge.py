@@ -47,16 +47,32 @@ class Follower(safe_rig.Follower):
     """Writes down each change when it has it, and whether it calls its prices good."""
 
     def __init__(self, *ports):
-        self.rows, self.noted, self.good, self.last = [SEEN.pack(now(), 0, 0, 0, 0, 0, 0, PICTURE, 0, 0, 0, 0)], 0, False, 1
+        self.looked, self.still, self.stood = now(), 0, 0  # `still`: for how many seconds it shall stand still next.
+        self.rows, self.noted, self.good, self.last = [SEEN.pack(self.looked, 0, 0, 0, 0, 0, 0, PICTURE, 0, 0, 0, 0)], 0, False, 1
         super().__init__(*ports)
 
+    def look(self):
+        """If this program itself stood still, it called nothing good meanwhile. The last moment at which it did was
+        when it looked last. venue_client has the same rule."""
+        t = now()
+        if self.good and t - self.looked > 20_000_000:
+            self.good = False
+            self.rows.append(SEEN.pack(self.looked, self.noted, 0, 0, 0, 0, 0, NOT_GOOD, 0, 0, 0, 0))
+            self.stood += 1
+        self.looked = t
+
     def drain(self, s):
+        if self.still and self.good:
+            time.sleep(self.still)
+            self.still = 0
+        self.look()
         n = super().drain(s)
         self.note()
         return n
 
     def note(self):
-        t = now()
+        self.look()
+        t = self.looked
         while self.noted + 1 in self.changes:
             self.noted += 1
             kind, side, self.last, _, price, qty, orders, stock, _, taken = venue.CHANGE.unpack(self.changes[self.noted])
@@ -213,6 +229,8 @@ def one_exchange(rnd, *options, one=True):
             for _ in range(8):
                 time.sleep(rnd.uniform(0.2, 0.6))
                 run.going()
+                follower.still = 0.3  # As on a busy computer. Nobody may blame the exchange for that.
+                time.sleep(0.4)
                 if rnd.random() < 0.6:
                     over = faults.kill("exchange", rig.venue, rig.kill)
                     rig.start()
@@ -227,6 +245,7 @@ def one_exchange(rnd, *options, one=True):
         rig.venue.terminate()
         assert rig.venue.wait(20) == 0, rig.log()
         rig.logs = [rig.dir / "log"]
+        assert follower.stood, "the follower never stood still"
         return rig, judged(rig, run, result, faults, one)
     except BaseException as e:
         e.rig = rig
