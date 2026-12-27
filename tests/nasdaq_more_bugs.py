@@ -52,7 +52,7 @@ LIVE = [
     ("saved", "asks again on a line that has failed", MAIN, "if (!fine) link = Socket(), in.clear();", "if (!fine) in.clear();"),
     ("saved", "believes any size that the other gateway names", MAIN, "fine = h.size <= nasdaq::kPiece;", "fine = true;"),
     ("saved", "a line that hangs keeps the other gateway out", MAIN, "const int fd = knocks ? accept", "const int fd = knocks && link.fd < 0 ? accept"),
-    ("saved", "the end of a question is lost if it comes in two parts", MAIN, "bool fine = pull(link.fd, [&](std::string_view m) { in += m; });", "bool fine = pull(link.fd, [&](std::string_view m) { in = m; });"),
+    ("saved", "the end of a question is lost if it comes in two parts", "nasdaq/saved.hpp", "    in += bytes_in;", "    if (!bytes_in.empty()) in = bytes_in;"),
     ("saved", "an unfinished state from before is mixed into the next", FILES, "const File f(unnamed, O_RDWR | O_CREAT | O_TRUNC);", "const File f(unnamed, O_RDWR | O_CREAT);"),
     ("saved", "gives the state of no use again when a newer one is wanted", SAVED, "if (!q.state && h.state <= q.newer_than)", "if (!q.state && h.state < q.newer_than)"),
     ("saves", "two copies save at the same time", MAIN, "if (!saver.may(now_ns())) return;", "(void)saver.may(now_ns());"),

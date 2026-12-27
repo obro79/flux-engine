@@ -129,6 +129,13 @@ class Edge {
     book_.carry(io);
     io(newest_), io(exchange_), io(wall_), io(wall_at_), io(midnight_), io(time_), io(refs_), io(match_), io(open_), io(over_);
     io.text(session_);
+    if constexpr (Io::kReads) {
+      // The clock of a day is behind its midnight, and not later than a message can say. No record makes another one.
+      constexpr i64 kFar = i64(1) << 61;
+      const bool day = !session_.empty(), midnight = day ? midnight_ >= -kLongestDay && midnight_ < 2 * kFar : midnight_ == 0;
+      if (!midnight || time_ > kLatest || wall_ < midnight_ || wall_ - midnight_ > (day ? kLatest : 2 * kFar) || wall_at_ < -kFar || wall_at_ > kFar)
+        throw std::runtime_error("a state with a time that can not be");
+    }
     if (!session_.empty()) stream(io, itch_, 0);
     for (u16 stock = 1; stock < kStocks; stock++) {
       io.text(name_[stock]);
