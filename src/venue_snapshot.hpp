@@ -291,7 +291,8 @@ class Taker {
     const char* p;
     if (!log_.next(r, p)) return false;
     // Is this the first record of another file? The nodes have not seen it yet.
-    if (log_.place().file != before.file && before.seq > saved_.seq && now_ns() >= due_ && worth_it(before)) try {
+    if (log_.place().file != before.file && before.seq > saved_.seq && now_ns() >= due_) try {
+        if (!worth_it(before)) return take(r, p);  // Looks at the file, and somebody may have deleted it.
         // Perhaps we could not delete last time: somebody was reading, or we were killed. On
         // a full disk there is no room for a new snapshot before the old files are gone.
         if (older_.seq) delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, choice_.keep_bytes, step_);
@@ -310,6 +311,11 @@ class Taker {
         std::filesystem::remove(path_of(dir_, name_, 0) + ".new", none);  // The log needs the room more.
         fprintf(stderr, "snapshot: %s. Will try again after another log file\n", e.what());
       }
+    return take(r, p);
+  }
+
+ private:
+  bool take(const Rec& r, const char* p) {
     const Command c = command_in(r, p);
     venue_.restore(c), repair_.follow(c, true);
     return true;
