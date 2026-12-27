@@ -27,10 +27,14 @@
 
 namespace flux {
 inline constexpr u32 kMaxQty = 1'000'000'000;
-inline constexpr u16 kTraders = 256;  // Traders run from 1 to kTraders - 1.
 // Changing any of these changes what a logged command does, so they are part
 // of the log's meaning.
-inline constexpr u16 kStocks = 1u << 14;     // Stocks run from 1 to kStocks - 1.
+#ifndef SMALL_EXCHANGE
+inline constexpr u16 kTraders = 256;      // Traders run from 1 to kTraders - 1.
+inline constexpr u16 kStocks = 1u << 14;  // Stocks run from 1 to kStocks - 1.
+#else  // Only a fuzzer asks for this. Empty stocks and traders cost time too, and so it can try many times as much.
+inline constexpr u16 kTraders = 16, kStocks = 32;
+#endif
 inline constexpr u32 kPrices = 1u << 30;     // Prices run from 1 to kPrices - 1.
 inline constexpr u32 kMaxOrders = 1u << 22;  // Waiting at once, in all stocks together.
 // One command trades with at most this many waiting orders. What is left of it is

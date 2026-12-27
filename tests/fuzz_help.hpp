@@ -15,10 +15,7 @@
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size);
 
-#define MUST(x) \
-  do { \
-    if (!(x)) fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x), abort(); \
-  } while (0)
+#define MUST(x) ((x) ? void() : (fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x), abort()))
 
 // The input as a list of small decisions. Past its end everything is zero.
 struct Input {
