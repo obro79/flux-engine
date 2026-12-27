@@ -219,7 +219,7 @@ PLANTS = [
 
 
 def attempt(plant):
-    """None if a test failed as it should. Otherwise what is wrong."""
+    """(whether a test failed as it should, what it said). With nothing planted: whether all is well."""
     with tempfile.TemporaryDirectory(prefix="judge-planted-") as d:
         here = Path(d)
         shutil.copytree(TOP / "src", here / "src")
@@ -229,20 +229,21 @@ def attempt(plant):
             file, _, old, new = plant
             text = (here / file).read_text()
             if text.count(old) != 1:
-                return f"this text is there {text.count(old)} times: {old}"
+                return False, f"this text is there {text.count(old)} times: {old}"
             (here / file).write_text(text.replace(old, new))
         flags = "-std=c++20 -pthread -O0 -w -Isrc".split()
         build = [os.environ.get("CXX", "c++"), *flags, "tests/day_judge.cpp", "-o", "day_judge"]
         made = subprocess.run(build, cwd=here, capture_output=True, text=True)
         if made.returncode:
-            return "does not compile: " + made.stderr[:800]
+            return False, "does not compile: " + made.stderr[:800]
         try:
             ran = subprocess.run(["./day_judge", "0"], cwd=here, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired:
-            return None if plant else "takes too long"
+            return False, "takes too long"  # Which is no notice: the machine may just be busy.
         if not plant:
-            return ran.stderr[:2000] or None if not ran.returncode else ran.stderr[:2000] + ran.stdout[-500:]
-        return None if ran.returncode else "NOT NOTICED"
+            return not ran.returncode and not ran.stderr, ran.stderr[:2000] + ran.stdout[-500:]
+        said = (ran.stderr + ran.stdout).strip().splitlines()
+        return ran.returncode != 0, (said[0] if said else f"ended with {ran.returncode}") if ran.returncode else "NOT NOTICED"
 
 
 def main():
@@ -250,14 +251,15 @@ def main():
     parser.add_argument("word", nargs="?", default="")
     parser.add_argument("--jobs", type=int, default=2)
     a = parser.parse_args()
-    if wrong := attempt(None):
-        print(f"FAIL the code as it is: {wrong}")
+    good, said = attempt(None)
+    if not good:
+        print(f"FAIL the code as it is: {said}")
         return 1
     todo, bad = [p for p in PLANTS if a.word in p[1]], 0
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-        for (file, name, *_), wrong in zip(todo, pool.map(attempt, todo), strict=True):
-            bad += wrong is not None
-            print(f"{'FAIL' if wrong else 'ok  '} {Path(file).name}: {name}{': ' + wrong if wrong else ''}", flush=True)
+        for (file, name, *_), (good, said) in zip(todo, pool.map(attempt, todo), strict=True):
+            bad += not good
+            print(f"{'ok  ' if good else 'FAIL'} {Path(file).name}: {name}: {said}", flush=True)
     print(f"{len(todo) - bad} of {len(todo)} noticed")
     return bad != 0 or not todo
 

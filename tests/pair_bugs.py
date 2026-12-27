@@ -1,14 +1,18 @@
 """Breaks the pair's rules one line at a time, and checks that a test notices.
 
-    python3 tests/pair_bugs.py             every bug, and writes tests/pair_bugs.txt
+    python3 tests/pair_bugs.py             every bug
     python3 tests/pair_bugs.py vote note   only bugs whose name has one of these words
 
 Each bug replaces one piece of text in a copy of src/. For the rules, sim_pair must
 fail within its own default number of runs. It is tried from three far apart first
 seeds, because one lucky seed proves little. pair_node, the second simulation with
-its fixed stories, is run once as well. One of the two must notice every time.
-For the program around the rules, one test of pair.py must fail. That one works on
+its fixed stories, is run once as well. One of the two must notice every time. If neither
+does, late_release is asked: one exact story that random runs are too unlikely to meet.
+For the program around the rules, one test of pair.py or closely.py must fail. They work on
 real processes, sockets and files.
+
+tests/pair_bugs.txt is what tests/run_bugs.py wrote down. Runs needed by sim_pair are given there for
+first seeds 1, 1,000,001 and 2,000,001, with what it said the first time.
 """
 
 # ruff: noqa: E501  A table of source lines reads best with one line for each.
@@ -166,12 +170,12 @@ REAL = [
     ("one name for the new disks of all starts", PROGRAM, "config.blank = u64(random()) << 32 | random()", "config.blank = 1", "blank"),
     ("refuses without a word", SOCKETS, "    fprintf(stderr, \"pair %u: refused", "    if (false) fprintf(stderr, \"pair %u: refused", "big"),
     ("says every time that it refused something", SOCKETS, "if (now() - complained_ < 1'000'000'000) return void(unsaid_++);", "", "big"),
-    ("forgets at a restart what it had released", PROGRAM, "    node.known_released(log->seq());\n", "", "lied"),
+    ("forgets at a restart what it had released", PROGRAM, "    node.known_released(log->seq());\n", "", "lied_pair"),
     ("does not look at the version", SOCKETS, "if (hello.version != kVersion) return", "if (false) return", "refusals"),
     ("answers the life before", SOCKETS, "peer_[l.id].life != hello.life || ", "", "answers"),
     ("hangs up and does not dial again at once", SOCKETS, "          dial(l.id);\n", "", "answers"),
     ("hangs up each time the other one dials", SOCKETS, " && (peer_[l.id].life != hello.life || now() - peer_[l.id].dialed > 500'000'000)", "", "answers"),
-    ("no message over 4 MB", FORMAT, "kMaxMessage = kBatch + kMaxRecord + 1024", "kMaxMessage = 4 << 20", "big"),
+    ("no message over 4 MB", FORMAT, "kMaxMessage = kBatch + kMaxRecord + 1024", "kMaxMessage = 4 << 20", "over_4_mb"),
 ]  # fmt: skip
 
 
@@ -198,73 +202,84 @@ def make(box, *programs):
     )
 
 
+def last_words(ran):
+    """Of a program that ended by itself."""
+    return "crashed: " + (ran.stderr.split("what():")[1].splitlines()[0].strip() if "what():" in ran.stderr else f"exit {ran.returncode}")
+
+
 def runs_until_found(box, first, *options):
     """How many runs were needed by the first part of sim_pair that found it, and what it said."""
     with subprocess.Popen(
         [box / "build/sim_pair", "--first", str(first), *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     ) as p:
+        said = ""  # The last words of a program that ends by itself.
         for line in p.stdout:
+            said = line.split("what():")[1].strip() if "what():" in line else said
             if found := re.search(r"^(.*): seed (\d+) FAILS: (.*)", line):
                 p.kill()  # It would go on to cut the failure down.
                 return int(found[2]) - first + 1, f"{found[1]}: {found[3]}"
             if "crashed while" in line:
-                return 1, "crashed"
+                return 1, f"crashed: {said}"
     return None, "NOT FOUND"
 
 
 def simulated(box):
-    make(box, "sim_pair", "pair_node")
+    make(box, "sim_pair", "pair_node", "late_release")
     tries = []
     while len(tries) < len(FIRST) and (not tries or tries[-1][0]):  # No need to miss it three times.
         tries.append(runs_until_found(box, FIRST[len(tries)]))
     node = subprocess.run([box / "build/pair_node"], capture_output=True, text=True, timeout=600)
     said = re.search(r"^FAIL (.*)", node.stdout, re.M)
     counts = " / ".join("never" if runs is None else f"{runs:,}" for runs, _ in tries)
-    found = tries[-1][0] or said
-    return found, f"sim_pair, runs: {counts}. {tries[0][1]}\n    pair_node: {said[1] if said else 'not found'}"
+    text = f"sim_pair, runs: {counts}. {tries[0][1]}\n    pair_node: {said[1] if said else 'not found'}"
+    if tries[-1][0] or said:
+        return True, text
+    late = subprocess.run([box / "build/late_release"], capture_output=True, text=True, timeout=60)  # A story too rare for both.
+    said = re.search(r"^FAIL (.*)", late.stdout, re.M)
+    return bool(late.returncode), f"{text}\n    late_release: {said[1] if said else last_words(late) if late.returncode else 'not found'}"
 
 
 def forgets(box):
+    """A program that only crashes says nothing, so then the next one is asked. One of them must say what is wrong."""
     make(box, "sim_pair", "pair_node", "every_order", "forget")
     ran = subprocess.run([box / "build/forget"], capture_output=True, text=True, timeout=300)  # What stays for ever costs no record.
-    if ran.returncode:
-        said = re.search(r"^FAIL (.*)", ran.stdout, re.M)
-        return True, f"forget: {said[1] if said else 'crashed'}"
+    said = re.search(r"^FAIL (.*)", ran.stdout, re.M)
+    if said:
+        return True, f"forget: {said[1]}"
+    text = f"forget: {last_words(ran)}. " if ran.returncode else ""
     tries = [runs_until_found(box, first, "--from", "18", "--runs", "20000", "--threads", "2") for first in FIRST[:2]]
-    counts = " / ".join("never" if runs is None else f"{runs:,}" for runs, _ in tries)
-    if all(runs for runs, _ in tries):
-        return True, f"sim_pair, runs: {counts}. {tries[0][1]}"
+    text += f"sim_pair, runs: {' / '.join('never' if runs is None else f'{runs:,}' for runs, _ in tries)}. "
+    if all(runs and not said.startswith("crashed") for runs, said in tries):
+        return True, text + tries[0][1]
+    text += "It crashed. " if any(said.startswith("crashed") for _, said in tries) else ""
     for other in (["pair_node"], ["every_order", "7"]):
         ran = subprocess.run([box / "build" / other[0], *other[1:]], capture_output=True, text=True, timeout=900)
-        if ran.returncode:
-            said = re.search(r"^FAIL (.*)", ran.stdout, re.M) or re.search(r"^7[^:]*: (.*)", ran.stdout, re.M)
-            return True, f"sim_pair, runs: {counts}. {' '.join(other)}: {said[1] if said else 'crashed'}"
-    return False, f"sim_pair, runs: {counts}. NOT FOUND"
+        said = re.search(r"^FAIL (.*)", ran.stdout, re.M) or re.search(r"^7[^:]*: (?!nothing wrong)(.*)", ran.stdout, re.M)
+        if ran.returncode and said:
+            return True, f"{text}{' '.join(other)}: {said[1]}"
+        text += f"{' '.join(other)}: {last_words(ran)}. " if ran.returncode else ""
+    return False, text + "NOT FOUND"
 
 
 def for_real(box, test):
     make(box, "pair", "pair_load", "pair_reader")
-    ran = subprocess.run([sys.executable, "-B", box / "tests/pair.py", test], capture_output=True, text=True)
+    script = "power_linux.py" if test in ("unsynced", "torn") and sys.platform == "linux" else "closely.py" if test in ("lied_pair", "over_4_mb") else "pair.py"
+    ran = subprocess.run([sys.executable, "-B", box / "tests" / script, test], capture_output=True, text=True)
     why = json.loads(ran.stdout.splitlines()[0]).get("why", "NOT FOUND").replace("\n", " ")
     for kept in re.findall(r"^  kept (.*)", ran.stdout, re.M):
         shutil.rmtree(kept)
-    return ran.returncode, f"pair.py {test}: {why[:110]}"
+    return ran.returncode, f"{script} {test}: {why[:300]}"
 
 
 def main():
     bugs = [b for b in BUGS + FORGETS + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
-    lines, missed = [], 0
+    missed = 0
     for name, file, right, wrong, *test in bugs:
         box = plant(name, file, right, wrong)
         found, said = for_real(box, *test) if test else forgets(box) if (name, file, right, wrong) in FORGETS else simulated(box)
         shutil.rmtree(box)
         missed += not found
-        lines.append(f"{name}\n    {said}")
-        print(lines[-1], flush=True)
-    if len(bugs) == len(BUGS + FORGETS + REAL):
-        seeds = ", ".join(f"{f:,}" for f in FIRST)
-        head = f"Written by tests/pair_bugs.py: {len(bugs)} bugs, and what found each.\nRuns needed by sim_pair are given for first seeds {seeds}, with what it said the first time.\n\n"
-        (HERE / "pair_bugs.txt").write_text(head + "\n".join(lines) + "\n")
+        print(f"{name}\n    {said}", flush=True)
     print(f"{len(bugs) - missed} of {len(bugs)} found")
     return missed
 

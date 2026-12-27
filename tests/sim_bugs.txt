@@ -1,0 +1,282 @@
+Written by tests/run_bugs.py sim: 140 of 140 bugs tried, 140 noticed, and by what.
+
+a freeze in the middle of work does nothing
+    caught: tests/sim_self.cpp:258: widest(frozen.a.wakes) > 390 * kMs && widest(frozen.a.wakes) < 410 * kMs && frozen.a.stored.size() == 1 && frozen.a.longest == 0
+a lost machine keeps its clock
+    caught: tests/sim_self.cpp:302: machine.sim.lives(0) == 2 && widest(machine.a.wakes) > kSec
+waiting messages survive a death
+    caught: tests/sim_self.cpp:132: size_t(std::stoi(down.b.got[down.b.before[1]])) >= sent_by_then
+messages wait for a dead machine
+    caught: tests/sim_self.cpp:132: size_t(std::stoi(down.b.got[down.b.before[1]])) >= sent_by_then
+drift never ends
+    caught: tests/sim_self.cpp:279: std::abs((drift.a.wakes.back() - drift.a.wakes.front() - fast) - (drift.b.wakes.back() - drift.b.wakes.front() - right)) < 5 * kMs
+faults run past the active time
+    caught: tests/sim_self.cpp:654: f.until <= plan.active || (f.until == kNever && (f.what == Kill || f.what == Power))
+nobody stays dead
+    caught: tests/sim_self.cpp:677: at_flush > kills / 5 && at_flush < kills / 3 && deep > kills / 20 && good > 500
+the damaged end is not cut off
+    caught: tests/sim_self.cpp:244: mended.a.stored.size() == 2 && mended.a.stored[1] == "0123456789"
+no fault aims at a flush
+    caught: tests/sim_self.cpp:677: at_flush > kills / 5 && at_flush < kills / 3 && deep > kills / 20 && good > 500
+holes are all or nothing
+    caught: tests/sim_self.cpp:187: at a flush, holes, cell 1 has 0 of 5111
+a flush takes no time
+    caught: tests/sim_self.cpp:481: w.sim.lives(0) >= 4 && w.sim.lives(0) <= 5 && w.sim.disk(0).size() - full < 5 * 16 && w.sim.disk(0).size() % 16 != 0
+faults do not follow each other
+    caught: tests/sim_self.cpp:680: follow > these / 6 && together > these / 5
+shrink only drops one at a time
+    caught: tests/sim_self.cpp:829: k.faults.size() == 1 && k.faults[0].what == Slow && k.shortest
+shortest is claimed after giving up
+    caught: tests/sim_self.cpp:830: !shrink(trap, 1, four, "this one", 6).shortest
+shrink takes any failure
+    caught: tests/sim_self.cpp:829: k.faults.size() == 1 && k.faults[0].what == Slow && k.shortest
+faults are not made shorter
+    caught: tests/sim_self.cpp:817: f.until - f.at < 5 * kMs
+only the first 7 calls can be the last
+    caught: tests/sim_self.cpp:584: working.size() == 40 && starting.size() == 40
+nothing dies while starting
+    caught: tests/sim_self.cpp:208: p.a.stored.size() == 2 && p.sim.counts().faults[Power] == 1
+a kill for good waits for ever
+    caught: tests/sim_self.cpp:606: !busy.sim.node(1) && busy.sim.lives(1) == 1
+a waiting fault blocks the next
+    caught: tests/sim_self.cpp:610: !behind.sim.node(0) && behind.sim.counts().faults[Freeze] == 1
+a busy machine dodges its end
+    caught: tests/sim_self.cpp:130: down.sim.lives(1) == 2 && down.b.before[1] > 30 && down.b.before[1] < 120
+a second kill shortens the first
+    caught: tests/sim_self.cpp:615: !longer.sim.node(0) && !forever.sim.node(0)
+wake() comes early
+    caught: tests/sim_self.cpp:627: sim.node<Sleeper>(1)->early <= 0 && sim.node<Sleeper>(1)->wakes > 10
+power loss while down is skipped
+    caught: tests/sim_self.cpp:217: gone > 100 && whole > 100 && cut > 100 && holes > 100 && partly > 50 && middle > 20
+the story goes back in time
+    caught: tests/sim_self.cpp:265: lines.size() > 1000 && std::is_sorted(lines.begin(), lines.end(), [](auto x, auto y) { return x.substr(0, 11) < y.substr(0, 11); })
+shortest without a failure
+    caught: tests/sim_self.cpp:831: !shrink(trap, 1, four, "something else").shortest
+shrink runs once
+    caught: tests/sim_self.cpp:834: k.faults.empty() && k.shortest
+--seed runs once
+    caught: tests/sim_self.cpp:1038: explored(leaks(), {"--seed", "1"}) == 1
+nothing is run twice
+    caught: tests/sim_self.cpp:801: search(leaks(), 1, 200, 2).failure == "the same seed gave two different runs"
+seed 0 cannot fail
+    caught: tests/sim_self.cpp:1037: explored(bad, {"--first", "0", "--runs", "1"}) == 1 && explored(bad, {"--seed", "0"}) == 1
+no threads is a pass
+    caught: tests/sim_self.cpp:1040: explored(good, {"--threads", "0"}) == 2 && explored(good, {"--runs", "0"}) == 2 && explored(good, {"--runs"}) == 2
+no runs is a pass
+    caught: tests/sim_self.cpp:1040: explored(good, {"--threads", "0"}) == 2 && explored(good, {"--runs", "0"}) == 2 && explored(good, {"--runs"}) == 2
+a killed program loses its storage
+    caught: tests/sim_self.cpp:198: k.a.stored.size() == 2 && k.a.stored[1].size() / 16 >= 90 && k.a.stored[1].find('\0') == std::string::npos
+flushed data is lost too
+    caught: tests/sim_self.cpp:211: s.size() >= 800 && (hole == std::string::npos || hole >= 800)
+nothing is ever lost with a machine
+    caught: tests/sim_self.cpp:187: at a flush, cut, cell 1 has 0 of 5111
+a fault does not care which way a message goes
+    caught: tests/sim_self.cpp:116: wrong_way.b.got.size() == calm.b.got.size() && wrong_way.sim.counts().faults[Cut] == 0
+a cable is only cut one way
+    caught: tests/sim_self.cpp:122: cable.b.got.empty()
+links do not keep their order
+    caught: tests/sim_self.cpp:103: (many == 100 ? got == 100 : got >= 4096 && got < 4100) && strays(in_order.got) == 0
+slow machines are not slow
+    caught: tests/sim_self.cpp:103: (many == 100 ? got == 100 : got >= 4096 && got < 4100) && strays(in_order.got) == 0
+a frozen machine goes on
+    caught: tests/sim_self.cpp:258: widest(frozen.a.wakes) > 390 * kMs && widest(frozen.a.wakes) < 410 * kMs && frozen.a.stored.size() == 1 && frozen.a.longest == 0
+everyone agrees on the time
+    caught: tests/sim_self.cpp:280: std::abs(drift.a.wakes[0] - drift.b.wakes[0]) > kSec
+faults do not strike together
+    caught: tests/sim_self.cpp:680: follow > these / 6 && together > these / 5
+anyone may be killed
+    caught: tests/sim_self.cpp:652: f.at >= 0 && f.at < plan.active && f.until > f.at && f.a != f.b && (f.what < Kill || (f.what == Wild ? f.a == 2 : f.a < 2))
+the place of death decides what is lost
+    caught: tests/sim_self.cpp:187: place, left, cell 1 has 0 of 7459
+the place of death decides where the cut is
+    caught: tests/sim_self.cpp:187: place, cut, cell 1 has 0 of 7459
+the length of the work decides the place in it
+    caught: tests/sim_self.cpp:187: size, place, cell 1 has 0 of 7459
+a machine lost at a flush always loses it all
+    caught: tests/sim_self.cpp:187: at a flush, left, cell 1 has 0 of 5111
+what is cut tells what has holes
+    caught: tests/sim_self.cpp:187: cut, holes, cell 1 has 0 of 20000
+a fault's luck does not change which messages it hits
+    caught: tests/sim_self.cpp:166: both > alone.size() * 5 / 4 && both < alone.size() * 7 / 4
+leaving out a fault rerolls the others
+    caught: tests/sim_self.cpp:160: alone.size() > 350 && alone == lost({own, half}, 0) && alone == lost({dead, half}, 0) && alone == lost({dead, own, half}, 0)
+traffic on one link rerolls another
+    caught: tests/sim_self.cpp:160: alone.size() > 350 && alone == lost({own, half}, 0) && alone == lost({dead, half}, 0) && alone == lost({dead, own, half}, 0)
+a freeze can strike after its end
+    caught: tests/sim_self.cpp:592: sim.lives(0) == 2 && sim.node<Long>(0)->start_took == (until == 8 * kS && calls ? 5 * kS : 0) && sim.counts().faults[Freeze] == (until == 8 * kS)
+a node that throws is a pass
+    caught: tests/sim_self.cpp:765: sim.failure() == say[size_t(how)] && !sim.step(2 * kSec)
+a node that never settles is a pass
+    caught: tests/sim_self.cpp:765: sim.failure() == say[size_t(how)] && !sim.step(2 * kSec)
+what survives a loss is not on the disk
+    caught: tests/sim_self.cpp:240: twice.sim.deaths() == 2 && twice.sim.disk(0) == first
+a repeated message arrives with the first
+    caught: tests/sim_self.cpp:110: again.b.got.size() > 1700 && strays(again.b.got) > 100
+a seed never cuts a whole cable
+    caught: tests/sim_self.cpp:681: soon_after > kills / 5 && brief > all / 4 && cables > all / 10 && cables < all / 4 && most == 10 && one_kind > 10
+nobody gets a last look
+    caught: tests/sim_self.cpp:233: had == 50 * 16 && unsafe.a.stored.size() == 2 && unsafe.a.stored[1].empty()
+the last look comes too late
+    caught: tests/sim_self.cpp:233: had == 50 * 16 && unsafe.a.stored.size() == 2 && unsafe.a.stored[1].empty()
+death comes just after an append
+    caught: tests/sim_self.cpp:224: !k.sim.node(0) && k.sim.disk(0).size() / 16 == lines + (calls + 1) / 2 && k.sim.counts().messages == lines + calls / 2
+death comes just after a flush
+    caught: tests/sim_self.cpp:233: had == 50 * 16 && unsafe.a.stored.size() == 2 && unsafe.a.stored[1].empty()
+a send is not a place to die
+    caught: tests/sim_self.cpp:217: gone > 100 && whole > 100 && cut > 100 && holes > 100 && partly > 50 && middle > 20
+drift does not move an alarm that is set
+    caught: tests/sim_self.cpp:296: nap.node<Nap>(1)->woken && nap.node<Nap>(1)->late >= 0 && nap.node<Nap>(1)->late < 200 * kUs
+the end of one drift ends another
+    caught: tests/sim_self.cpp:287: std::abs(two.a.wakes.back() - then - 440 * kMs) < 3 * kMs
+a lost machine's clock stops drifting
+    caught: tests/sim_self.cpp:287: std::abs(two.a.wakes.back() - then - 440 * kMs) < 3 * kMs
+messages die with their sender
+    caught: tests/sim_self.cpp:138: orphans.b.got.size() == orphans.a.wakes.size()
+messages are altered
+    caught: tests/sim_self.cpp:95: calm.b.got[i] == std::to_string(i + 1)
+the wrong sender is named
+    caught: tests/sim_self.cpp:94: calm.a.got.empty() && calm.b.got.size() > 850 && calm.sim.counts().lost == 0 && calm.b.from == std::set<NodeId>{0}
+a queue never fills up
+    caught: tests/sim_self.cpp:103: (many == 100 ? got == 100 : got >= 4096 && got < 4100) && strays(in_order.got) == 0
+the true time stands still while a node works
+    caught: tests/sim_self.cpp:765: sim.failure() == say[size_t(how)] && !sim.step(2 * kSec)
+a failed story goes on
+    caught: tests/sim_self.cpp:767: lines.back().find("FAILED: " + sim.failure()) != std::string_view::npos && (how != 3 || lines.back().starts_with("   0.100000 s"))
+a node that does not exist is ignored
+    caught: tests/sim_self.cpp:765: sim.failure() == say[size_t(how)] && !sim.step(2 * kSec)
+a fault for a node that does not exist is ignored
+    caught: tests/sim_self.cpp:775: refused
+a restart does not get everything it stored
+    caught: tests/sim_self.cpp:198: k.a.stored.size() == 2 && k.a.stored[1].size() / 16 >= 90 && k.a.stored[1].find('\0') == std::string::npos
+a new life does not count
+    caught: tests/sim_self.cpp:130: down.sim.lives(1) == 2 && down.b.before[1] > 30 && down.b.before[1] < 120
+faults that changed nothing are counted
+    caught: tests/sim_self.cpp:116: wrong_way.b.got.size() == calm.b.got.size() && wrong_way.sim.counts().faults[Cut] == 0
+too many faults
+    caught: tests/sim_self.cpp:681: soon_after > kills / 5 && brief > all / 4 && cables > all / 10 && cables < all / 4 && most == 10 && one_kind > 10
+a fault of a kind that was ruled out
+    caught: tests/sim_self.cpp:681: soon_after > kills / 5 && brief > all / 4 && cables > all / 10 && cables < all / 4 && most == 10 && one_kind > 10
+every run uses every kind
+    caught: tests/sim_self.cpp:681: soon_after > kills / 5 && brief > all / 4 && cables > all / 10 && cables < all / 4 && most == 10 && one_kind > 10
+short faults are rare
+    caught: tests/sim_self.cpp:680: follow > these / 6 && together > these / 5
+very short faults divide by zero
+    caught: crashed while running seed 00000000000000000000
+clocks only run fast
+    caught: tests/sim_self.cpp:698: used.size() == 3 && slowest == -5 && fastest == 5
+early places are rare
+    caught: tests/sim_self.cpp:187: size, cut, cell 4 has 308 of 14132
+two machines may stay dead
+    caught: tests/sim_self.cpp:661: for_good <= 1 && liars.size() <= 1
+a number may have a tail
+    caught: tests/sim_self.cpp:1042: explored(good, {"--runs", odd}) == 2 && explored(good, {"--first", odd}) == 2
+a number may be too big
+    caught: tests/sim_self.cpp:1042: explored(good, {"--runs", odd}) == 2 && explored(good, {"--first", odd}) == 2
+a run of nothing is a pass
+    caught: tests/sim_self.cpp:784: !run_once(of("empty", [](Sim&) {}), 1, {}).failure.empty()
+the search stops early
+    caught: tests/sim_self.cpp:967: search(aimed, 1, 1, 1).failure == "the same seed gave two different runs"
+any failing seed will do
+    caught: tests/sim_self.cpp:799: !a.failure.empty() && a.failed_seed == b.failed_seed && a.failure == b.failure
+a fault is printed one call off
+    caught: tests/sim_self.cpp:778: describe_fault(lost) == "at 0.100000 s for 100.000000 ms, lose machine, node 1, just before flush 1 from then, leaves nothing of what was not flushed"
+a crash does not name its seed
+    caught: tests/sim_self.cpp:1053: named()
+a freeze is taken back by the next fault
+    caught: tests/sim_self.cpp:844: r.sim.counts().faults[Freeze] == 1 && !r.worked(31 * kMs, 499 * kMs) && r.worked(501 * kMs, kSec)
+a freeze while it is down is forgotten
+    caught: tests/sim_self.cpp:592: sim.lives(0) == 2 && sim.node<Long>(0)->start_took == (until == 8 * kS && calls ? 5 * kS : 0) && sim.counts().faults[Freeze] == (until == 8 * kS)
+work that never ends is not noticed
+    caught: tests/sim_self.cpp:1061: explored(endless, {"--runs", "1"}, &text) == 1 && text.find("it never settles") != text.npos
+"flush 3" means flush 1
+    caught: tests/sim_self.cpp:894: !r.sim.node(0) && r.sim.disk(0).size() == 16 * (flushes + 2)
+mending counts as flushing
+    caught: tests/sim_self.cpp:926: mended.sim.lives(0) == 2 && mended.sim.disk(0).empty()
+the digest ignores what was stored
+    caught: tests/sim_self.cpp:951: digests.size() == 3
+the digest ignores when
+    caught: tests/sim_self.cpp:951: digests.size() == 3
+a busy machine's clock goes back when a drift begins
+    caught: tests/sim_self.cpp:888: b[i].own >= b[i - 1].own && b[i].real >= b[i - 1].real
+holes are 64 bytes
+    caught: tests/sim_self.cpp:918: disk[i] == disk[i - 1] || i % 512 == 0
+delays are always tiny
+    caught: tests/sim_self.cpp:987: worst_delay > 450 * kMs && slowest > 18 * kMs && least < 50 && most > 950 && last > plan.active * 9 / 10
+all faults share one luck
+    caught: tests/sim_self.cpp:984: luck.size() == faults && links.size() == 12
+faults chosen by hand are ignored
+    caught: tests/sim_self.cpp:961: search(aimed, 1, 10, 1).failure == "killed once"
+two ways to fail count as one run
+    caught: tests/sim_self.cpp:967: search(aimed, 1, 1, 1).failure == "the same seed gave two different runs"
+the story goes on after it failed
+    caught: tests/sim_self.cpp:852: lines_by_time(told.trace).back().find("FAILED") != std::string_view::npos
+a crash with no stack left says nothing
+    caught: tests/sim_self.cpp:1057: named()
+--seed does not tell the story
+    caught: tests/sim_self.cpp:1049: explored(good, {"--seed", "5"}, &text) == 0 && text.find("passed") != text.npos && text.find("a         wakes") != text.npos
+an altered message is only ever cut short
+    caught: tests/sim_self.cpp:324: places.size() == 128 && lengths.size() == 16 && wrong_bits.size() == 3 && wrong_bits.rbegin()->first == 3
+an altered message is never cut short
+    caught: tests/sim_self.cpp:324: places.size() == 128 && lengths.size() == 16 && wrong_bits.size() == 3 && wrong_bits.rbegin()->first == 3
+never more than one wrong bit
+    caught: tests/sim_self.cpp:324: places.size() == 128 && lengths.size() == 16 && wrong_bits.size() == 3 && wrong_bits.rbegin()->first == 3
+only the first bytes are ever altered
+    caught: tests/sim_self.cpp:324: places.size() == 128 && lengths.size() == 16 && wrong_bits.size() == 3 && wrong_bits.rbegin()->first == 3
+what was never safe goes bad too
+    caught: tests/sim_self.cpp:454: at / 512 == end / 512 && end < 4000
+only the end of a disk goes bad
+    caught: tests/sim_self.cpp:458: how.size() == 3 && last > 30 && first > 5
+a bad place is always zeros
+    caught: tests/sim_self.cpp:458: how.size() == 3 && last > 30 && first > 5
+nothing shows a lie or a bad sector
+    caught: tests/sim_self.cpp:676: shown > hidden * 3 / 4 && lied.size() == 2
+a lie is shown by a fault that was ruled out
+    caught: tests/sim_self.cpp:685: f.what == Lie || f.what == Rot
+everybody gets a disk that lies
+    caught: tests/sim_self.cpp:635: !(plan.kinds & kBrokenWord) && (plan.kinds | kBrokenWord) == kEverything
+clocks only jump ahead
+    caught: tests/sim_self.cpp:986: back < -700 * kMs && ahead > 700 * kMs && back >= -plan.max_jump - 1 && ahead <= plan.max_jump + 1
+any disk may lie
+    caught: tests/sim_self.cpp:661: for_good <= 1 && liars.size() <= 1
+anybody may run wild
+    caught: tests/sim_self.cpp:652: f.at >= 0 && f.at < plan.active && f.until > f.at && f.a != f.b && (f.what < Kill || (f.what == Wild ? f.a == 2 : f.a < 2))
+an altered message arrives as it was
+    caught: tests/sim_self.cpp:335: odd > 300 && odd < 500 && noisy.sim.counts().altered == odd && noisy.sim.counts().faults[Garble] == 1 && noisy.sim.counts().lost == 0
+what the other end drops arrives all the same
+    caught: tests/sim_self.cpp:358: std::find(calm.b.got.begin(), calm.b.got.end(), m) != calm.b.got.end()
+only the message is altered, never its checksum
+    caught: tests/sim_self.cpp:356: dropped == odd && head > odd / 4
+both copies of a repeated message are altered
+    caught: tests/sim_self.cpp:358: std::find(calm.b.got.begin(), calm.b.got.end(), m) != calm.b.got.end()
+a repeat does not save an altered message
+    caught: tests/sim_self.cpp:359: got.size() + 25 > calm.b.got.size() && checked.sim.counts().lost == 0
+a disk that lies keeps it all
+    caught: tests/sim_self.cpp:413: told == 800 && w.a.stored.size() == 2 && w.a.stored[1].size() == (lied ? 0 : 800)
+a lie takes from a killed program too
+    caught: tests/sim_self.cpp:429: killed.a.stored[1].size() > 85 * 16 && killed.sim.counts().faults[Lie] == 0
+nobody can tell that the disk lied
+    caught: tests/sim_self.cpp:413: told == 800 && w.a.stored.size() == 2 && w.a.stored[1].size() == (lied ? 0 : 800)
+a lie counts though nothing was lost
+    caught: tests/sim_self.cpp:426: honest.sim.disk(0).size() > 80 * 16 && honest.sim.counts().faults[Lie] == 0
+an old promise is kept for ever
+    caught: tests/sim_self.cpp:422: seen == (std::vector<std::pair<size_t, size_t>>{{0, 0}, {800, 0}}) && mended.sim.told(0) == 0
+a disk never goes bad
+    caught: tests/sim_self.cpp:463: w.sim.counts().faults[Rot] == 1 && w.sim.lives(0) == 1 && w.a.wakes.size() > 180 && w.b.got.size() > 180
+a full disk takes a whole record
+    caught: tests/sim_self.cpp:481: w.sim.lives(0) >= 4 && w.sim.lives(0) <= 5 && w.sim.disk(0).size() - full < 5 * 16 && w.sim.disk(0).size() % 16 != 0
+a full disk takes nothing at all
+    caught: tests/sim_self.cpp:481: w.sim.lives(0) >= 4 && w.sim.lives(0) <= 5 && w.sim.disk(0).size() - full < 5 * 16 && w.sim.disk(0).size() % 16 != 0
+a flush never finds the disk full
+    caught: tests/sim_self.cpp:514: deaf.node<Deaf>(0)->threw == 2 && deaf.node<Deaf>(1)->threw == 0 && deaf.told(0) == 0 && deaf.told(1) == 5 && deaf.disk(0).size() < 10
+a flush with nothing to do finds the disk full
+    caught: tests/sim_self.cpp:497: idle.lives(0) == 1 && idle.counts().faults[Full] == 0
+nobody starts a program again that had no room
+    caught: tests/sim_self.cpp:481: w.sim.lives(0) >= 4 && w.sim.lives(0) <= 5 && w.sim.disk(0).size() - full < 5 * 16 && w.sim.disk(0).size() % 16 != 0
+a jump leaves the alarm where it was
+    caught: tests/sim_self.cpp:531: std::abs(more) < 60 && (by > 0 || calls || more < -40)
+a jump never comes in the middle of work
+    caught: tests/sim_self.cpp:530: by > 0 ? w.a.longest == by : widest(t) > 45 * kMs
+a jump takes time
+    caught: tests/sim_self.cpp:530: by > 0 ? w.a.longest == by : widest(t) > 45 * kMs
+a program runs wild for ever
+    caught: tests/sim_self.cpp:547: !w.sim.wild(0)

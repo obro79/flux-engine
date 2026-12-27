@@ -4,7 +4,7 @@
     python3 tests/snapshot_bugs.py lock sync  only bugs whose name has one of these words
 
 Each bug replaces one piece of text in a copy of src/. Then one of build/snapshot,
-build/snapshot_files, build/feed and build/match must fail.
+build/feed, build/match and build/snapshot_files must fail.
 """
 
 # ruff: noqa: E501  A table of source lines reads best with one line for each.
@@ -156,7 +156,7 @@ BUGS = [
         "a failed snapshot counts",
         SNAP,
         "        const Written w = save(dir_, name_, {before, state_of(venue_), state_of(repair_), {}}, step_);\n        older_ = std::exchange(saved_, before), weight_ = w.size;",
-        "        older_ = std::exchange(saved_, before);\n        const Written w = save(dir_, name_, {before, state_of(venue_), state_of(repair_), {}}, step_);",
+        "        older_ = std::exchange(saved_, before);\n        const Written w = save(dir_, name_, {before, state_of(venue_), state_of(repair_), {}}, step_);\n        weight_ = w.size;",
     ),
     (
         "a failed snapshot keeps its room",
@@ -232,7 +232,9 @@ def check(bug):
         text = (box / "src" / file).read_text()
         assert text.count(right) == 1, f"{name}: its text is there {text.count(right)} times"
         (box / "src" / file).write_text(text.replace(right, wrong))
-        for program in ("snapshot", "snapshot_files", "feed", "match"):
+        # snapshot_files last: about once in ten runs it fails with nothing planted, with "file 1 is missing".
+        # Its life() takes the newest snapshot away for a moment, and the log writer may sync the folder just then.
+        for program in ("snapshot", "feed", "match", "snapshot_files"):
             # Without warnings as errors: a bug can leave a name unused.
             command = ["make", "-C", box, "CXXFLAGS=-O2 -Wno-error", f"build/{program}"]
             made = subprocess.run(command, capture_output=True, text=True)

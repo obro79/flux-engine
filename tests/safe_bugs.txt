@@ -1,0 +1,171 @@
+Written by tests/run_bugs.py safe: 76 of 76 bugs tried, 76 noticed, and by what.
+
+tells what is not released yet
+    safe, an old leader goes on talking, run 1: a released record was replaced
+counts only what has happened, not what is on its way
+    safe, an old leader goes on talking, run 1: a command was lost or repeated
+stops when it has caught up only in part
+    safe, an old leader goes on talking, run 1: it healed but a machine is still behind
+speaks as soon as it won
+    safe, an old leader goes on talking, run 298: the follower called old prices good
+an old leader tells a trader that the log lost a report
+    safe, an old leader goes on talking, run 1: a node threw: this trader was told things that the exchange's log no longer has
+prices carry the time now
+    safe, an old leader goes on talking, run 1: the follower called old prices good
+sure while alone, before the witness agreed
+    safe, an old leader goes on talking, run 1: the follower called old prices good
+time from its own clock only
+    safe, an old leader goes on talking, run 1: the clock went back, or a log without a first session
+time not after what is still on its way
+    safe, an old leader goes on talking, run 80: the clock went back, or a log without a first session
+welcome before the login is released
+    safe, logins still on their way, run 20: a command came after its program was replaced
+takes orders while a new program's login is on its way
+    safe, logins still on their way, run 20: a command came after its program was replaced
+a login that is in the log twice replaces itself
+    safe, logins still on their way, run 1: a program was told that it was replaced, and was not
+the first of two logins on their way lets in the second
+    safe, logins still on their way, run 5: a program was let in, but its login is not in the final log
+a trader stays with one machine
+    safe, a winner that is not sure yet, run 1: it healed but a trader is still waiting
+a trader with nothing to do does not notice a dead machine
+    safe, one machine may never return, run 44: it healed but a trader is still waiting
+a follower goes back to an older session
+    safe, an old leader goes on talking, run 1: the follower went back to an older session
+a follower keeps the old machine's clock
+    safe, the clocks can not be compared, run 20: the follower called old prices good
+a machine answers for a session that is not its own
+    safe, told more in the old session, run 2: it healed but the follower is still behind
+a machine that follows answers questions
+    safe, an old leader goes on talking, run 3: the follower called old prices good
+a machine without syncs trusts its disk after a restart
+    safe, stored in memory only, run 14: a power cut was mistaken for damage
+a blank disk vouches for a leader it had replaced
+    safe, a new disk has forgotten that it led, run 21: the follower called old prices good
+a trader with a newer report of the same session is told that the log lost it
+    safe, a new disk has forgotten that it led, run 1,573: a node threw: this trader was told things that the exchange's log no longer has
+sure while the note says either
+    safe, an old leader goes on talking, run 21: the follower called old prices good
+a machine that lost the lead goes on welcoming traders
+    safe, traders leave a machine that is cut off, run 1: a trader is held by a machine that no longer leads
+forgets at a restart what it had released
+    safe, one disk breaks its word, run 823: the released log of a machine has a record that its journal has not
+an order that was dropped can not come again
+    safe, orders are dropped and the lead comes back, run 1: a command was lost or repeated
+without syncs, confirms what is still inside the program
+    the real journal, run 1: what a machine has confirmed is still inside the program
+begins with a snapshot, and then does all of the log again
+    safe, records are forgotten, run 1: a node threw: record 1 was asked for, and it is forgotten
+the exchange does not take what is in the snapshot
+    safe, records are forgotten, run 1: a machine has a wrong report
+a snapshot leaves out who was replaced
+    safe, records are forgotten, run 4,577: a program was told that it was replaced, and was not
+a snapshot leaves out the session
+    safe, records are forgotten, run 1: a machine has a wrong report
+takes a snapshot of what it does not know to be released yet
+    safe, records are forgotten, run 1,816: a node threw: record 16 was asked for, and it is forgotten
+a follower goes on from the last part of a snapshot
+    safe, records are forgotten, run 823: a follower's book is wrong
+a follower calls the books good before they have caught up
+    safe, records are forgotten, the follower falls behind, run 11,344: a follower's book is wrong
+forgets what has not happened here yet
+    safe, records are forgotten, run 1: a node threw: record 17 was asked for, and it is forgotten
+a session may get the name of one that the disk forgot
+    feed, the exchange's disk breaks its word, run 1,200: it healed but a receiver is still behind
+a pile of old messages keeps old prices good
+    feed, a slow receiver and a session that is gone, run 3: a receiver called old prices good
+uses prices with a wrong checksum
+    feed, run 39: a receiver used a change that differs from the log
+waits for as many prices as a wrong count says
+    feed, run 39: it healed but a receiver is still behind
+keeps what only a later part of a snapshot had, though the log lost it
+    feed, the log loses its end while a snapshot is on its way, run 189: a follower's book is wrong
+goes on when a command could not be stored
+    feed, run 6: a receiver heard of a change that is not in the log
+answers before the disk has it
+    power_linux.py power: AssertionError: timed out waiting for an answer from a new leader: pair 0: term 0 starts
+    safe 0: started with 0 records, 0 of them
+after a restart, uses a journal that was not synced
+    safe.py no_power: AssertionError: timed out waiting for both to say that they are blank:  yet, or what it stored last was damaged since
+    pair: the re
+answers about prices for any session
+    safe.py cut: AssertionError: the machine that follows answered a question about prices: b'PKT2\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\
+hangs up on a trader whose login is on its way
+    safe.py cut: AssertionError: the exchange hung up
+hangs up without saying why
+    safe.py cut: AssertionError: the exchange hung up
+prices carry the time now, for real
+    safe.py cut: AssertionError: an old leader called its prices fresh after another one won
+the released log starts again from nothing
+    safe.py cut: AssertionError: the leader does not answer about prices
+keeps a connection that is not logged in
+    safe.py cut: TimeoutError: timed out
+prices on one line only
+    safe.py cut: ValueError: not enough values to unpack (expected 2, got 1)
+a synced journal still counts as not synced
+    safe.py synced: AssertionError: timed out waiting for an answer from a new leader: wrong: record 1 is not the one in the journal. Wrote it again f
+a second start changes the folder before it is refused
+    safe.py synced: AssertionError: timed out waiting for an answer from a new leader: wrong: record 1 is not the one in the journal. Wrote it again f
+a new leader can not begin when the log is full
+    safe.py full: AssertionError: trader 1 was not let in
+does not mind the journal of another machine
+    closely.py other_folder: AssertionError: it starts with the journal of the other machine
+no snapshot counts
+    safe.py forget: AssertionError: timed out waiting for new snapshots: pair 0: term 0 starts
+    safe 0: started with 0 records, 0 of them from a snapshot
+    pair 0: term 1 leading, both copies agree
+    pair 0: refused record 14115 of client 1, 96 bytes, does not fit in memory
+    pair 0: refused record 28189 of client 11, 96 byte
+the journal goes on in one file for ever
+    closely.py parts: AssertionError: the journal goes on in one file
+deletes nothing of the released log
+    shelf: the log goes up to where the older snapshot needs it
+deletes what the older snapshot needs of the released log
+    shelf: the log goes up to where the older snapshot needs it
+reads the snapshot that was under that name before
+    shelf: a snapshot that was taken again is read, and not the one before under that name
+half a snapshot stays
+    shelf: half a snapshot does not stay after a start
+every old released log stays
+    shelf: of the old released logs only the first and the last stay
+cuts a journal that was spoiled in the middle
+    shelf: a bad place before the last part of a journal is damage, and nothing is cut
+a snapshot counts before it is on the disk
+    shelf: a snapshot is on the disk before it has its name, and then the name
+a new part of the journal begins before the old one is on the disk
+    shelf: the end of a part of the journal is on the disk before the next one begins
+the name of a new part of the journal is not synced
+    shelf: then the next part, and its name before anything is promised
+deletes a snapshot that the pair has not heard of
+    shelf: old snapshots go, and a newer one that the pair has not heard of stays
+after a snapshot, the released log begins with nothing before it
+    safe.py forget: AssertionError: timed out waiting for both machines to agree: pair 0: term 0 starts
+    safe 0: started with 0 records, 0 of them from a snapshot
+    pair 0: term 1 leading ALONE, one copy only
+    pair 0: term 1 leading, both copies agree
+    pair 0: term 0 starts
+    safe 0: started with 219250 records, 207518 of the
+the repair service does not begin with the snapshot
+    safe.py forget: AssertionError: timed out waiting for it to take a snapshot: pair 0: term 0 starts
+    safe 0: started with 0 records, 0 of them from a snapshot
+    pair 0: term 1 leading, both copies agree
+    pair 0: term 0 starts
+    safe 0: started with 212592 records, 207518 of them from a snapshot
+    repair: log R: file 1 is mi
+starts again as a machine with a new disk
+    safe.py forget: AssertionError: timed out waiting for both machines to agree:  a snapshot from the other machine, and starts again
+    pair: the released log R was wrong: log R: was cut or replaced. The last record read is gone (record 229362). Wrote it again from the journal. The old files are in ...
+a new session is ahead of the clock
+    feed: feed.cpp:585: venue.session() <= w.clock (seed 1)
+prices in the first of two packets count as new
+    feed: feed.cpp:1042: !feed.good() (seed 1)
+a login lost with the lead is waited for
+    feed: feed.cpp:633: venue.book().resting() == 1 (seed 1)
+waits for a login that was not taken
+    feed: feed.cpp:610: !venue.keeps(18, newer) (seed 1)
+the program does not say what it had released
+    closely.py lied_safe: AssertionError: it follows a leader that has other records in the place of those it had released
+a snapshot may replace what was released
+    closely.py by_snapshot: AssertionError: it follows a leader that has other records in the place of those it had released
+lets in one trader for each round
+    feed: feed.cpp:1177: rounds < 200 (seed 1)
