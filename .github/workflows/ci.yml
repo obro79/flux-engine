@@ -88,6 +88,12 @@ jobs:
       - name: The log forgets, gateways are away for too long and disks are lost, and message 1 is still the same
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/nasdaq_forgets.py
+      - name: Every byte of a day with kills, held against the documents
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_bytes.py
+      - name: What was once found, like a record that stopped both gateways for good
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_found.py
 
   fuzz:
     name: any bytes at all
