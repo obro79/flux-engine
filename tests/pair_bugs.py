@@ -123,6 +123,7 @@ FORGETS = [
     ("forgets the checksum of the log together with the records", LOG, "begin_sum_ = e.sum, ", ""),
     ("holds more for a copy that is away than fits in the log", RULES, "std::min(config_.keep_bytes, config_.max_bytes - config_.max_bytes / 8)", "config_.keep_bytes"),
     ("holds only half a log for a copy that is away", RULES, "config_.max_bytes - config_.max_bytes / 8)", "config_.max_bytes / 2)"),
+    ("a full log has room only after the next message", RULES, "    tidy(w);  // A full log has room", "    // A full log has room"),
     ("holds on to a snapshot that was half sent", RULES, "      if (giving_.seal.seq < log_.begin()) giving_ = {};", "      "),
     ("sends a bad snapshot again and again", RULES, "    if (!giving_.from) giving_ = {};", "    "),
     ("begins no new part of the storage while much is waiting", RULES, "std::clamp<size_t>(part_size_ / 4, 2 * kBatch, 1 << 30)", "2 * kBatch"),
