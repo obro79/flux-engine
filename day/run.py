@@ -1,6 +1,7 @@
 """Plays one day against the exchange, breaks things while it runs, and gives the verdict.
 
     make && python3 day/run.py day/scenarios/two-kills.txt
+    python3 day/run.py --speak nasdaq day/scenarios/two-kills.txt      the same day in OUCH and ITCH, see nasdaq_run.py
 
 What happens, in this order:
   1. The scenario is read, with "random" written out. The tape is made, or opened.
@@ -56,7 +57,6 @@ KEEP_FREE = 2 << 30  # Bytes that stay free on this disk, whatever happens.
 PATIENCE = 20 * SECOND  # So long a fault waits for both copies to hold the same log.
 HEALED = 10  # So many seconds without any answer, after the last fault, and the day is over.
 LATE, LATE_PART = 5 * MS, 0.01  # The player's own lateness that spoils a run: more than this, in more than this part.
-PROGRAMS = ("safe", "pair", "player", "judge")
 NAMES = ("copy 0", "copy 1", "the witness")
 WITNESS = 2
 
@@ -185,13 +185,16 @@ class Follower:
     """A price follower. It can be told to lose packets, and says how many it threw away."""
 
     def __init__(self, machines, seen, seed):
-        client = [machines.build / "venue_client", "--role", "watch", "--seen", seen, "--told", "yes"]
         self.p = machines.spawn(
-            [*client, "--seed", seed, *machines.client_ports()],
+            [*self.command(machines, seen), "--seed", seed],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=machines.errors[3], text=True,
         )  # fmt: skip
         machines.others.append(self.p)
         self.losing = {"A": 0, "B": 0}
+        self.said = {}  # Its last answer.
+
+    def command(self, machines, seen):
+        return [machines.build / "venue_client", "--role", "watch", "--seen", seen, "--told", "yes", *machines.client_ports()]
 
     def lose(self, lines, percent):
         """Returns how many packets of each line it has thrown away so far."""
@@ -200,7 +203,8 @@ class Follower:
         try:
             self.p.stdin.write(f"lose {self.losing['A']} {self.losing['B']}\n")
             self.p.stdin.flush()
-            thrown = json.loads(self.p.stdout.readline())["thrown"]
+            self.said = json.loads(self.p.stdout.readline())
+            thrown = self.said["thrown"]
         except (OSError, ValueError, KeyError):
             return None
         return dict(zip("AB", thrown, strict=True))
@@ -378,6 +382,11 @@ class Breaker(threading.Thread):
 class Run:
     """One run, from the scenario to the verdict. The page (stage.py) looks in while it goes on."""
 
+    # What nasdaq_run.py has others for.
+    SPEAK = "flux"
+    PROGRAMS = ("safe", "pair", "player", "judge")
+    MACHINES, FOLLOWER, BREAKER, PLAYER, HEARD, ANSWERS = Machines, Follower, Breaker, "player", "heard", notes.Heard
+
     def __init__(self, plan, build, keep=None, say=print, changed=lambda: None):
         self.plan, self.build, self.say, self.changed = plan, Path(build).resolve(), say, changed
         self.keep = keep
@@ -389,7 +398,10 @@ class Run:
         self.stopping = threading.Event()  # Set it from anywhere, and all ends early.
         self.asking = threading.Lock()  # The judge is asked by one at a time, and by nobody once the folder goes.
         self.phase = "starting"
-        missing = [p for p in PROGRAMS if not (self.build / p).exists()]
+        self.logs = (0, 1)  # Whose logs the judge gets.
+        if plan.speak != self.SPEAK:
+            raise Refused(f"this day speaks {plan.speak}, and only day/run.py plays that")
+        missing = [p for p in self.PROGRAMS if not (self.build / p).exists()]
         if missing:
             raise Refused(f"run make first, {', '.join(missing)} not built")
         self.dir = Path(keep).resolve() if keep else Path(tempfile.gettempdir()) / f"flux-day-{secrets.token_hex(6)}"
@@ -412,13 +424,16 @@ class Run:
         except tapes.BadTape as e:
             raise Refused(str(e)) from None
         self.plan.check_against(self.tape.first, self.tape.last)
-        need, there = room_for(self.tape), free(self.dir)
+        need, there = self.room(), free(self.dir)
         self.say(f"disk: this run may need {need / 1e9:.2f} GB, and {there / 1e9:.1f} GB are free")
         if there - need < KEEP_FREE:
             raise Refused("less than 2 GB would stay free on the disk, so nothing was started")
         if self.tape.real:
             self.say("Real Nasdaq orders. Do not publish.")
         (self.dir / "scenario.txt").write_text(self.plan.text())
+
+    def room(self):
+        return room_for(self.tape)
 
     def due(self, at):
         """Market time as our clock's. The plan is fixed when the player has begun."""
@@ -430,15 +445,15 @@ class Run:
     def go(self):
         """Plays the day. After this everything has stopped, and the notes are complete."""
         try:
-            self.machines = Machines(self.build, self.dir, self.plan, self.guard, self.tape.lines)
+            self.machines = self.MACHINES(self.build, self.dir, self.plan, self.guard, self.tape.lines)
             self.machines.begin()
-            self.followers = [Follower(self.machines, self.dir / f"seen{i}", i + 1) for i in range(2)]
+            self.followers = [self.FOLLOWER(self.machines, self.dir / f"seen{i}", i + 1) for i in range(2)]
             for follower in self.followers:
                 if not follower.lose("AB", 0):
                     raise Cannot(f"a price follower did not start: {self.last_words(3)}")
             self.meter = meter.Meter(self.programs, self.dir, now_ns)
             self.begin_player()
-            self.breaker = Breaker(self, scenario.groups(self.plan.faults))
+            self.breaker = self.BREAKER(self, scenario.groups(self.plan.faults))
             self.phase = "playing"
             self.changed()
             self.watch()
@@ -459,9 +474,12 @@ class Run:
         alive |= {f"follower {i}": f.p for i, f in enumerate(self.followers)} | {"the player": self.player}
         return {name: p.pid for name, p in alive.items() if p and p.returncode is None}
 
+    def player_ports(self):
+        return self.machines.ports
+
     def begin_player(self):
-        command = [self.build / "player", "--tape", self.tape.path, "--notes", self.dir, "--speed", self.plan.speed]
-        command += ["--port", ",".join(map(str, self.machines.ports))]
+        command = [self.build / self.PLAYER, "--tape", self.tape.path, "--notes", self.dir, "--speed", self.plan.speed]
+        command += ["--port", ",".join(map(str, self.player_ports()))]
         self.player = self.machines.spawn(
             command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=self.machines.errors[3], text=True
         )
@@ -571,17 +589,21 @@ class Run:
         with self.asking:
             return self.asked(name, same_as)
 
+    def judge_command(self, said, faults, logs):
+        command = [self.build / "judge", "--tape", self.tape.path, "--sent", self.dir / "sent", "--ready", self.dir / "ready"]
+        command += ["--heard", self.dir / "heard"]
+        for i in range(len(self.followers)):
+            command += ["--seen", self.dir / f"seen{i}"]
+        for i in logs:
+            command += ["--log", self.dir / str(i)]
+        return [*command, "--faults", faults, "--speed", self.plan.speed, "--allow-ms", self.plan.allow // MS, "--json", said]
+
     def asked(self, name, same_as):
         if self.stopping.is_set():
             raise Cannot("the run was stopped before its end")
         faults, said = self.dir / f"{name}.faults", self.dir / f"{name}.json"
         faults.write_text(self.fault_notes())
-        command = [self.build / "judge", "--tape", self.tape.path, "--sent", self.dir / "sent", "--ready", self.dir / "ready"]
-        command += ["--heard", self.dir / "heard"]
-        for i in range(len(self.followers)):
-            command += ["--seen", self.dir / f"seen{i}"]
-        command += ["--log", self.dir / "0", "--log", self.dir / "1", "--faults", faults, "--speed", self.plan.speed]
-        command += ["--allow-ms", self.plan.allow // MS, "--json", said]
+        command = self.judge_command(said, faults, self.logs)
         command += ["--same-as", same_as] if same_as else []
         judge = self.guard.spawn(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         latest = now_ns() + 600 * SECOND
@@ -618,7 +640,7 @@ class Run:
         """The judge's word, and what only this side can know. A broken promise stays one, but
         nothing else counts if the faults or the player were not what the scenario says."""
         judged, words = said or self.ask_judge(same_as=same_as)
-        names, heard = notes.Names(self.tape), notes.Heard(self.dir / "heard")
+        names, heard = notes.Names(self.tape), self.ANSWERS(self.dir / self.HEARD)
         heard.read()
         sent, answered = notes.times(self.dir / "sent"), heard.answered_at(names)
         self.about_faults(names, heard, sent, answered)
@@ -646,7 +668,7 @@ class Run:
             "speed": self.speed(heard, answered),
             "used": self.meter.result(self.start_, heard.when[-1] if heard.when else self.start_),
             "answered": len(heard.when),
-            "lost": notes.lost(heard.told, self.taken()),
+            "lost": self.lost(heard, judged),
         }
 
     def speed(self, heard, answered):
@@ -656,6 +678,10 @@ class Run:
         took = (heard.when[-1] if heard.when else 0) - self.start_
         said = {"asked": self.plan.speed, "reached": round(self.plan.speed * planned / took, 3) if took > 0 else 0}
         return said | {"seconds": round(took / SECOND, 1), "answer": self.player_said.get("answer")}
+
+    def lost(self, heard, _judged):
+        """Orders that were answered and are not in the log."""
+        return notes.lost(heard.told, self.taken())
 
     def taken(self):
         """What the log of the copy that led last has of each trader."""
@@ -708,7 +734,8 @@ def tell(result, say):
     late = result["late"]
     say(f"  the player: {late['late']} of {late['orders']} orders over {LATE // MS} ms late by its own fault, and it stood still for {late['stood_still_ms']:.0f} ms at most")
     say_numbers(result, say)
-    say(f"  confirmed orders lost: {result['lost']} of {result['answered']}")
+    if result["lost"] is not None:
+        say(f"  confirmed orders lost: {result['lost']} of {result['answered']}")
     for why in result["why"]:
         say(f"  {why}")
 
@@ -727,7 +754,10 @@ def say_numbers(result, say):
 
 def once(plan, build, keep=None, say=print, same_as=None):
     """A whole run. Always ends in a verdict, and always cleans up."""
-    run = Run(plan, build, keep, say)
+    kind = Run
+    if plan.speak == "nasdaq":
+        from nasdaq_run import Run as kind  # Only now, because it needs this file.
+    run = kind(plan, build, keep, say)
     try:
         try:
             run.go()
@@ -762,11 +792,14 @@ def main():
     parser.add_argument("scenario")
     parser.add_argument("--build", type=Path, default=HERE.parent / "build")
     parser.add_argument("--keep", help="a new folder for the notes, the logs and the verdict")
+    parser.add_argument("--speak", choices=scenario.SPEAK, help="orders and prices in our own format or in Nasdaq's published ones, whatever the scenario says")
     parser.add_argument("--same-as", help="the fingerprint of another run of the same day")
     options = parser.parse_args()
     stop_on_signals()
     try:
         plan = scenario.read(options.scenario)
+        if options.speak:
+            plan = scenario.speaking(plan, options.speak)
         result = once(plan, options.build, options.keep, same_as=options.same_as)
     except (scenario.Wrong, Refused) as why:
         print(f"not started: {why}", file=sys.stderr)
@@ -786,4 +819,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.modules["run"] = sys.modules["__main__"]  # nasdaq_run.py is to find this one, and not load it a second time.
     sys.exit(main())
