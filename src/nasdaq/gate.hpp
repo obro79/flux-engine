@@ -82,6 +82,7 @@ struct Setup {
         must(s.stocks.emplace(number(w[1], kStocks), w[2]).second && names.insert("stock " + w[2]).second, "this stock is there twice");
       } else if (w[0] == "account" && w.size() == 5) {
         must(w[1].size() <= soup::kUser && w[2].size() <= soup::kPassword, "a user name has up to 6 letters, a password 10");
+        must(printable(w[1]) && printable(w[2]), "a user name or a password with something in it that nobody can type");  // Such as a space from a web page, which is not one of ours.
         must(plain(w[4], 4), "a firm has up to 4 letters, none of them small");
         std::string low = w[1];
         for (char& c : low) c = c >= 'A' && c <= 'Z' ? char(c + 32) : c;

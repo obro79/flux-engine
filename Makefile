@@ -16,7 +16,7 @@ $(OUT)/%: src/day/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp)
 # Fuzzing: any bytes at all, wherever bytes from outside come in. Linux has a tool
 # for it, libFuzzer. Apple's compiler does not, so there tests/fuzz_main.cpp does the
 # same in a simpler way. This rule has to come before the next one.
-FUZZERS := parse log checkpoint orders feed pair nasdaq_orders itch mold outside
+FUZZERS := parse log checkpoint orders feed pair nasdaq_orders itch mold outside setup give state
 FUZZ_SECONDS ?= 20
 FUZZ_FLAGS := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 ifeq ($(shell uname),Darwin)
@@ -24,7 +24,7 @@ FUZZ_FLAGS += -fsanitize-coverage=inline-8bit-counters tests/fuzz_main.cpp
 else
 FUZZ_FLAGS += -fsanitize=fuzzer
 endif
-$(OUT)/fuzz_%: tests/fuzz_%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp tests/fuzz_*) tests/match.cpp
+$(OUT)/fuzz_%: tests/fuzz_%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp tests/fuzz_* tests/*.hpp) tests/match.cpp
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $(FUZZ_FLAGS) -Isrc $< -o $@
 # libFuzzer keeps what it finds in the first folder, so that is not the one with our seeds.

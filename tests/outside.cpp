@@ -439,7 +439,7 @@ void setup() {
   CHECK(s.stocks.size() == 2 && s.stocks.at(16383) == "BRK.A" && s.users.at(255).login.password == "pass" && s.users.at(1).firm == "F2" && s.end);
   CHECK(!nasdaq::Setup::read("stock 1 A").end && nasdaq::Setup::read("").users.empty());
   for (const char* bad : {"stock 0 A", "stock 16384 A", "stock x A", "stock 1 a", "stock 1 NINELETTR", "stock 1", "stock 1 A B", "stock 1 A\nstock 1 B", "stock 1 A\nstock 2 A", "account A p 256 F", "account A p 0 F",
-                          "account A p 1 firm", "account A p 1 FIRMS", "account ABCDEFG p 1 F", "account A 12345678901 1 F", "account A p 1 F\naccount B p 1 G", "account A p 1 F\naccount a p 2 G", "account A p 1 F\naccount B p 2 F",
+                          "account A p 1 firm", "account A p 1 FIRMS", "account ABCDEFG p 1 F", "account ME\302\240 p 1 F", "account A p\001 1 F", "account A 12345678901 1 F", "account A p 1 F\naccount B p 1 G", "account A p 1 F\naccount a p 2 G", "account A p 1 F\naccount B p 2 F",
                           "account A 1 F", "end-of-day now", "hello"}) {
     bool thrown = false;
     try {
