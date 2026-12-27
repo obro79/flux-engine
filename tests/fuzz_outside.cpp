@@ -413,7 +413,7 @@ struct Exchange : World {
         MUST(m[0] == 'J' && id == e.request && !request.empty() && in("OU", request[0]));
         const bool enter = request[0] == 'O';
         const std::string name = request.substr(enter ? 31 : 24, 14);
-        const auto codes = !readable ? std::set<int>{0x0F} : enter ? refusals(request, options_of(true, request), firm_of(trader), first.edge.stock(symbol(request))) : std::set<int>{};
+        const auto codes = !enter ? std::set<int>{} : !readable ? std::set<int>{0x0F} : refusals(request, options_of(true, request), firm_of(trader), first.edge.stock(symbol(request)));
         const int why = int(big(m, 13, 2));
         MUST(m.substr(15, 14) == (is_name(name) ? name : std::string(14, ' ')));
         return MUST(!codes.empty() ? codes.contains(why) : !enter ? why == 0x15 : why == (e.why == Why::DayOver ? 0x02 : e.why == Why::Blocked ? 0x0C : 0x0A));

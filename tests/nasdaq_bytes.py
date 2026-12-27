@@ -255,6 +255,7 @@ class Check:
     def account(self, c):
         """Works out what this account's orders are now, and stops at the first field that can not be."""
         orders, t, blocked, over, used, going = {}, 0, False, False, collections.Counter(), set()
+        alive = {}  # Those of `orders` that can still be open. To look through all of a day each time took most of a minute.
         replaced = {(q["channel"], q["old"]) for q in (v[1] for k, v in c.asked.items() if len(k) == 2 and k[1] != "Q") if q["kind"] == "U"}
         for i, m in enumerate(c.heard):
             f = read_ouch(m)
@@ -272,6 +273,8 @@ class Check:
             key = channel, f["n"]
             others = {k: v for k, v in f["options"].items() if k != 28}
             o = orders.get(key)
+            if code in "DX":
+                alive = {k: w for k, w in alive.items() if w["open"]}
             # Behind the answer to a mass cancel come those that it takes, and nothing else before the last of them.
             assert not going or code == "C" and key in going and (f["why"], f["t"]) == ("U", went), (where, going)
             if code in "AUJXGK":  # These use up a number, and it has to be a higher one.
@@ -300,7 +303,7 @@ class Check:
                     self.moves[was["ref"]].append((t, "replaced", f["ref"]))
                 assert f["ref"] not in self.refs and f["ref"] > 0 and f["state"] in "LD", where
                 new |= dict(open=0 if f["state"] == "D" else f["qty"], user=c.user, firm=c.firm, born=t, post=q["options"].get(12) == b"P")
-                orders[key] = self.refs[f["ref"]] = new
+                orders[key] = alive[key] = self.refs[f["ref"]] = new
             elif code == "J":
                 q = c.asked[key][1]
                 reasons = {0x15} if q["kind"] == "U" else cost_of_refusal(q, False) or {0x02} if over else cost_of_refusal(q, blocked)
@@ -311,7 +314,7 @@ class Check:
                 assert q["kind"] == {"X": "C", "G": "D", "K": "E"}[code] and f["firm"] == q["firm"] and others == {k: v for k, v in q["options"].items() if k != 28}, (where, q)
                 assert code != "X" or f["sym"] == q["sym"], where
                 if code == "X":
-                    going, went = {k for k, w in orders.items() if w["open"] and self.meant(q, w)}, t
+                    going, went = {k for k, w in alive.items() if self.meant(q, w)}, t
                     self.count["mass cancels of a group"] += 24 in q["options"] and len(going)
                 blocked = code == "G" or blocked and code != "K"
             elif code == "Q":
@@ -329,7 +332,7 @@ class Check:
                     self.moves[o["ref"]].append((t, "traded", f["qty"], f["match"], f["liq"]))
                 elif code == "D":
                     assert f["why"] == "Q" and f["aiq"] == "W" and f["liq"] == "R" and f["qty"] == o["open"] and t == o["born"], (where, o)
-                    met = [w for w in orders.values() if w["open"] and w is not o and w["sym"] == o["sym"] and (w["side"] == "B") != (o["side"] == "B") and w["price"] == f["price"]]
+                    met = [w for w in alive.values() if w is not o and w["sym"] == o["sym"] and (w["side"] == "B") != (o["side"] == "B") and w["price"] == f["price"]]
                     assert any(f["missed"] == min(o["open"], w["open"]) for w in met), (where, o, met)
                     assert limit is None or (f["price"] <= limit if o["side"] == "B" else f["price"] >= limit), where
                     o["open"] = 0
