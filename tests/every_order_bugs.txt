@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py every_order: 32 of 82 bugs tried, 32 noticed, and by what.
+Written by tests/run_bugs.py every_order: 50 of 82 bugs tried, 50 noticed, and by what.
 
 votes twice in one term
     case 5, 844 states: two leaders in one term
@@ -236,3 +236,56 @@ a blank disk is let in half filled
     case 1, 1,215,498 states: a released record was replaced
 a blank disk is let in without the witness
     case 1, 2,628,890 states: a released record was replaced
+what a blank disk stores counts at once
+    case 1, 1,100,178 states: a released record was replaced
+the lost disk's confirmations still count
+    case 1, 2,124,128 states: a released record was replaced
+all new disks get the same name
+    not found in 53,058,016 states. It needs two blank disks and four notes. `every_order 2 4 1 0 2 0` finds it, in 16 minutes.
+does not notice that a new disk was replaced again
+    not found in 53,058,016 states. It needs two blank disks. `every_order 2 3 1 0 2 0` does not find it, and more notes did not fit in 14 GB.
+does not store that the disk was refilled
+    not found in 53,064,118 states. It can only make things slower or stop them, and every_order does not look at that. The copy does not vote or lead for longer than it has to.
+helps to replace a leader it can hear
+    not found in 53,058,016 states. It can only make things slower or stop them, and every_order does not look at that. And no poll is sent here: a copy may stand for election at any moment.
+what a silent copy confirmed before still counts
+    not found in 49,618,097 states. It needs a disk that loses what it said it had synced. Here only a blank disk does.
+says only me though it hears nobody
+    not found in 53,121,148 states. It can only make things slower or stop them, and every_order does not look at that. Alone it releases nothing before the witness agrees.
+does not listen again after a silence of both
+    not found in 53,063,654 states. It can only make things slower or stop them, and every_order does not look at that. And here a clock may say anything.
+excuses a dead copy after each silence of the witness
+    not found in 112,985,778 states. It can only make things slower or stop them, and every_order does not look at that. And here a clock may say anything.
+releases alone while it hears nobody
+    case 1, 9,624 states: the newest leader lacks a released record
+    case 7, 10,190 states: the newest leader lacks a released record
+    case 6, 13,930 states: the newest leader lacks a released record
+    case 3, 21,259 states: the newest leader lacks a released record
+    case 2, 21,745 states: the newest leader lacks a released record
+    case 10, 63,828 states: the newest leader lacks a released record
+    case 9, 72,752 states: the newest leader lacks a released record
+    case 4, 73,307 states: the newest leader lacks a released record
+    case 5, 157,238 states: the newest leader lacks a released record
+    case 8, 721,19
+takes any answer for a sign that a batch was lost
+    not found in 53,058,016 states. It can only make things slower or stop them, and every_order does not look at that. Here a leader may take a batch for lost at any moment.
+never notices that a batch was lost
+    not found in 53,058,016 states. It can only make things slower or stop them, and every_order does not look at that. Here a leader may take a batch for lost at any moment.
+waits for a batch from an earlier lead
+    not found in 53,058,016 states. It can only make things slower or stop them, and every_order does not look at that. Here a leader may take a batch for lost at any moment.
+a follower takes records too
+    case 11, 54,425 states: a copy was asked to replace a released record
+    case 4, 54,425 states: a copy was asked to replace a released record
+    case 5, 161,293 states: a copy was asked to replace a released record
+    case 12, 186,387 states: a copy was asked to replace a released record
+    case 6, 213,299 states: the newest leader lacks a released record
+    case 9, 365,527 states: the newest leader lacks a released record
+    case 7, 441,984 states: the newest leader lacks a released record
+    case 3, 491,688 states: the newest leader lacks a released record
+    case 10, 594,779 states: the newest leader lacks a relea
+logs that differ under one term are taken for the same
+    not found in 53,058,016 states. It needs a disk that loses what it said it had synced. Here only a blank disk does.
+forgets what no snapshot covers
+    case all, 0 states: the program crashed
+never sends a snapshot
+    not found in 18,718,459 states. It can only make things slower or stop them, and every_order does not look at that. The other copy stays behind for ever.
