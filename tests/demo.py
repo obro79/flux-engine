@@ -349,26 +349,30 @@ def two_at_once(v):
 
 def noticed(v):
     """After a drop the page says when it was noticed, never sooner than the engine did, and claims no repair time."""
-    out = []
+    out, late = [], []
     for _ in range(4):
         run, stop, seen = v.stage.run, threading.Event(), []
 
         def follow(run=run, stop=stop, seen=seen):
             while not stop.is_set():
                 looked = time.time()
-                if s := run.tool("view", 5):
+                # A worker that is just writing is left out of the number, and the tool says so.
+                if (s := run.tool("view", 5)) and not s["unreadable_workers"]:
                     seen.append((looked, s["broken"][0]))
 
-        t = threading.Thread(target=follow)
+        t, say, sent = threading.Thread(target=follow), run.say, []
         t.start()
+        run.say = lambda text, say=say, sent=sent: (sent.append(time.time()), say(text))[1]
         f = v.break_it("drop", "A")
+        run.say = say
         stop.set()
         t.join()
         assert "recovered_ms" not in f and "within_ms" not in f, f
         unaware = max(at for at, n in seen if n == seen[0][1])  # The last look that showed no broken list.
-        assert f["at"] + f["noticed_ms"] / 1000 > unaware, (f, unaware)
-        out.append(round(f["noticed_ms"], 1))
-    return {"ms": out}
+        # It counts from when the drop was sent. That is some milliseconds after the press if the machine is busy.
+        assert sent[0] + f["noticed_ms"] / 1000 > unaware, (f, sent, unaware)
+        out.append(round(f["noticed_ms"], 1)), late.append(round((sent[0] - f["at"]) * 1000, 1))
+    return {"ms": out, "sent_after_ms": late}
 
 
 def whole_delay(v):
