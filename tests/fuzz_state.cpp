@@ -79,24 +79,6 @@ void mend(std::string& whole) {
   const u32 sum = crc32(whole.data() + sizeof sum, whole.size() - sizeof sum);
   memcpy(whole.data(), &sum, sizeof sum);
 }
-// Edge can not count with a time that is thousands of years away, and does not look whether a state has one.
-// ALL=1 leaves it, and finds that at once. Else nothing behind it would be found.
-void mend_clocks(std::string& whole) {
-  if (getenv("ALL") || whole.size() < nasdaq::kStateHead) return;
-  snapshot::Reader r{std::string_view(whole).substr(nasdaq::kStateHead)};
-  try {
-    Made::read_blocks(r), Made::read_book(r);
-  } catch (const std::runtime_error&) {
-    return;
-  }
-  if (r.in.size() < Made::kClocks) return;
-  size_t at = whole.size() - r.in.size() + sizeof(nasdaq::Stamp) + sizeof(i64);
-  for (u64 most : {u64(1) << 60, u64(1) << 60, u64(1) << 60, u64(1) << 48}) {  // wall_, wall_at_, midnight_, time_
-    u64 x;
-    memcpy(&x, whole.data() + at, sizeof x), x %= most, memcpy(whole.data() + at, &x, sizeof x);
-    at += sizeof x;
-  }
-}
 void change(Input& in, std::string& whole, const Made::Map& map) {
   static constexpr std::array<u64, 12> kOdd{0, 1, 2, 7, 8, 255, 65'535, u64(1) << 32, (u64(1) << 48) - 1, u64(1) << 48, u64(1) << 63, ~u64(0)};
   const u8 what = in.number(), where = in.number();
@@ -204,7 +186,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (choice & 64 && whole.size() >= nasdaq::kStateHead) whole.replace(sizeof(u32), sizeof nasdaq::kStateMagic, bytes(nasdaq::kStateMagic));
   }
   const bool as_it_was = whole == made.state[which];
-  if (choice & 1) mend_clocks(whole), mend(whole);
+  if (choice & 1) mend(whole);
   else if (!as_it_was) return !nasdaq::good_state(whole) ? 0 : (abort(), 1);
 
   // It is the newest one on the disk, and there is one before it that is good.

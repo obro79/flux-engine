@@ -304,6 +304,10 @@ void no_sense() {
       {"an order that is neither post-only nor not", put(order + 25, u8(7))},
       {"a day that is neither open nor not", put(open, u8(2))},
       {"a day that is open and has no session", [&](std::string& s) { s = good.substr(0, session - 8) + std::string(8 + 8 * (kStocks - 1) + 8 + 8, 0); }},
+      {"a time that no message could say", put(open - 24, u64(1) << 48)},
+      {"a clock that is years away", put(open - 48, i64(1) << 62)},
+      {"a clock that was looked at years ago", put(open - 40, std::numeric_limits<i64>::min())},
+      {"a midnight that is years away", put(open - 32, std::numeric_limits<i64>::min())},
       {"a session without a name", put(session, ' ')},
       {"a session whose name no listener takes", put(session, '\n')},
   };

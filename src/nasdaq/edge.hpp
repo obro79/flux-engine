@@ -128,6 +128,9 @@ class Edge {
   void carry(Io& io) {
     book_.carry(io);
     io(newest_), io(exchange_), io(wall_), io(wall_at_), io(midnight_), io(time_), io(refs_), io(match_), io(open_), io(over_);
+    // No record can make such a clock, and no message could say it: the gateway would stop at the next one, and again at every start.
+    static constexpr i64 kFar = i64(1) << 62;
+    if (Io::kReads && (time_ > kLatest || wall_ < 0 || wall_ >= kFar || wall_at_ < -kFar || wall_at_ >= kFar || midnight_ < -kFar || midnight_ >= kFar)) throw std::runtime_error("a state with a time that can not be");
     io.text(session_);
     if (!session_.empty()) stream(io, itch_, 0);
     for (u16 stock = 1; stock < kStocks; stock++) {
