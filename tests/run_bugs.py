@@ -14,6 +14,7 @@ Bugs that need real programs, sockets and clocks come last, one at a time.
 
 import argparse
 import concurrent.futures
+import os
 import re
 import shutil
 import subprocess
@@ -34,6 +35,7 @@ import sim_planted  # noqa: E402
 import snapshot_bugs  # noqa: E402
 
 HERE = Path(__file__).parent
+RECORDS = Path(os.environ.get("RECORDS", HERE))  # Another folder, so that a long run does not change the checkout all the time.
 
 
 def pair(bug):
@@ -110,7 +112,7 @@ def names(bugs, at):
 
 class Record:
     def __init__(self, name, bugs, at):
-        self.name, self.order, self.path = name, list(names(bugs, at)), HERE / f"{name}_bugs.txt"
+        self.name, self.order, self.path = name, list(names(bugs, at)), RECORDS / f"{name}_bugs.txt"
         self.said, self.lock = {}, threading.Lock()
         if self.path.exists():
             for one, said in re.findall(r"^(\S.*)\n((?:    .*\n?)+)", self.path.read_text(), re.M):

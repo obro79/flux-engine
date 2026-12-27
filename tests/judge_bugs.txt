@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py judge: 138 of 182 bugs tried, 138 noticed, and by what.
+Written by tests/run_bugs.py judge: 140 of 182 bugs tried, 140 noticed, and by what.
 
 the tape's checksum
     FAIL a bit of the tape
@@ -276,3 +276,7 @@ longer than allowed
     FAIL a stop that is too long
 nobody said the speed
     FAIL a stop that only the speed shows
+nobody said how long it may stop
+    FAIL no word about how long it may stop
+the longest stop, not the last
+    tests/day_judge.cpp:1175: w.word == Word::Kept && w.stops.size() == 2 && w.longest >= 249 * kMs && w.longest <= 251 * kMs && w.stopped_for > 310 * kMs
