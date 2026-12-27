@@ -12,6 +12,7 @@
 """
 
 import argparse
+import contextlib
 import random
 import shutil
 import signal
@@ -20,6 +21,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 import nasdaq_trade
@@ -289,7 +291,106 @@ def frozen(a):
         world.close()
 
 
-TESTS = {t.__name__: t for t in (dark, dark_kill, real_dark, slow_copy, beside, frozen)}
+def flood(a, clients=4, count=30_000_000, keep=64):
+    """Four programs send orders in the exchange's own format as fast as they are answered. Does the gateway keep up?"""
+    world = World(False, a.seed, options=("--file-mb", 16, "--keep-mb", keep, "--delete-logs", "yes", "--keep-reports", 5000, "--keep-changes", 4096))
+    try:
+        bots = [Bot(world, user, a.seed) for user in TRADERS]
+        trade(world, bots, 40)
+        settle(world, bots)
+        ports = ["--port", world.native[0], "--repair-port", world.repair[0], "--feed-port-a", world.old_lines[0], "--feed-port-b", world.old_lines[1]]
+        load = [subprocess.Popen([str(x) for x in [nasdaq_trade.BUILD / "venue_client", "--role", "load", "--trader", 20 + k, "--seed", k + 1, "--count", count, "--stock", 5000, "--window", 1000, "--lost-reports", "go-on", *ports]],
+                                 stdout=subprocess.DEVNULL, ) for k in range(clients)]
+        began, worst = time.monotonic(), 0
+        try:
+            while any(p.poll() is None for p in load) and time.monotonic() - began < 150:
+                last = max(int(p.name[2:10]) for p in (world.dir / "0").glob("V-????????.log") if p.stat().st_size and p.open("rb").read(8) != bytes(8))
+                open_ = subprocess.run(["lsof", "-p", str(world.gate[0].pid), "-Fn"], capture_output=True, text=True).stdout
+                reads = [int(x.rsplit("V-", 1)[1][:8]) for x in open_.splitlines() if "/V-" in x and x.endswith(".log")]
+                behind = last - min(reads, default=last)
+                worst = max(worst, behind)
+                print(f"  {time.monotonic() - began:5.1f} s: the exchange writes file {last}, the gateway reads {min(reads, default=0)}, the log begins with {world.log_begins(0)}", flush=True)
+                if shutil.disk_usage(world.dir).free < 4 << 30:
+                    return f"stopped: the disk is nearly full. At most {worst} files behind"
+                if "It stays closed" in world.said(0):
+                    return f"FOUND: the gateway was never away, and has lost the day after {time.monotonic() - began:.0f} s: {world.said(0)[-400:]}"
+                time.sleep(3)
+        finally:
+            for p in load:
+                p.kill()
+                p.wait()
+        return f"it kept up, at most {worst} files behind"
+    finally:
+        world.close()
+
+
+def flood_as_shipped(a):
+    """The same with the limits that the programs have if nobody says otherwise."""
+    return flood(a, keep=1024)
+
+
+def full(a):
+    """The disk of the one exchange is full for some seconds, then there is room again. macOS only."""
+    from power_cut import new_disk, run
+
+    work = Path(tempfile.mkdtemp(prefix="flux-full-"))
+    disk, image, said, world = work / "disk", work / "disk.dmg", [], None
+    disk.mkdir()
+    new_disk(image, "300m")
+    run("hdiutil", "attach", "-nobrowse", "-mountpoint", disk, image)
+    was, tempfile.tempdir = tempfile.tempdir, str(disk)
+    try:
+        world = World(False, a.seed, options=ONE, gate_options=OFTEN)
+        bots, flood = [Bot(world, user, a.seed) for user in TRADERS], Flood(world, "FLOOD", a.seed)
+        flood.until_forgotten()
+        trade(world, bots, 100)
+        settle(world, bots)
+        before = {user: raw(world, user) for user in TRADERS}
+        with contextlib.suppress(OSError), open(disk / "filler", "wb", buffering=0) as f:
+            while f.write(bytes(4096)):
+                pass
+        end = time.monotonic() + 20
+        codes = []
+        while time.monotonic() < end:
+            try:
+                flood.session.poll()
+                for _ in range(200):
+                    flood.session.enter("B", 1, "AAPL", 1, time_in_force="3")
+                flood.session.poll(0.02)
+            except (ConnectionError, OSError):
+                try:
+                    flood.session.login()
+                except (ConnectionError, OSError):
+                    time.sleep(0.05)
+            for table, start in (world.gate, world.start_gate), (world.up, world.start):
+                if table[0].poll() is not None:
+                    codes.append(("gateway" if table is world.gate else "exchange", table[0].poll()))
+                    time.sleep(0.2)
+                    start(0)
+        left = {p.name: p.stat().st_size for p in world.streams(0).iterdir()}
+        print(f"  while it was full, these ended: {Counter(codes)}. The gateway's folder: {left}")
+        print("  said:", Counter(line[:140] for line in world.said(0).splitlines() if "rror" in line or "space" in line or "could not" in line))
+        (disk / "filler").unlink()
+        time.sleep(1)
+        for table, start in (world.up, world.start), (world.gate, world.start_gate):
+            if table[0].poll() is not None:
+                start(0)
+        settle(world, bots)
+        same_story(world, before, 0)
+        flood.send(3000)
+        trade(world, bots, 60)
+        settle(world, bots)
+        compare(world, bots)
+        return "it went on when there was room again, and every message is the same"
+    finally:
+        if world:
+            world.close()
+        tempfile.tempdir = was
+        subprocess.run(["hdiutil", "detach", "-force", disk], capture_output=True)
+        shutil.rmtree(work)
+
+
+TESTS = {t.__name__: t for t in (dark, dark_kill, real_dark, slow_copy, beside, frozen, full, flood, flood_as_shipped)}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
