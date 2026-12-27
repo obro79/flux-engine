@@ -166,9 +166,9 @@ def bytes_(folder, rnd):
                     word, text = judge(logs, tape=bad)
                     if word != "BROKEN" and "has no place in OUCH" not in text:
                         missed.append(f"line {n + 1} with another {field}, act {act}: {text}")
-    # The times and the free words: what the formats promise nothing about is not to be held against anybody. All else is.
-    may = {"heard S byte", "heard Q byte"}
-    left = [m for m in missed if not any(m.startswith(x) for x in may)]
+    # From outside nobody knows the exchange's clock, and the time in these two is about nothing else that was heard. And the notes
+    # do not say about which channel a question was. With the logs both are known. All else has to be noticed.
+    left = [m for m in missed if not re.fullmatch(r"heard ([SQ] byte [1-8]|Q byte 17) outside: KEPT", m)]
     # The two logs. A copy that lacks the end, a damaged one, and only one of two.
     files = sorted((notes / "0").glob("R-*.log"))
     damaged = folder / "damaged"

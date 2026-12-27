@@ -1,6 +1,7 @@
 """Lies that change many messages at once, in a way that fits together. tests/nasdaq_day.py changes one byte at a time, and those
 that it can not notice alone it sets aside. The judge of a Nasdaq day is asked about each lie, with the logs and from outside.
-It must not say KEPT to any of them, and must say it to the lies that are none.
+It must not say KEPT to any of them, and must say it to the lies that are none. What it can not see from outside is here too:
+then it has to say so in words.
 
     python3 tests/nasdaq_judge_breaks.py [--seed 5]              every lie. It ends with 1 if the judge believed one
     python3 tests/nasdaq_judge_breaks.py --notes FOLDER number   only lies with this word, about a day that --keep FOLDER left
@@ -85,9 +86,16 @@ def set_time(m, mine, t):
     m[at : at + size] = t.to_bytes(size, "big")
 
 
+def later(heard, *seen):
+    """Every clock was an hour ahead, and all messages agree."""
+    for all_, mine in (heard, True), *((x, False) for x in seen):
+        for r in all_:
+            set_time(r[3], mine, time_of(r[3], mine) + 3600 * 10**9)
+
+
 def stands_still(heard, *seen, swap=False):
-    """The clock of the second machine was behind, so for some time every message has the same time. That is no lie: time never
-    goes back. But if then the second follower hears two of those messages the other way round, number N is not the same for all."""
+    """The clock of the second machine was behind, so for some time every message has the same time. From outside that is no lie:
+    time never goes back. The logs tell that it was not so. But if then the second follower hears two of those messages the other way round, number N is not the same for all."""
     middle = len(seen[0]) // 2
     first, last = time_of(seen[0][middle][3], False), time_of(seen[0][middle + 200][3], False)
     for all_, mine in (heard, True), *((x, False) for x in seen):
@@ -100,12 +108,17 @@ def stands_still(heard, *seen, swap=False):
         x[i][3], x[i + 1][3] = x[i + 1][3], x[i][3]
 
 
+OUTSIDE = "outside"
+
+
 def lies():
-    """What is changed, how, and the only thing that may be said about it: KEPT, if nothing is wrong with it."""
+    """What is changed, how, and whether KEPT is the right word for it. OUTSIDE: only for whoever has no logs."""
     yield "nothing is changed", lambda *all_: None, True
-    yield "the clock stands still for 200 messages", stands_still, True
+    yield "the clock stands still for 200 messages", stands_still, OUTSIDE
+    yield "all clocks are an hour ahead", later, OUTSIDE
     yield "the clock stands still, and two followers hear another message under one number", lambda *all_: stands_still(*all_, swap=True), False
     yield "the answer to every question for the next number is 1", edit("Q", "", lambda m, _: struct.pack_into(">I", m, 9, 1)), False
+    yield "the answer to every question for the next number is a million too high", edit("Q", "", lambda m, _: struct.pack_into(">I", m, 9, int.from_bytes(m[9:13], "big") + 10**6)), False
     yield "no question is ever answered", drop("Q", ""), False
     yield "all trades have the number 7", edit("E", "E", lambda m, mine: struct.pack_into(">Q", m, 26 if mine else 23, 7)), False
     yield "the public never hears that a stock may be traded", drop("", "H"), False
@@ -138,7 +151,8 @@ def main():
             h, s, t = (write(folder / n, x) for n, x in zip("hst", told, strict=True))
             for logs in (True, False):
                 word, text = judge(logs, heard=h, seen0=s, seen1=t)
-                right = (word == "KEPT") == fine
+                right = (word == "KEPT") == (fine is True or (fine is OUTSIDE and not logs))
+                right &= logs or word != "KEPT" or "Whether they are right nobody sees from outside" in text
                 believed += not right
                 why = "" if word == "KEPT" else ": " + " ".join(text.split("\n")[1].split())[:150]
                 print(f"{'ok  ' if right else 'FAIL'} {what}. {'By the logs' if logs else 'From outside'} {word}{why}", flush=True)

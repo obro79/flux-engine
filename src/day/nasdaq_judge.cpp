@@ -25,10 +25,15 @@
 //   7  Bought = sold, for the same money, and so on, from the messages of OUCH alone.
 //   8  As in judge.cpp.
 //
+// With the logs, each message also has to have the time that the log gives it.
+//
 // What is not checked, because the formats have no place for it: whether a follower knew that its prices
-// were old. How long after the answer the price came is measured and printed. And the time of
-// a message is only compared with the other messages about the same thing.
+// were old. How long after the answer the price came is measured and printed. And from outside nobody sees what
+// time it was in the exchange. There a time is compared with the other messages about the same thing, it may not
+// go back, and if it stood still for long while messages came, the judge does not say KEPT. A clock that is
+// wrong by the same all day is not noticed. in_words() says so.
 #define JUDGE_WITHOUT_MAIN
+#include <unordered_set>
 #include <utility>
 
 #include "judge.cpp"
@@ -128,6 +133,8 @@ class NasdaqJudge : public Judge<PlainOuch> {
     u32 used = 0;  // Log: the last message that was compared.
     u64 newest = 0, trades = 0;  // Numbers of orders and trades only go up.
     u64 time = 0;
+    std::optional<std::pair<i64, u64>> began;  // When the first message came, and the time in it.
+    i64 heard = 0;                             // When the newest came.
     struct One {
       u16 stock;
       u8 side;
@@ -140,7 +147,8 @@ class NasdaqJudge : public Judge<PlainOuch> {
     };
     std::unordered_map<u64, One> orders;
     std::map<std::array<u32, 3>, There> levels;
-    std::set<u16> listed;
+    std::set<u16> listed, trading;
+    std::unordered_set<u64> matches;  // The numbers of the trades so far.
     std::string setup;  // The letters of the events so far.
     u64 missing = 0, missing_at = 0;  // So many never came. And when the first of them happened, if an answer told that.
     std::vector<i64> late;  // How long after the first answer about the same thing.
@@ -180,18 +188,25 @@ class NasdaqJudge : public Judge<PlainOuch> {
   u64 unheard_ = 0, not_sent_ = 0, silent_ = 0;
   std::vector<u16> accounts_;  // Log: in the order in which they were made.
   bool open_ = false;
+  std::unordered_map<u32, u32> named_;  // Of each lane, the highest number that an answer had.
+  struct DayClock {  // Log: what time it is in the messages. The last gateway said it, and the exchange's clock counts on from there.
+    i64 wall = 0, at = 0, midnight = 0;
+    u64 time = 0;
+    bool day = false;
+  } clock_;
 
  public:
   u64 again = 0, queries = 0, setup = 0, canceled_late = 0;
   std::array<u64, 128> letters{}, public_letters{};
   explicit NasdaqJudge(const Notes& notes) : Judge(notes), log_(!notes.logs.empty()) {}
+  std::string times;  // What a follower saw of the time, for people.
   std::vector<i64> late() const { return public_.empty() ? std::vector<i64>{} : public_[0].late; }
 
   Verdict run() {
     try {
       read_tape(), read_lanes(), read_faults(), read_sent([&](u32 n) { return line(n).stock; });
       if (!notes_.seen) unknown("the notes of the price followers are missing. Say none if there were none");
-      else for (View f : *notes_.seen) public_.push_back({.in = Reader(f, "a price follower"), .orders = {}, .levels = {}, .listed = {}, .setup = {}, .late = {}});
+      else for (View f : *notes_.seen) public_.push_back({.in = Reader(f, "a price follower"), .began = {}, .orders = {}, .levels = {}, .listed = {}, .trading = {}, .matches = {}, .setup = {}, .late = {}});
       told_.emplace(*notes_.heard, "what the accounts heard");
       books_.emplace(limits_), print_.resize(limits_.stocks);
       log_ ? by_the_logs() : by_the_tape();
@@ -271,8 +286,22 @@ class NasdaqJudge : public Judge<PlainOuch> {
       }
     if (silent) stopped(8, text(silent) + " lines were sent and are not in the log. The first is line " + text(first));
   }
-  // What the client wrote, or what the gateway wrote for it, without the 24 bytes of the gateway's own.
-  std::string words(View more, u64 seq) const {
+  // More does not fit into the 6 bytes that ITCH has for it.
+  static constexpr i64 kLatest = (i64(1) << 48) - 1;
+  void tells_time(i64 t, i64 wall) {
+    if (wall >= clock_.midnight && (!clock_.day || wall - clock_.midnight <= kLatest)) clock_.wall = wall, clock_.at = t;
+    clock_.time = std::max(clock_.time, u64(std::clamp<i64>(clock_.wall + (t - clock_.at) - clock_.midnight, 0, kLatest)));
+  }
+  void begins_day(View said) {
+    i64 midnight;
+    if (clock_.day || said.size() < sizeof midnight) return;
+    memcpy(&midnight, said.data(), sizeof midnight);
+    if (midnight > clock_.wall || midnight < clock_.wall - i64(25) * 3600 * 1'000'000'000) throw Broken{1, 0, "the day in the log did not begin at the midnight before it"};
+    clock_.day = true, clock_.midnight = midnight, clock_.time = u64(std::min(clock_.wall - midnight, kLatest));
+  }
+  // What the client wrote, or what the gateway wrote for it, without the 24 bytes of the gateway's own. The first 8
+  // of those are the time at which it got the message.
+  std::string words(View more, u64 seq, i64& wall) const {
     std::string all;
     for (size_t at = 0; at < more.size(); at += sizeof(Tail)) {
       Tail t;
@@ -281,15 +310,23 @@ class NasdaqJudge : public Judge<PlainOuch> {
     }
     const size_t size = all.size() < 2 ? 0 : size_t(u8(all[0])) + size_t(u8(all[1])) * 256;
     if (size < 24 || size > all.size() - 2) throw Broken{1, 0, "record " + text(seq) + " of the log has no stamp of a gateway"};
+    memcpy(&wall, all.data() + 2, sizeof wall);
     return all.substr(26, size - 24);
   }
   void record(const Logged& c, View more, u64 seq) {
     if (c.t <= last_time_) throw Broken{1, 0, "the times in the log do not go up at record " + text(seq)};
     last_time_ = c.t;
-    if (c.magic == kLoggedMagic && !c.trader && c.act == Begin && more.empty()) return void(v_.sessions++);
+    if (c.magic == kLoggedMagic && !c.trader && c.act == Begin && more.empty()) {
+      // It can be another machine from here on, with another clock. The day goes on from where it was.
+      clock_.wall = clock_.midnight + i64(clock_.time), clock_.at = c.t;
+      return void(v_.sessions++);
+    }
     if (c.magic != kOutside) throw Broken{1, 0, "record " + text(seq) + " of the log is not from a gateway"};
-    const std::string said = words(more, seq);
-    first_ = 0, t_ = 0;
+    i64 wall = 0;
+    const std::string said = words(more, seq, wall);
+    tells_time(c.t, wall);
+    if (c.act == kDay) begins_day(said);
+    first_ = 0, t_ = clock_.time;
     switch (c.act) {
       case kDay:
         setup++;
@@ -317,8 +354,9 @@ class NasdaqJudge : public Judge<PlainOuch> {
             if (way_[l->second.lines[i]] != Way::Less) last = u32(i + 1);
         if (const auto g = next(c.trader, 0)) {
           if (g->m[0] != 'Q') wrong(*g, c.trader, 0, "what came is not the answer to a question");
-          if (number(g->m, 9, 4) > last + 1u) wrong(*g, c.trader, 0, "the next number is " + text(number(g->m, 9, 4)) + ", and the last one in the log is " + text(last));
-        }
+          if (number(g->m, 9, 4) != last + 1u) wrong(*g, c.trader, 0, "the next number is " + text(number(g->m, 9, 4)) + ", and the last one in the log is " + text(last));
+          options(*g, c.trader, 0, 13, u8(c.id >> 32), false), at_its_time(*g, c.trader);
+        } else unheard_++;
         return;
       }
       case kEnter:
@@ -359,7 +397,7 @@ class NasdaqJudge : public Judge<PlainOuch> {
   // ---- One line of the tape, or a repeat of it, and all that has to be heard about it.
   void one(u32 n, bool repeat) {
     const TapeLine l = line(n);
-    said_.clear(), want_.clear(), first_ = 0, t_ = 0;
+    said_.clear(), want_.clear(), first_ = 0, t_ = clock_.time;  // Outside that is 0, and the first message says it.
     const Ask a{way_[n] == Way::Less ? 0 : id(n), way_[n] == Way::Enter ? 0 : id(order_[l.target]), l.price, l.act == Cancel ? 0 : l.qty, l.trader, l.stock, l.act, l.side, n};
     books_->apply(a, way_[n], only_wait_[n], repeat, said_);
     if (repeat) {
@@ -464,6 +502,13 @@ class NasdaqJudge : public Judge<PlainOuch> {
     const auto i = ref_.find(owner(s.trader, s.order));
     return i == ref_.end() ? 0 : i->second;  // 0: its answer was not heard, so nobody knows.
   }
+  // Log: a message that is about no order.
+  void at_its_time(const Got& g, u16 trader) const {
+    if (const u64 t = number(g.m, 1, 8); t != t_) wrong(g, trader, 0, "its time is " + text(t) + ", and by the log it is " + text(t_));
+  }
+  void at_its_time(const Public& f, const Got& g) const {
+    if (const u64 t = number(g.m, 5, 6); t != t_) wrong(f, g, "its time is " + text(t) + ", and by the log it is " + text(t_));
+  }
   void answered_by(u32 n, i64 when) {
     if (when < sent(n)) return unknown("the notes say that line " + text(n) + " was answered before it was sent");
     answers_.push_back({when, n});
@@ -527,6 +572,7 @@ class NasdaqJudge : public Judge<PlainOuch> {
       if (m[i + 1] == 28) channel = u8(m[i + 2]);
     if (m[0] == 'Q') {
       if (!log_) queries++, v_.reports++;
+      options(g, trader, 0, 13, channel, false), next_number(trader, channel, g);  // Which channel it asked about is not in its notes.
       return 0;
     }
     const u32 ref = u32(number(m, m[0] == 'U' ? 13 : 9, 4));
@@ -534,6 +580,8 @@ class NasdaqJudge : public Judge<PlainOuch> {
     if (l == lanes_.end() || !ref || ref > l->second.lines.size()) bad("it is about an order that is not on the tape");
     const u32 n = l->second.lines[ref - 1];
     if (m[0] == 'A' || m[0] == 'U' || m[0] == 'J') {
+      u32& highest = named_[u32(trader) << 8 | channel];
+      highest = std::max(highest, ref);
       if (u64(sent(n)) < newest[2]) throw Broken{2, n, "account T" + text(trader) + " got the answer to line " + text(n) + " after that to a line that it sent later. Row " + text(g.row)};
       newest[2] = u64(sent(n));
     }
@@ -544,6 +592,21 @@ class NasdaqJudge : public Judge<PlainOuch> {
     }
     add_up(trader, u64(channel) << 32, g);
     return line(n).stock;
+  }
+  // The answer to a question, by what this account has sent and heard. It is about one channel. The next number is higher than
+  // all that were answered before, and at most one higher than the last that was sent. A cancel has none in OUCH.
+  void next_number(u16 trader, u8 channel, const Got& g) const {
+    const u32 lane = u32(trader) << 8 | channel;
+    const u64 is = number(g.m, 9, 4);
+    const auto low = named_.find(lane);
+    if (low != named_.end() && is <= low->second) wrong(g, trader, 0, "the next number is " + text(is) + ", and " + text(low->second) + " was used before");
+    u32 last = 0;
+    if (const auto l = lanes_.find(lane); l != lanes_.end()) {
+      const auto& lines = l->second.lines;
+      last = u32(std::partition_point(lines.begin(), lines.end(), [&](u32 n) { return sent(n) && sent(n) <= g.when; }) - lines.begin());
+      while (last && way_[lines[last - 1]] == Way::Less) last--;
+    }
+    if (is > last + u64(1)) wrong(g, trader, 0, "the next number is " + text(is) + ", and the last one that was sent is " + text(last));
   }
   void add_up(u16 trader, u64 high, const Got& g) {
     const View m = g.m;
@@ -593,7 +656,8 @@ class NasdaqJudge : public Judge<PlainOuch> {
     if (&f == &public_[0]) public_letters[size_t(m[0])]++;
     if (number(m, 3, 2)) wrong(f, g, "a tracking number, and the exchange has none");
     if (number(m, 5, 6) < f.time) wrong(f, g, "its time goes back");
-    f.time = number(m, 5, 6);
+    f.time = number(m, 5, 6), f.heard = g.when;
+    if (!f.began) f.began = {g.when, f.time};
     const u16 stock = u16(number(m, 1, 2));
     if (m[0] == 'S') {
       f.setup += m[11];
@@ -601,14 +665,14 @@ class NasdaqJudge : public Judge<PlainOuch> {
       return 0;
     }
     if (m[0] == 'R' || m[0] == 'H') {
-      if (m[0] == 'R' && !f.listed.insert(stock).second) wrong(f, g, "a stock that was there before");
+      if (m[0] == 'R' ? !f.listed.insert(stock).second : !f.listed.contains(stock) || !f.trading.insert(stock).second) wrong(f, g, m[0] == 'R' ? "a stock that was there before" : "a stock that was not named, or was allowed before");
       // The exchange knows nothing of the company. So the rest is the same for all: lots of 100, and it trades.
       const View same = m[0] == 'R' ? View("  \0\0\0dNCZ T    \0\0\0\0N", 20) : View("T     ");
       const std::string name = "S" + text(stock);
       if (m.substr(11, 8) != name + std::string(8 - name.size(), ' ') || m.substr(19) != same) wrong(f, g, "another name for the stock, or something else about it");
       return 0;
     }
-    if (f.setup != "OSQ" || !f.listed.contains(stock)) wrong(f, g, "an order before the market was open, or for a stock that was not named");
+    if (f.setup != "OSQ" || !f.trading.contains(stock)) wrong(f, g, "an order before the market was open, or for a stock that nobody said may be traded");
     return stock;
   }
   // The start, by the logs. By the tape it is only looked at in public_about().
@@ -616,14 +680,17 @@ class NasdaqJudge : public Judge<PlainOuch> {
     for (auto& f : public_)
       for (char c : letters_)
         if (const auto g = next(f, 0); g ? g->m[0] != 'S' || g->m[11] != c : (f.missing++, false)) wrong(f, *g, std::string("the event ") + c + " belongs here");
+        else if (g) at_its_time(f, *g);
   }
   void listed(u16 stock, const std::string& name) {
     for (auto& f : public_)
       for (char c : {'R', 'H'})
         if (const auto g = next(f, 0); g ? g->m[0] != c || number(g->m, 1, 2) != stock || name != "S" + text(stock) : (f.missing++, false)) wrong(f, *g, "stock " + text(stock) + " belongs here");
+        else if (g) at_its_time(f, *g);
   }
   void started(u16 trader) {
     if (const auto g = next(trader, 0); g ? g->m[0] != 'S' : (unheard_++, false)) wrong(*g, trader, 0, "the start of the day belongs here");
+    else if (g) at_its_time(*g, trader);
   }
   void prices(u16 stock) {
     v_.changes += want_.size();
@@ -691,6 +758,7 @@ class NasdaqJudge : public Judge<PlainOuch> {
     if (m[0] == 'E') {
       const u64 match = number(m, 23, 8);
       if (log_ && match != f.trades + 1) wrong(f, g, "trade " + text(match) + " came after trade " + text(f.trades));
+      if (!f.matches.insert(match).second) wrong(f, g, "trade " + text(match) + " was there before");
       f.trades = match;
     }
     const auto level = f.levels.find({o.stock, o.side, o.price});
@@ -723,10 +791,12 @@ class NasdaqJudge : public Judge<PlainOuch> {
     for (auto& [who, n] : never_told_)
       if (const Last l = last_told_[who]; l.letter == 'Q' && l.when >= all_told) throw Broken{3, n, "account T" + text(who) + " was never told something about line " + text(n) + ", and what came later is here"};
     v_.followers = public_.size();
+    followers_agree();
     for (auto& f : public_) {
       rest(f.in, 5, [&](u16 who, const Got& x) { return public_about(f, who, x); });
       if (f.missing && f.missing_at && f.time > f.missing_at) throw Broken{5, 0, std::string(f.in.what) + " has later messages, and lacks " + text(f.missing) + " from before"};
       if (f.setup != "OSQ") unknown("a price follower did not hear the market open");
+      if (!log_) time_went_on(f);
       v_.unseen = std::max(v_.unseen, f.missing);
       if (f.missing) stopped(5, "a price follower never got the last " + text(f.missing) + " messages");
       else whole_book(f);
@@ -736,11 +806,38 @@ class NasdaqJudge : public Judge<PlainOuch> {
     for (auto& [when, n] : answers_) answered(n, when);
     last_heard_ = last_heard_at_;
     if (not_sent_) unknown("the tape was not played to its end: " + text(not_sent_) + " lines were never sent");
+    // Whoever has no answer to that last question may lack more, and nobody would know.
+    u64 no_answer = 0;
+    for (auto& [who, l] : last_told_) no_answer += l.letter != 'Q';
+    if (no_answer && !not_sent_ && !unheard_) stopped(8, text(no_answer) + " accounts have no answer to their last question, whether there is more to hear");
     if (unheard_) stopped(8, text(unheard_) + " messages were never heard by the accounts");
     else if (!v_.stopped.size()) balance();
     print_books(!not_sent_ && !unheard_ && v_.stopped.empty());
     canceled_late = silent_;
     end_of_day();
+  }
+  // Message N is the same for everybody. By itself each stream can be fine: two messages of one time and of different
+  // stocks may be in any order.
+  void followers_agree() const {
+    if (!notes_.seen || notes_.seen->empty()) return;
+    const View a = (*notes_.seen)[0];
+    for (size_t f = 1; f < notes_.seen->size(); f++) {
+      const View b = (*notes_.seen)[f];
+      NotedRow x, y;
+      for (size_t i = 0, k = 0; i + sizeof x <= a.size() && k + sizeof y <= b.size(); i += sizeof x + ((x.size + 7u) & ~7u), k += sizeof y + ((y.size + 7u) & ~7u)) {
+        memcpy(&x, a.data() + i, sizeof x), memcpy(&y, b.data() + k, sizeof y);
+        if (!x.when || !y.when) break;
+        if (a.substr(i + sizeof x, x.size) != b.substr(k + sizeof y, y.size)) throw Broken{5, 0, "message " + text(x.number) + " is not the same for two price followers"};
+      }
+    }
+  }
+  // Outside: the clock may be wrong, and may stand still until another machine's clock is as far. For how long, only the log can say.
+  static constexpr i64 kStands = 10'000'000'000;
+  void time_went_on(const Public& f) {
+    if (!f.began) return;
+    const i64 heard = f.heard - f.began->first, went = i64(f.time - f.began->second);
+    if (times.empty()) times = "went on for " + ms(went) + " while they were heard for " + ms(heard);
+    if (heard - went > kStands) unknown("the times in the messages of " + std::string(f.in.what) + " went on for " + ms(went) + ", and they were heard for " + ms(heard) + ". A clock was wrong, or they are not true");
   }
   void whole_book(const Public& f) {
     size_t levels = 0;
@@ -785,6 +882,8 @@ inline std::string in_words(const Verdict& v, const Notes& notes, const NasdaqJu
   if (v.expected) add("     lines with trades, and they are as the tape expects: " + text(v.with_trades - v.different) + " of " + text(v.with_trades) + (v.different ? ". The first that did not is line " + text(v.first_different) : ""));
   if (v.followers) add("  5  messages of ITCH seen and right: " + text(v.seen) + ", by " + text(v.followers) + (v.followers > 1 ? " followers together" : " follower") + " (the first: " + count(j.public_letters) + "). Prices compared with the book built from them: " + text(v.good_checked));
   else add("  5  prices: not judged, nobody followed them");
+  if (log) add("     the times in all messages are those that the log gives. Whether that clock was right is not known");
+  else add("     the times in the messages " + (j.times.empty() ? "were only compared with each other" : j.times) + ". Whether they are right nobody sees from outside");
   if (auto late = j.late(); !late.empty()) {
     std::sort(late.begin(), late.end());
     const auto part = [&](double p) { return ms(late[size_t(double(late.size() - 1) * p)]); };
