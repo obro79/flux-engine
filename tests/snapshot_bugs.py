@@ -191,6 +191,19 @@ BUGS = [
     ("a part has no end", VENUE, "if (more = answer_.size() == part_; !more)", "if (more = false; !more)"),
     ("reads a log from before there were stocks", "venue_proto.hpp", "if (from_version_1(c)) throw", "if (from_version_1(c)) return c;\n  if (false) throw"),
     ("a short old question waits for ever", "venue_io.hpp", "if (have >= sizeof h.magic &&", "if (have >= sizeof h &&"),
+    (
+        "a heavy snapshot for each log file",
+        SNAP,
+        "if (!choice_.every) return true;",
+        "return true;",
+    ),
+    ("a heavy snapshot lets the log grow without end", SNAP, "std::min(weight_, choice_.log_most)", "weight_"),
+    (
+        "after a start the weight of the last snapshot is not known",
+        SNAP,
+        "    weight_ = from->venue.size() + from->repair.size();\n",
+        "",
+    ),
 ]
 
 

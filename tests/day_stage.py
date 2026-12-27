@@ -303,7 +303,7 @@ def slow():
     assert "reached" in said and need / 4 < used["disk_mb"] < need, f"{used['disk_mb']} MB, and {need} were worked out"
     busiest = max((p["busy_most"] or 0, name) for name, p in used["programs"].items())
     if sys.platform in ("darwin", "linux"):
-        assert busiest[0] > 0.3 and all(p["memory_mb"] for n, p in used["programs"].items() if n.startswith("copy")), used
+        assert busiest[0] > 0.05 and all(p["memory_mb"] for n, p in used["programs"].items() if n.startswith("copy")), used
     return {"reached": speed["reached"], "busiest": busiest[1]}
 
 

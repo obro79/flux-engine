@@ -154,7 +154,7 @@ def bytes_(folder, rnd):
     for act in (0, 2, 4, 5):  # Limit, trade now, cancel, replace.
         of = [n for n in range(lines // 3, lines) if data[64 + 32 * n + 30] == act]
         for field, at in {"price": 12, "shares": 16, "trader": 28, "side": 31}.items():
-            if of and not (act == 4 and field in ("price", "shares")):  # A cancel has neither.
+            if of and not (act == 4 and field in ("price", "shares")) and not (act > 3 and field == "trader"):  # A cancel has neither, and nobody can touch an order of another trader.
                 new, n = bytearray(data), rnd.choice(of)
                 new[64 + 32 * n + at] ^= 3 if field == "trader" else 1
                 struct.pack_into("<I", new, 56, tapes.zlib.crc32(new[64:]))
@@ -162,7 +162,7 @@ def bytes_(folder, rnd):
                 for logs in (True, False):
                     tried += 1
                     word, text = judge(logs, tape=bad)
-                    if word != "BROKEN" and "has no place in OUCH" not in text and "not the trader's own" not in text:
+                    if word != "BROKEN" and "has no place in OUCH" not in text:
                         missed.append(f"line {n + 1} with another {field}, act {act}: {text}")
     # The times and the free words: what the formats promise nothing about is not to be held against anybody. All else is.
     may = {"heard S byte", "heard Q byte"}

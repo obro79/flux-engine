@@ -248,6 +248,7 @@ struct Choice {
   // On two machines the pair decides when an old one may go, and so it has to know of each new
   // one. Then nothing is deleted here.
   std::function<void(const Written&)> hand_over = {};
+  u64 log_most = ~u64(0);  // After so many bytes of log one is taken in any case.
 };
 // Follows the log with nodes of its own and takes the snapshots.
 class Taker {
@@ -261,11 +262,22 @@ class Taker {
   Place older_;  // Of the good one before that. Or the start of the log.
   LogReader log_;
   i64 due_ = 0;
+  u64 weight_ = 0;  // Bytes of the last one.
+
+  // A snapshot of a full book is many times as large as a log file. One for each file, in both copies, and
+  // the disk had so much to write that every write on the machine stood still for seconds. So the log
+  // has to grow by as much as the last one weighs. Then all of them together weigh no more than the log.
+  bool worth_it(const Place& end) const {
+    if (!choice_.every) return true;
+    const u64 grown = (end.file - (saved_.seq ? saved_.file : 0)) * std::filesystem::file_size(log_path(dir_, name_, end.file));
+    return grown >= std::min(weight_, choice_.log_most);
+  }
 
  public:
   Taker(const std::string& dir, char name, std::shared_ptr<const Saved> from, const Choice& choice, const Step& step)
       : dir_(dir), name_(name), choice_(choice), step_(step), saved_(from ? from->at : Place{}), log_(dir, name, saved_) {
     if (!from) return;
+    weight_ = from->venue.size() + from->repair.size();
     put_into(venue_, from->venue), put_into(repair_, from->repair);
     if (choice.hand_over) return;
     if (const auto s = newest(dir, name, saved_.seq)) older_ = s->at;
@@ -277,14 +289,14 @@ class Taker {
     const char* p;
     if (!log_.next(r, p)) return false;
     // Is this the first record of another file? The nodes have not seen it yet.
-    if (log_.place().file != before.file && before.seq > saved_.seq && now_ns() >= due_) try {
+    if (log_.place().file != before.file && before.seq > saved_.seq && now_ns() >= due_ && worth_it(before)) try {
         // Perhaps we could not delete last time: somebody was reading, or we were killed. On
         // a full disk there is no room for a new snapshot before the old files are gone.
         if (older_.seq) delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, choice_.keep_bytes, step_);
         const i64 began = now_ns();
         due_ = began + choice_.every;
         const Written w = save(dir_, name_, {before, state_of(venue_), state_of(repair_), {}}, step_);
-        older_ = std::exchange(saved_, before);
+        older_ = std::exchange(saved_, before), weight_ = w.size;
         if (choice_.hand_over) choice_.hand_over(w), older_ = {};
         else delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, choice_.keep_bytes, step_);
         // Then reads on for as long as that took. If saving takes longer than filling a file,

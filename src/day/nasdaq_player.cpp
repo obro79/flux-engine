@@ -29,7 +29,7 @@ struct Desk : NasdaqPlayer {
   Desk(const Tape& tape, const Config& c, const std::string& dir)
       : NasdaqPlayer(tape.head, tape.lines, c), ready_at(dir + "/ready", tape.lines.size()), sent_at(dir + "/sent", tape.lines.size()), answered_at(dir + "/answered", tape.lines.size()),
         book(dir + "/heard", (1 << 20) + tape.lines.size() * 140), timed(tape.head.standing) {}
-  static void put(const NoteRows<i64>& to, size_t line, i64 now) { __atomic_store_n(to.at(line), now, __ATOMIC_RELEASE); }
+  static void put(NoteRows<i64>& to, size_t line, i64 now) { __atomic_store_n(to.at(line), now, __ATOMIC_RELEASE); }
   void on_ready(i64 now, size_t line) override {
     put(ready_at, line, now);
     if (line >= timed) ready.add(now - due(line));
