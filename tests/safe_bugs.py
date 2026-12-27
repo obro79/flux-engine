@@ -150,26 +150,33 @@ def found_for_real(box, test):
         ran = subprocess.run([box / "build" / test], capture_output=True, text=True)
         said = re.search(r"^(?:FAIL |tests/)(.*)", ran.stdout + ran.stderr, re.M)
         return ran.returncode and f"{test}: {said[1] if said else 'crashed'}"
-    ran = subprocess.run([sys.executable, "-B", box / "tests/safe.py", test], capture_output=True, text=True)
+    script = "power_linux.py" if test == "power" and sys.platform == "linux" else "safe.py"
+    ran = subprocess.run([sys.executable, "-B", box / "tests" / script, test], capture_output=True, text=True)
     for kept in re.findall(r"^  kept (.*)", ran.stdout, re.M):
         shutil.rmtree(kept)
     why = json.loads(ran.stdout.splitlines()[0]).get("why", "") if ran.stdout else "it did not run"
-    return ran.returncode and f"safe.py {test}: {why[:130]}"
+    return ran.returncode and f"{script} {test}: {why[:130]}"
+
+
+def check(bug):
+    """What noticed the bug, or nothing."""
+    name, file, right, wrong, *test = bug
+    one = "sim_feed" if bug in ONE else "sim_safe"
+    programs = test if test in (["shelf"], ["feed"]) else ("safe", "pair", "venue", "venue_client") if bug in REAL else (one,)
+    box = plant(name, file, right, wrong, *programs)
+    forgets = ["--from", "18", "--runs", "20000"] if bug in FORGETS else []  # One needs up to 12,000.
+    said = found_for_real(box, *test) if bug in REAL else found(box, one, *forgets)
+    shutil.rmtree(box)
+    return said
 
 
 def main():
     bugs = [b for b in BUGS + FORGETS + ONE + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
     missed = 0
     for bug in bugs:
-        name, file, right, wrong, *test = bug
-        one = "sim_feed" if bug in ONE else "sim_safe"
-        programs = test if test in (["shelf"], ["feed"]) else ("safe", "pair", "venue", "venue_client") if bug in REAL else (one,)
-        box = plant(name, file, right, wrong, *programs)
-        forgets = ["--from", "18", "--runs", "20000"] if bug in FORGETS else []  # One needs up to 12,000.
-        said = found_for_real(box, *test) if bug in REAL else found(box, one, *forgets)
-        shutil.rmtree(box)
+        said = check(bug)
         missed += not said
-        print(f"{name}\n    {said or 'NOT FOUND'}", flush=True)
+        print(f"{bug[0]}\n    {said or 'NOT FOUND'}", flush=True)
     print(f"{len(bugs) - missed} of {len(bugs)} found")
     return missed
 

@@ -1,0 +1,10 @@
+Written by tests/run_bugs.py judge: 4 of 182 bugs tried, 4 noticed, and by what.
+
+the tape's checksum
+    FAIL a bit of the tape
+the tape's size
+    FAIL the tape is cut short
+the tape's head
+    FAIL the head of a tape has something where nothing should be
+the tape's times
+    FAIL a tape that goes back in time

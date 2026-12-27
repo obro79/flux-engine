@@ -62,27 +62,32 @@ def run(box, only=()):
     return [(case, None if "nothing wrong" in said else said, int(states)) for case, said, states in sorted(cases)]
 
 
+def check(bug):
+    """(whether UNSEEN is right about it, what each case said)."""
+    name, file, right, bad = bug
+    box = plant(name, file, right, bad)
+    flags = "FLAGS=-std=c++20 -O2 -pthread -march=native"  # Without -Werror: a bug often leaves something unused.
+    subprocess.run(["make", "-s", flags, "build/every_order"], cwd=box, check=True, capture_output=True)
+    cases = run(box) if bug in BUGS else []
+    for case in range(7, 13) if not cases else ():
+        cases += run(box, [str(case)])
+        if any(said or not states for _, said, states in cases):
+            break
+    shutil.rmtree(box)
+    found = [(states, case, said) for case, said, states in cases if said]
+    lines = [f"case {case}, {states:,} states: {said}" for states, case, said in sorted(found)]
+    if not found:
+        lines = [f"not found in {sum(c[2] for c in cases):,} states. {UNSEEN.get(name, 'WHY?')}"]
+    return bool(found) != (name in UNSEEN), "\n    ".join(lines)
+
+
 def main():
     wrong = 0
-    bugs = [b for b in BUGS + FORGETS if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
-    for name, file, right, bad in bugs:
-        box = plant(name, file, right, bad)
-        flags = "FLAGS=-std=c++20 -O2 -pthread -march=native"  # Without -Werror: a bug often leaves something unused.
-        subprocess.run(["make", "-s", flags, "build/every_order"], cwd=box, check=True, capture_output=True)
-        cases = run(box) if (name, file, right, bad) in BUGS else []
-        for case in range(7, 13) if not cases else ():
-            cases += run(box, [str(case)])
-            if any(said or not states for _, said, states in cases):
-                break
-        shutil.rmtree(box)
-        found = [(states, case, said) for case, said, states in cases if said]
-        print(name)
-        for states, case, said in sorted(found):
-            print(f"    case {case}, {states:,} states: {said}")
-        if not found:
-            print(f"    not found in {sum(c[2] for c in cases):,} states. {UNSEEN.get(name, 'WHY?')}")
-        sys.stdout.flush()
-        wrong += bool(found) == (name in UNSEEN)
+    for bug in BUGS + FORGETS:
+        if not sys.argv[1:] or any(word in bug[0] for word in sys.argv[1:]):
+            as_told, said = check(bug)
+            print(f"{bug[0]}\n    {said}", flush=True)
+            wrong += not as_told
     return wrong
 
 

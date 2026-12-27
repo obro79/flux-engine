@@ -1,6 +1,6 @@
 """Breaks the pair's rules one line at a time, and checks that a test notices.
 
-    python3 tests/pair_bugs.py             every bug, and writes tests/pair_bugs.txt
+    python3 tests/pair_bugs.py             every bug
     python3 tests/pair_bugs.py vote note   only bugs whose name has one of these words
 
 Each bug replaces one piece of text in a copy of src/. For the rules, sim_pair must
@@ -9,6 +9,9 @@ seeds, because one lucky seed proves little. pair_node, the second simulation wi
 its fixed stories, is run once as well. One of the two must notice every time.
 For the program around the rules, one test of pair.py must fail. That one works on
 real processes, sockets and files.
+
+tests/pair_bugs.txt is what tests/run_bugs.py wrote down. Runs needed by sim_pair are given there for
+first seeds 1, 1,000,001 and 2,000,001, with what it said the first time.
 """
 
 # ruff: noqa: E501  A table of source lines reads best with one line for each.
@@ -229,27 +232,23 @@ def forgets(box):
 
 def for_real(box, test):
     make(box, "pair", "pair_load", "pair_reader")
-    ran = subprocess.run([sys.executable, "-B", box / "tests/pair.py", test], capture_output=True, text=True)
+    script = "power_linux.py" if test in ("unsynced", "torn") and sys.platform == "linux" else "pair.py"
+    ran = subprocess.run([sys.executable, "-B", box / "tests" / script, test], capture_output=True, text=True)
     why = json.loads(ran.stdout.splitlines()[0]).get("why", "NOT FOUND").replace("\n", " ")
     for kept in re.findall(r"^  kept (.*)", ran.stdout, re.M):
         shutil.rmtree(kept)
-    return ran.returncode, f"pair.py {test}: {why[:110]}"
+    return ran.returncode, f"{script} {test}: {why[:110]}"
 
 
 def main():
     bugs = [b for b in BUGS + FORGETS + REAL if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
-    lines, missed = [], 0
+    missed = 0
     for name, file, right, wrong, *test in bugs:
         box = plant(name, file, right, wrong)
         found, said = for_real(box, *test) if test else forgets(box) if (name, file, right, wrong) in FORGETS else simulated(box)
         shutil.rmtree(box)
         missed += not found
-        lines.append(f"{name}\n    {said}")
-        print(lines[-1], flush=True)
-    if len(bugs) == len(BUGS + FORGETS + REAL):
-        seeds = ", ".join(f"{f:,}" for f in FIRST)
-        head = f"Written by tests/pair_bugs.py: {len(bugs)} bugs, and what found each.\nRuns needed by sim_pair are given for first seeds {seeds}, with what it said the first time.\n\n"
-        (HERE / "pair_bugs.txt").write_text(head + "\n".join(lines) + "\n")
+        print(f"{name}\n    {said}", flush=True)
     print(f"{len(bugs) - missed} of {len(bugs)} found")
     return missed
 

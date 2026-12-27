@@ -90,14 +90,20 @@ def found(box):
     return None
 
 
+def check(bug):
+    """What noticed the bug, or nothing."""
+    outside = bug[1] == PROGRAM
+    box = plant(*bug, *(("player", "venue", "safe", "pair") if outside else ("sim_player",)))
+    said = found_outside(box) if outside else found(box)
+    shutil.rmtree(box)
+    return said
+
+
 def main():
     bugs = [b for b in BUGS if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
     missed = 0
     for bug in bugs:
-        outside = bug[1] == PROGRAM
-        box = plant(*bug, *(("player", "venue", "safe", "pair") if outside else ("sim_player",)))
-        said = found_outside(box) if outside else found(box)
-        shutil.rmtree(box)
+        said = check(bug)
         missed += not said
         print(f"{bug[0]}\n    {said or 'NOT FOUND'}", flush=True)
     print(f"{len(bugs) - missed} of {len(bugs)} found")
