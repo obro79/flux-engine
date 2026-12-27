@@ -131,11 +131,16 @@ def noticed(box, name):
 
 def found(box):
     if (box / "build/nasdaq_gate").exists():
-        test = ["nasdaq_forgets.py", "steps", "away", "new_disk", "damaged"] if (box / "build/safe").exists() else ["nasdaq_attack.py", "--seed", "3", "truth", "edges", "logins", "crowd"]
+        tests = [["nasdaq_attack.py", "--seed", "3", "truth", "edges", "logins", "crowd"]]
+        if (box / "build/safe").exists():
+            tests = [["nasdaq_forgets.py", "steps", "away", "new_disk", "damaged"], ["nasdaq_joined.py", "room_two"]]
         env = {**os.environ, "TMPDIR": str(box)}  # What a failed test leaves goes with it.
-        ran = subprocess.run([sys.executable, "-B", box / "tests" / test[0], *test[1:]], capture_output=True, text=True, env=env)
-        said = [x.strip() for x in ran.stderr.splitlines() if re.match(r"\w+(Error|Exception)\b", x) or x.lstrip().startswith("assert ")]
-        return f"{test[0]} {len(re.findall('^ok', ran.stdout, re.M)) + 1}: {said[-1][:120]}" if ran.returncode else None
+        for name, *which in tests:
+            ran = subprocess.run([sys.executable, "-B", box / "tests" / name, *which], capture_output=True, text=True, env=env)
+            said = [x.strip() for x in ran.stderr.splitlines() if re.match(r"\w+(Error|Exception)\b", x) or x.lstrip().startswith("assert ")]
+            if ran.returncode:
+                return f"{name} {len(re.findall('^ok', ran.stdout, re.M)) + 1}: {(said or ['it ended with ' + str(ran.returncode)])[-1][:120]}"
+        return None
     trace = [sys.executable, "-B", box / "tests/reference_outside.py", "3000", "40", box / "build/outside"]
     for name in ("outside", "saved"):  # The quick ones first.
         if says := noticed(box, name):

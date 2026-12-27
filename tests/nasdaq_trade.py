@@ -413,6 +413,8 @@ def raw(exchange, user, on=None):
                     at = 0  # To cut off what was read would copy the rest each time, and a day has 100,000 messages.
                     while len(data) - at >= 2:
                         n = struct.unpack_from(">H", data, at)[0]
+                        if at + 2 + n > len(data):
+                            break  # The gateway hung up in the middle of it, so nobody was told this one.
                         if data[at + 2 : at + 3] == b"S":
                             out.append(data[at + 3 : at + 2 + n])
                         at += 2 + n
