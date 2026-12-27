@@ -398,7 +398,7 @@ def freeze(rig, rnd, times=10):
         rig.signal(old, CONT)
         rig.whole()
     # It knows, and says so. Or nobody could tell afterwards why the first answer took so long.
-    said = "".join((rig.dir / f"stderr{i}").read_text() for i in range(2)).count("stood still for")
+    said = len(rig.stalls())
     assert said >= times, f"frozen {times} times, but it says so {said} times"
     return {"frozen": times, **rig.finish()}
 

@@ -9,6 +9,7 @@ import contextlib
 import gc
 import json
 import os
+import re
 import select
 import shutil
 import signal
@@ -424,14 +425,22 @@ class Rig:
         for old, new in zip(truth.sessions, truth.sessions[1:], strict=False):
             assert f.last_sent.get(old, 0) < new, "an old leader called its prices fresh after another one won"
         reports = sum(len(t.told) for t in self.crowd)
+        stalls = self.stalls()
         return {
             "commands": truth.count,
             "sessions": len(truth.sessions),
             "reports_checked": reports,
             "changes_checked": f.next - 1,
             "asked_for_repair": f.asked,
+            "stood_still_ms": {"count": len(stalls), "worst": max(stalls, default=0)},
             **(venue.by_reference(truth) if by_reference else {}),
         }
+
+    def stalls(self):
+        """How long a machine or the witness did nothing for more than 100 ms, each time. A slow first answer with
+        nothing here is the fault of the exchange. Otherwise it was the disk, or this computer was busy."""
+        said = [(self.dir / f"stderr{i}").read_text() for i in range(3)]
+        return [int(ms) for text in said for ms in re.findall(r"stood still for (\d+) ms", text)]
 
     def audit(self, i):
         t = types.SimpleNamespace(build=self.build, dir=self.dir / f"truth{i}")
