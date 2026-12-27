@@ -192,7 +192,11 @@ What bounds a day: on the disk the messages, once, because clients may ask for e
 
 `sim_nasdaq` kills the gateway at each step of saving and copying, forgets the log at many speeds, takes disks away, damages bytes on them, and compares every message with the one made from the whole log. The real programs go through the same in `tests/nasdaq_forgets.py`. That found one more: the log of a machine that came back with a snapshot begins with a hole, and the gateway took that for a log in which nothing had happened yet, and waited for ever. The first repair looked only at later files, and a snapshot at the end of the first one brought it back.
 
-The price: two hops more for each order, and reading the log is a poll every millisecond. While a gateway is down, its exchange leads on and nobody can reach it. Something has to start it again.
+*What it costs.* Two hops more for each order. On a virtual machine with 4 cores half of the answers took 1.4 times as long as in our own format, on a day of 300 stocks, and 1.5 times as long passed until all orders of that day were done, if they came at once and nobody waited (`tests/nasdaq_cost.py`, two copies in memory, medians of three turns). A first measurement said four times, and that was mostly not the gateway. The day was played at once, and OUCH has a connection for each account. Nobody promises an order between two connections, so the player has to wait for the answer of one account before the other may go on. Thousands of answers then come one after the other, and what is measured is the time of one answer. In our own format all traders share a connection, and nobody waits.
+
+What was the gateway's: while any order was on its way it looked at the log again and again, without a pause. With 4 cores for all programs, that core was the one that the leading exchange needed, and answers came late in groups. Now the exchange says when something new is in the log. The gateway waits awake for at most 0.15 ms after it has sent an order, lets others go first, and then sleeps. If the word of the exchange does not come, it looks every millisecond, and that is how it reads on a machine that does not lead. It also asked every socket in each round whether there was something, and a call for nobody is not free. With both gone, half of the answers on that day take 0.8 of the time from before. The slowest in a hundred still take about three times as long as in our own format, and differ much from turn to turn.
+
+While a gateway is down, its exchange leads on and nobody can reach it. Something has to start it again.
 
 ## The others, one line each
 
@@ -237,7 +241,7 @@ The price: two hops more for each order, and reading the log is a poll every mil
 - With two copies, only one batch is on its way at a time. If they wait for the disk, full speed depends on how many orders are waiting ([speed](TESTS-AND-SPEED.md#speed)).
 - A trader's program that hangs before its first login looks new when it wakes up, and wins over its replacement.
 - The live tests use a fake exchange that speaks only Kraken's format. The other three formats rest on unit tests and one recording.
-- No speed on this page was measured on Linux.
+- No speed on this page was measured on Linux, but for the ratios in [11](#11-nasdaqs-formats-are-spoken-by-a-program-beside-the-exchange-that-reads-its-log).
 - Power cuts were imitated. A drive that lies about what it saved exists only in the simulator.
 - If a disk lies, a copy that forgot can still win an election against one that remembers, because the witness has no log to compare. The other copy could warn it. It does not.
 - Nothing limits how many orders one trader sends. A flood does not stop the others, but it fills the log.
