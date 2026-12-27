@@ -8,7 +8,7 @@ fail within its own default number of runs. It is tried from three far apart fir
 seeds, because one lucky seed proves little. pair_node, the second simulation with
 its fixed stories, is run once as well. One of the two must notice every time. If neither
 does, late_release is asked: one exact story that random runs are too unlikely to meet.
-For the program around the rules, one test of pair.py must fail. That one works on
+For the program around the rules, one test of pair.py or closely.py must fail. They work on
 real processes, sockets and files.
 
 tests/pair_bugs.txt is what tests/run_bugs.py wrote down. Runs needed by sim_pair are given there for
@@ -158,9 +158,9 @@ REAL = [
     ("one name for the new disks of all starts", PROGRAM, "config.blank = u64(random()) << 32 | random()", "config.blank = 1", "blank"),
     ("refuses without a word", SOCKETS, "    fprintf(stderr, \"pair %u: refused", "    if (false) fprintf(stderr, \"pair %u: refused", "big"),
     ("says every time that it refused something", SOCKETS, "if (now() - complained_ < 1'000'000'000) return void(unsaid_++);", "", "big"),
-    ("forgets at a restart what it had released", PROGRAM, "    node.known_released(log->seq());\n", "", "lied"),
+    ("forgets at a restart what it had released", PROGRAM, "    node.known_released(log->seq());\n", "", "lied_pair"),
     ("does not look at the version", SOCKETS, "if (hello.version != kVersion) return", "if (false) return", "refusals"),
-    ("no message over 4 MB", FORMAT, "kMaxMessage = kBatch + kMaxRecord + 1024", "kMaxMessage = 4 << 20", "big"),
+    ("no message over 4 MB", FORMAT, "kMaxMessage = kBatch + kMaxRecord + 1024", "kMaxMessage = 4 << 20", "over_4_mb"),
 ]  # fmt: skip
 
 
@@ -248,12 +248,12 @@ def forgets(box):
 
 def for_real(box, test):
     make(box, "pair", "pair_load", "pair_reader")
-    script = "power_linux.py" if test in ("unsynced", "torn") and sys.platform == "linux" else "pair.py"
+    script = "power_linux.py" if test in ("unsynced", "torn") and sys.platform == "linux" else "closely.py" if test in ("lied_pair", "over_4_mb") else "pair.py"
     ran = subprocess.run([sys.executable, "-B", box / "tests" / script, test], capture_output=True, text=True)
     why = json.loads(ran.stdout.splitlines()[0]).get("why", "NOT FOUND").replace("\n", " ")
     for kept in re.findall(r"^  kept (.*)", ran.stdout, re.M):
         shutil.rmtree(kept)
-    return ran.returncode, f"{script} {test}: {why[:110]}"
+    return ran.returncode, f"{script} {test}: {why[:300]}"
 
 
 def main():
