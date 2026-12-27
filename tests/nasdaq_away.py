@@ -117,8 +117,9 @@ class Machines(World):
                 time.sleep(0.05)
         s.close()
 
-    def forget(self, until, what="the log to forget"):
-        """Makes the log longer until it is so. The gateways that are not away have to keep up: this is not about them."""
+    def forget(self, until, what="the log to forget", rare=None):
+        """Makes the log longer until it is so. The gateways that are not away have to keep up, and to save: this is not about
+        them. On a busy disk a save can take as long as many files of the log. `rare` is a machine whose gateway saves seldom."""
         end = time.monotonic() + ENOUGH
         while not until():
             assert time.monotonic() < end, f"timed out waiting for {what}: {self.log()}"
@@ -126,6 +127,9 @@ class Machines(World):
             for i in self.machines:
                 if self.gate[i].poll() is None and self.up[i].poll() is None:
                     self.wait(f"the gateway of machine {i} to keep up", lambda i=i: not self.reads(i) or self.newest_file(i) - self.reads(i) <= 1, 60)
+                    behind = self.newest_file(i) - self.place(i)
+                    if i != rare and self.reads(i) and behind > 2:
+                        time.sleep(min(behind - 2, 3))
 
     def sent(self, sender):
         assert sender.wait(ENOUGH) == 0, f"the exchange did not take orders in its own format: {self.log()}"
@@ -274,8 +278,8 @@ def giver(a):
                 world.start_gate(other, "--save-ms", 10_000, *(() if way == "old" else ("--die-at", way, "--die-on", 2)))
                 world.day(other)
                 was = world.newest_state(other)
-                world.forget(lambda: world.newest_state(other) > was)
-                world.forget(lambda: world.newest_file(other) - world.place(other) >= 3)
+                world.forget(lambda: world.newest_state(other) > was, rare=other)
+                world.forget(lambda: world.newest_file(other) - world.place(other) >= 3, rare=other)
                 world.new_disk(i)
             died = world.deaths
             world.back(i)
