@@ -19,14 +19,15 @@ using namespace flux;
 // Counts every allocation in the program, so "no allocation once warm" is
 // checked and not just claimed.
 static u64 allocations = 0;
-void* operator new(size_t n) {
+// Not inline: gcc 13 sees only one half of a pair then, and warns that the other half does not fit.
+[[gnu::noinline]] void* operator new(size_t n) {
   allocations++;
   if (void* p = malloc(n)) return p;
   throw std::bad_alloc();
 }
 void* operator new(size_t n, const std::nothrow_t&) noexcept { return allocations++, malloc(n); }  // std::stable_sort on Linux.
-void operator delete(void* p) noexcept { free(p); }
-void operator delete(void* p, size_t) noexcept { free(p); }
+[[gnu::noinline]] void operator delete(void* p) noexcept { free(p); }
+[[gnu::noinline]] void operator delete(void* p, size_t) noexcept { free(p); }
 
 #define CHECK(x) \
   do { \

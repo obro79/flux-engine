@@ -99,7 +99,7 @@ Translated to_command(const ouch::Inbound& in, ouch::Read how, u16 trader, const
       auto refuse = [&](RejectReason why) { return w = {}, w.code = u16(why), c.stock = 0, c.price = c.qty = 0, finish(Act::Refuse); };
       if (!readable) return refuse(RejectReason::Other);
       if (!known(m.side)) return refuse(RejectReason::InvalidSide);
-      if (!ours(m.options.template value<Tag::Firm>())) return refuse(RejectReason::FirmNotAuthorized);
+      if (!ours(m.options.template value<Tag::FirmName>())) return refuse(RejectReason::FirmNotAuthorized);
       if (!(c.stock = stock(m.symbol))) return refuse(RejectReason::InvalidSymbol);
       if (const auto why = refusal(m)) return refuse(*why);
       c.side = side(m.side), w.sale = sale(m.side), c.qty = m.quantity, w.group = m.options.template value<Tag::GroupId>(), w.kind = kind_of(m);

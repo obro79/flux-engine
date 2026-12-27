@@ -266,6 +266,7 @@ struct Host : Machine {
   void pump(World& w) {
     if (venue.take_lost_lead()) broken = true, to_venue.clear();
     write_log(), full += !venue.take_refusal().empty();
+    venue.tell_gate(out.to(venue_world(w)));
     story.look<Host>();  // Now, because it can be killed right after it has told somebody.
     follow_to(venue.applied());
     // What no start of the exchange needs goes, but for the last part of it.
@@ -338,7 +339,8 @@ struct Host : Machine {
       if (venue.take_lost_lead()) broken = true, to_venue.clear();
     }
     if (!to_gate.empty() && roll(3)) g.exchange_said(now, std::exchange(to_gate, {}));
-    g.tick(now, now, [](i64 wall) { return wall - 10 * kHours; }, [&](std::string_view p) {
+    g.tick(now, now, [](i64 wall) { return wall - 10 * kHours; });
+    g.publish(now, [&](std::string_view p) {
       if (!rough() || roll(8)) w.send(kLineA, p);  // One in 64 is lost on both.
       if (!rough() || roll(8)) w.send(kLineB, p);
     });

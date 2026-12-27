@@ -268,6 +268,7 @@ class Server : public Connection {
   const Account* who() const { return seat_ ? seat_->account : nullptr; }  // Nobody before the login.
   bool logged_in() const { return next_ && why_ == Closed::No; }
   u64 next() const { return next_; }
+  bool behind() const { return logged_in() && next_ < seat_->stream->next(); }  // The next tick() has more for it.
 
   // f(message) for each message from the client.
   template <class F>

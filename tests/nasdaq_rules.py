@@ -127,9 +127,12 @@ def names(messages):
 
 def public(exchange):
     """What the public heard since the last call, without the times."""
-    out, quiet = [], 0
-    while quiet < 3:
-        new = exchange.listener.poll(0.05)
+    out, quiet, listener, end = [], 0, exchange.listener, time.monotonic() + 15
+    # Who has heard nothing yet, or knows of something that is missing, waits longer. The first packets went out before
+    # there was a listener, and on a busy machine it takes a while to hear of them.
+    while quiet < 3 or listener.end == 1 or listener.next < listener.end:
+        assert time.monotonic() < end, "the prices do not come"
+        new = listener.poll(0.05)
         out += [(n, {k: v for k, v in f.items() if k not in ("timestamp", "tracking_number", "stock_locate")}) for _, n, f in new]
         quiet = 0 if new else quiet + 1
     return out

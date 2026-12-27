@@ -120,6 +120,7 @@ class VenueNode : public Node {
   Session session_;
   i64 beat_ = 0;
   i64 newest_t_ = 0;  // The highest time on any command.
+  bool gate_waits_ = false;  // Something has happened, and nasdaq_gate was not told.
   NodeId gate_ = 0;   // The connection of nasdaq_gate, or 0,
   u64 gate_name_ = 0;  // and which one it is. A later one has a higher name.
   std::string packet_;
@@ -208,6 +209,7 @@ class VenueNode : public Node {
   // A command is in the log for good, so now it happens. Results leave in wake().
   void happened(World& w, const Command& c) {
     apply(c, true);
+    gate_waits_ = true;
     Trader& t = trader_[c.trader];
     if (t.asks && c.t == t.login) VenueNode::receive(w, std::exchange(t.asks, 0), bytes(c));  // Its login can be answered now.
     w.wake_at(w.now());
@@ -334,6 +336,11 @@ class VenueNode : public Node {
       beat_ = now + kBeat;
     }
     w.wake_at(left ? now : beat_);
+  }
+  // For whoever writes the log that nasdaq_gate reads, once all that has happened is in there. Then it need
+  // not look again and again. It is what a Gate command gets too, so to miss one does no harm.
+  void tell_gate(World& w) {
+    if (std::exchange(gate_waits_, false) && gate_) tell(w, gate_, 0, What::Welcome, Why::None, sure_at(w));
   }
   i64 session() const { return session_.name; }
   u64 changes() const { return md_first_ - 1 + md_.size(); }

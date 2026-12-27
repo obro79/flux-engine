@@ -175,6 +175,7 @@ class Archive(threading.Thread):
                 for c in gone:
                     if c != best or self.filled[c] == 0:
                         self.seen.discard(c.stat().st_ino)
+                        del self.filled[c]  # Linux may give its number to the next file, which is not empty for ever.
                         c.unlink()
                         copies.remove(c)
 
