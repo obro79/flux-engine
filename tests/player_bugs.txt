@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py player: 26 of 34 bugs tried, 26 noticed, and by what.
+Written by tests/run_bugs.py player: 34 of 34 bugs tried, 34 noticed, and by what.
 
 a machine that lost the lead keeps its connections
     player, a machine leads twice, run 8: the log is not in the tape's order
@@ -52,3 +52,20 @@ does not learn from reports who led last
     by hand, FAILS: a machine that led before the newest one said that nothing more happened, and was believed
 blames the exchange for its own slow sending
     by hand, FAILS: a line that we have not come to is said to wait for the exchange, or the other way round
+the notes hide that the player was late
+    alone: ready p99: 2490367 was printed, 0 is true
+the notes say sent a millisecond too late
+    alone: line 1 was in the log -922816 ns before the notes say it was sent
+the notes say heard too early
+    alone: the notes say that something was heard before it happened
+the printed delay counts from when a line was sent
+    alone: answer p99: 188743679 was printed, 233243290 is true
+the speed loses its fraction
+    alone: ready p50: 359 was printed, 2008443918 is true
+a day that was stopped looks whole
+    stopped: it was stopped, and says that it played to the end
+the notes lack the welcomes
+    alone: the notes lack the welcome of a trader
+blames the exchange when it stood still itself
+    frozen: the player stopped too early: player: the first timed line is due at 18571161267940
+    player: nothing was answered for 350 ms, after 8149 of 60000 lines

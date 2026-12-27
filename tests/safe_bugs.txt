@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py safe: 66 of 76 bugs tried, 66 noticed, and by what.
+Written by tests/run_bugs.py safe: 76 of 76 bugs tried, 76 noticed, and by what.
 
 tells what is not released yet
     safe, an old leader goes on talking, run 1: a released record was replaced
@@ -106,6 +106,18 @@ a synced journal still counts as not synced
     safe.py synced: AssertionError: timed out waiting for an answer from a new leader: wrong: record 1 is not the one in the journal. Wrote it again f
 a second start changes the folder before it is refused
     safe.py synced: AssertionError: timed out waiting for an answer from a new leader: wrong: record 1 is not the one in the journal. Wrote it again f
+a new leader can not begin when the log is full
+    safe.py full: AssertionError: trader 1 was not let in
+does not mind the journal of another machine
+    closely.py other_folder: AssertionError: it starts with the journal of the other machine
+no snapshot counts
+    safe.py forget: AssertionError: timed out waiting for new snapshots: pair 0: term 0 starts
+    safe 0: started with 0 records, 0 of them from a snapshot
+    pair 0: term 1 leading, both copies agree
+    pair 0: refused record 14115 of client 1, 96 bytes, does not fit in memory
+    pair 0: refused record 28189 of client 11, 96 byte
+the journal goes on in one file for ever
+    closely.py parts: AssertionError: the journal goes on in one file
 deletes nothing of the released log
     shelf: the log goes up to where the older snapshot needs it
 deletes what the older snapshot needs of the released log
@@ -126,6 +138,23 @@ the name of a new part of the journal is not synced
     shelf: then the next part, and its name before anything is promised
 deletes a snapshot that the pair has not heard of
     shelf: old snapshots go, and a newer one that the pair has not heard of stays
+after a snapshot, the released log begins with nothing before it
+    safe.py forget: AssertionError: timed out waiting for both machines to agree: pair 0: term 0 starts
+    safe 0: started with 0 records, 0 of them from a snapshot
+    pair 0: term 1 leading ALONE, one copy only
+    pair 0: term 1 leading, both copies agree
+    pair 0: term 0 starts
+    safe 0: started with 219250 records, 207518 of the
+the repair service does not begin with the snapshot
+    safe.py forget: AssertionError: timed out waiting for it to take a snapshot: pair 0: term 0 starts
+    safe 0: started with 0 records, 0 of them from a snapshot
+    pair 0: term 1 leading, both copies agree
+    pair 0: term 0 starts
+    safe 0: started with 212592 records, 207518 of them from a snapshot
+    repair: log R: file 1 is mi
+starts again as a machine with a new disk
+    safe.py forget: AssertionError: timed out waiting for both machines to agree:  a snapshot from the other machine, and starts again
+    pair: the released log R was wrong: log R: was cut or replaced. The last record read is gone (record 229362). Wrote it again from the journal. The old files are in /tmp/claude-0/s/21222
 a new session is ahead of the clock
     feed: feed.cpp:585: venue.session() <= w.clock (seed 1)
 prices in the first of two packets count as new
@@ -134,3 +163,9 @@ a login lost with the lead is waited for
     feed: feed.cpp:633: venue.book().resting() == 1 (seed 1)
 waits for a login that was not taken
     feed: feed.cpp:610: !venue.keeps(18, newer) (seed 1)
+the program does not say what it had released
+    closely.py lied_safe: AssertionError: it follows a leader that has other records in the place of those it had released
+a snapshot may replace what was released
+    closely.py by_snapshot: AssertionError: it follows a leader that has other records in the place of those it had released
+lets in one trader for each round
+    feed: feed.cpp:1177: rounds < 200 (seed 1)

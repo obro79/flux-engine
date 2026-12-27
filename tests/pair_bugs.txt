@@ -216,7 +216,7 @@ does not say that other records are in the place of forgotten ones
 starts on a journal with damaged synced bytes
     power_linux.py torn: AssertionError: timed out waiting for the copy with damage to synced bytes to refuse: s. Either the disk had n
 calls every bad place in the journal damage
-    power_linux.py torn: AssertionError: pair_load: WRONG: nothing came back for too long
+    power_linux.py torn: AssertionError: timed out waiting for both logs to catch up: pair 0: term 0 starts pair 0: started in term 0 with 0 records pair 0: term 1 leading, both copies agree pair 0: term 0 starts pair: /tmp/claude-0/s/212229424242/scratchpad/t/flux-pair-ls2up6_o/0/journal is damaged at byte 5853835, in a pa
 does not sync at restart (2)
     power_linux.py unsynced: AssertionError: the other copy leads without the records A released alone
 does not say that the witness is gone
@@ -254,8 +254,8 @@ refuses without a word
 says every time that it refused something
     pair.py big: AssertionError: in 4 s it said 17 times that it refused something
 forgets at a restart what it had released
-    pair.py lied: TimeoutExpired: Command build/pair'),
+    closely.py lied_pair: AssertionError: it follows a leader that has other records in the place of those it had released
 does not look at the version
     pair.py refusals: AssertionError: timed out waiting for another version to be refused: pair 0: term 0 starts pair 0: started in
 no message over 4 MB
-    pair.py big: TimeoutExpired: Command build/pair_lo
+    closely.py over_4_mb: AssertionError: a record that is allowed was refused: pair 0: term 0 starts pair 0: started in term 0 with 0 records pair 0: term 1 leading ALONE, one copy only pair 0: term 1 leading, both copies agree pair 0: refused a message from node 3: 4200153 bytes is too big. Hung up  | pair 1: term 0 starts
