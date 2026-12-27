@@ -46,11 +46,16 @@ GIVE = 0x31305649474E4600  # What a question of one gateway to the other begins 
 @contextlib.contextmanager
 def world(*args, **more):
     w, fine = World(*args, **more), False
+    w.stuck = []
     try:
         yield w
         fine = True
     finally:
+        stuck = [pid for gate in w.gate.values() if gate.poll() is None for pid in copies(gate)] + w.stuck
         w.close(keep=not fine)
+        for pid in stuck:  # A copy that is stuck in a pipe would stay for ever.
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
 
 
 def within(seconds, what, true, *said):
@@ -106,7 +111,7 @@ def saves(a):
         unnamed.unlink(missing_ok=True)
         os.mkfifo(unnamed)
         within(30, "no copy ever saves", lambda: w.native_flood(FILE) or copies(w.gate[0]))
-        copy = copies(w.gate[0])
+        copy = w.stuck = copies(w.gate[0])
         newest = w.newest_state(0)
         for _ in range(3):  # Three more files of the log are full now.
             w.native_flood(FILE)
@@ -136,6 +141,7 @@ def saves(a):
         assert refused(w.soup[0]), "the new gateway began while the copy of the old one still saves"
         unnamed.unlink()
         os.kill(copy[0], signal.SIGKILL)
+        w.stuck = []  # Somebody else can get its number now.
         assert old.poll() is not None
         settle(w, bots)
         same_story(w, before, 0)
@@ -154,7 +160,8 @@ def reads(w, i):
 
 
 def unsaved(a):
-    with world(False, a.seed, options=("--file-mb", 1), gate_options=OFTEN) as w:
+    # Without snapshots: the exchange looks at a full file for them too, and ends if somebody takes that away.
+    with world(False, a.seed, options=("--file-mb", 1, "--snapshots", "no"), gate_options=OFTEN) as w:
         settle(w, [Bot(w, "ALPHA", a.seed)])
         file = reads(w, 0)
         w.gate[0].send_signal(signal.SIGSTOP)
@@ -204,9 +211,15 @@ def asked(a):
                 data += answer(question(state, 0, len(data)))[2]
             file = w.streams(0) / f"state-{state:020}"
             assert data == file.read_bytes(), "the other gateway gets another state than there is"
-            was = file.stat().st_ino
-            time.sleep(0.5)
-            assert file.stat().st_ino == was, "it saves again and again although nobody asked again"
+            # We asked more than once while the first was made, so there can be a second of the same record. Then no more.
+            seen = [(file.stat().st_ino, time.monotonic())]
+
+            def rests():
+                if (now := file.stat().st_ino) != seen[-1][0]:
+                    seen.append((now, time.monotonic()))
+                return time.monotonic() - seen[-1][1] > 1
+
+            within(10, "it saves again and again although nobody asked again. Times so far:", rests, lambda: str(len(seen)))
             trade(w, bots, 40)
             settle(w, bots)
             newer = within(10, "it makes no state that is newer than the one that was of no use", lambda: (got := answer(question(0, state)))[2] and got)[0]

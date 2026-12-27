@@ -87,7 +87,8 @@ class World(Exchange):
 
     def native_flood(self, count):
         """Trader 20 trades with trader 21 in the exchange's own format, in stock 1. The clients can meet their orders."""
-        ports = ["--port", self.native[0], "--repair-port", self.repair[0], "--feed-port-a", self.old_lines[0], "--feed-port-b", self.old_lines[1]]
+        port, repair = (",".join(map(str, p[: len(self.machines)])) for p in (self.native, self.repair))  # Of whichever machine leads.
+        ports = ["--port", port, "--repair-port", repair, "--feed-port-a", self.old_lines[0], "--feed-port-b", self.old_lines[1]]
         for trader in (20, 21):
             command = [nasdaq_trade.BUILD / "venue_client", "--role", "load", "--trader", trader, "--seed", self.floods, "--count", count // 2, "--lost-reports", "go-on", *ports]
             subprocess.run([str(x) for x in command], check=True, stdout=subprocess.DEVNULL, timeout=60)

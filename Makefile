@@ -42,6 +42,7 @@ $(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp)
 TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node nasdaq_orders nasdaq_prices outside saved day_judge day_rules
 HELPERS := pair_load pair_reader look nasdaq_mirror
 $(OUT)/day_judge: src/day/judge.cpp
+$(OUT)/saved: src/nasdaq_gate.cpp
 tests: $(TESTS:%=$(OUT)/%) $(HELPERS:%=$(OUT)/%)
 check: all tests
 	bad=0; for t in check-cpp reference-match nasdaq; do $(MAKE) $$t || bad=1; done; exit $$bad
