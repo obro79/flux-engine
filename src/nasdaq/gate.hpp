@@ -39,6 +39,8 @@ struct User {
 //   account MEMBR1 secret 7 FRMA     User name, password, trader, firm. One account for each trader.
 //   end-of-day                       When this line is there the day ends. The next one needs new folders, for the exchange too.
 //
+// A user name and a password have only what everybody can type: ASCII, and no space.
+//
 // It is read at the start and at every SIGHUP. Stocks and accounts can be added during the
 // day. The log keeps the names, but never a password. If a line for an account goes or
 // changes, everybody has to log in again.
