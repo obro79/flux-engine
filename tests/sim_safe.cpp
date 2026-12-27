@@ -231,6 +231,12 @@ std::vector<Fault> follower_falls_behind(u64 seed) {
   }
   return f;
 }
+// One trader sends far more at once than the leader can do in one go, and then the leader is slow. All of
+// that is released at once, so between two goes there is always a change that is out and that nobody was told.
+std::vector<Fault> flooded_and_slow(u64 seed) {
+  const i64 t = kSec + some(seed, 1, kSec), slow = t + some(seed, 2, 60 * kMs);
+  return {{Wild, NodeId(8 + some(seed, 3, 3)), 0, t, t + 50 * kMs, 50 + some(seed, 4, 60), 1}, {Slow, 4, 0, slow, slow + 600 * kMs, 3 * kMs + some(seed, 5, 15 * kMs), 1}};
+}
 // Machine 0 is cut off after a second and stays so. The traders reach both all the time.
 std::vector<Fault> cut_off_for_good(u64) { return {{Split, 4, 5, kSec, 60 * kSec, 0, 1}, {Split, 4, 6, kSec, 60 * kSec, 0, 1}}; }
 
@@ -281,7 +287,9 @@ int main(int n, char** a) {
                   scenario("safe, records are forgotten, any restart may bring a blank disk", {.mortal = kMachines, .blank_in_10 = 3, .forgets = true}),
                   scenario("safe, records are forgotten, stored in memory only", {.mortal = kMachines, .memory = true, .forgets = true}),
                   scenario("safe, records are forgotten, one disk breaks its word", {.mortal = kMachines, .forgets = true, .broken = only({Lie, Rot})}),
-                  scenario("safe, records are forgotten, the follower falls behind", {.blank_in_10 = 3, .forgets = true, .aim = follower_falls_behind})}) {
+                  scenario("safe, records are forgotten, the follower falls behind", {.blank_in_10 = 3, .forgets = true, .aim = follower_falls_behind}),
+                  scenario("safe, a slow leader is flooded with orders", {.aim = flooded_and_slow}),
+                  scenario("safe, records are forgotten, a slow leader is flooded with orders", {.forgets = true, .aim = flooded_and_slow})}) {
     if (++number < o.from) continue;
     failed += explore(s, o);
     printf("  %llu takeovers, %llu programs replaced, %llu times stopped for good, %llu jumps by snapshot, %llu snapshots given to the other machine\n  oldest prices called good: %.1f ms\n", (unsigned long long)takeovers.exchange(0),
