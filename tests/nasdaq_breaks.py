@@ -205,6 +205,11 @@ def real_dark(a, cuts=5):
         for cut in range(cuts):
             world = World(True, a.seed + cut, options=(*SMALL[:-4], "--snapshot-ms", 1000, "--keep-reports", 5000, "--keep-changes", 4096, "--max-mb", 16, "--behind-mb", 2))
             try:
+                # Somebody wrote the setup long before, so it is on the disk. Without this the power takes it, and no gateway can start.
+                for path in (world.dir / "setup", world.dir, world.dir.parent):
+                    f = os.open(path, os.O_RDONLY)
+                    os.fsync(f)
+                    os.close(f)
                 bots, flood = begun(world, a)
                 before = {user: raw(world, user) for user in TRADERS}
                 end = time.monotonic() + rnd.uniform(1, 6)
