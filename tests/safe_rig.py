@@ -73,10 +73,14 @@ class Follower(threading.Thread):
 
     Under full load that is too much for a thread that shares Python with three traders and all the
     lines between the machines. It fell so far behind that the changes it had missed were forgotten.
-    So another program does nothing but empty the lines."""
+    So another program does nothing but empty the lines.
 
-    def __init__(self, line_ports, repair_ports):
+    `keeps`: how many changes the exchange has to keep. Who asks for an older one is told that it is gone, and
+    then `late` says so. The exchange must not say it of one that it has to keep."""
+
+    def __init__(self, line_ports, repair_ports, keeps=1 << 20):
         super().__init__(daemon=True)
+        self.keeps, self.late = keeps, ""
         lines = [self.listen(i, p) for i, p in enumerate(line_ports)]
         self.lines, theirs = socket.socketpair()
         # Large pieces, because after each one we wait for our turn among the other threads.
@@ -166,20 +170,30 @@ class Follower(threading.Thread):
         while count < 4096 and self.next + count <= self.newest and self.next + count not in self.changes:
             count += 1
         if answer := self.asked_of(self.repair_ports, self.next, count):
+            h, _ = venue.packet(answer)
+            if h.kind == venue.SNAPSHOT and h.session == self.session:
+                assert self.next <= h.first - self.keeps, f"change {self.next} is gone, the newest is {h.first}, and the last {self.keeps} have to be kept"
+                self.late = self.late or f". It asked too late for {self.next}: the newest was {h.first} by then, and only {self.keeps} are kept"
             self.take(answer, False)
 
     def asked_of(self, ports, first=1, count=1):
         """What the first of these machines to answer says when asked for some changes, or None. All at once: one
         after the other, we waited 0.1 s for the wrong one, and after a takeover under full load the right one had
-        by then forgotten."""
+        by then forgotten. A new leader says nothing until it has read that it leads, which can be a moment after its
+        first prices are here. So we ask again after 5 ms, as the C++ follower does (kAgain in feed.hpp)."""
         asked, answer, end = [], None, time.monotonic() + 0.1
+        ask = venue.question(ASK_RANGE, first, count, self.session)
         try:
             for port in ports:
                 with contextlib.suppress(OSError):
                     asked.append(s := socket.create_connection(("127.0.0.1", port), 0.05))
-                    s.sendall(venue.question(ASK_RANGE, first, count, self.session))
+                    s.sendall(ask)
             while asked and not answer and time.monotonic() < end:
-                for s in select.select(asked, [], [], 0.01)[0]:
+                ready = select.select(asked, [], [], 0.005)[0]
+                for s in asked if not ready else ():
+                    with contextlib.suppress(OSError):  # It may have died.
+                        s.sendall(ask)
+                for s in ready:
                     asked.remove(s)
                     with s, contextlib.suppress(OSError, AssertionError):  # It hung up without a word.
                         s.settimeout(0.1)
@@ -268,7 +282,7 @@ class Rig:
         self.proxy = {(i, j): pair.Proxy(self.peers[j]) for i in range(3) for j in range(3) if i != j and proxies}
         self.up, self.loads, self.crowd, self.more = {}, [], [], more
         self.errors = [open(self.dir / f"stderr{i}", "a") for i in range(4)]
-        self.follower = Follower(self.lines, self.repair)
+        self.follower = Follower(self.lines, self.repair, more[more.index("--keep-changes") + 1] if "--keep-changes" in more else 1 << 20)
         for i in range(3):
             (self.dir / str(i)).mkdir()
         self.archive = Archive([self.dir / str(i) for i in range(2)], self.dir / "archive")
@@ -411,7 +425,7 @@ class Rig:
         self.same_snapshots()
         for t in self.crowd:
             t.check(truth)
-        assert f.next == truth.changes_count + 1, f"the follower has {f.next - 1} of {truth.changes_count} changes"
+        assert f.next == truth.changes_count + 1, f"the follower has {f.next - 1} of {truth.changes_count} changes{f.late}"
         assert b"".join(f.changes[n] for n in range(1, f.next)) == truth.changes, "the follower saw a wrong change"
         seen = json.loads((self.dir / "watch.json").read_text())
         assert seen["next"] == f.next and seen["book"] == truth.book, "the C++ follower ended with another book"

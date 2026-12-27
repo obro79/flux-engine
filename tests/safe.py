@@ -18,6 +18,7 @@ The two machines are really this one computer.
 
 import argparse
 import concurrent.futures
+import contextlib
 import json
 import random
 import resource
@@ -531,6 +532,30 @@ def memory_of(rig, i):
     return int(subprocess.run(["ps", "-o", "rss=", "-p", str(rig.up[i].pid)], capture_output=True, text=True).stdout)
 
 
+def last_file(rig, i):
+    """The number of the last file of a machine's released log that has records. The ones it made ahead are empty."""
+    used = []
+    for p in (rig.dir / str(i)).glob("R-*.log"):
+        with contextlib.suppress(FileNotFoundError), open(p, "rb") as f:
+            used += [int(p.stem[2:])] if any(f.read(4096)) else []
+    return max(used)
+
+
+def forgets_until(rig, i, file, seconds=60):
+    """Waits until the newest snapshot of machine i has all records up to the end of this file of the released log.
+    The same records are in the same files on both machines. A snapshot begins with a checksum, a magic number
+    and its place, and that with the number of the file."""
+
+    def newest():
+        with contextlib.suppress(FileNotFoundError):  # It may be deleted just then.
+            path = max((rig.dir / str(i)).glob("R-*.snapshot"), key=lambda p: int(p.stem[2:]))
+            with open(path, "rb") as f:
+                return struct.unpack("<IQQ", f.read(20))[2]
+        return 0
+
+    rig.wait("new snapshots", lambda: newest() >= file, seconds)
+
+
 def forget(rig, rnd, times=6):
     """The machines keep little, and one is away for longer than that, with its disk or without. While
     trading goes on it gets a snapshot and the rest, and then the other one is killed. The files and the memory
@@ -539,15 +564,25 @@ def forget(rig, rnd, times=6):
     rig.rest(3)
     oldest = lambda i: min(int(p.stem[2:]) for p in (rig.dir / str(i)).glob("R-*.log"))  # noqa: E731
     newest = lambda i: max(int(p.stem[2:]) for p in (rig.dir / str(i)).glob("R-*.snapshot"))  # noqa: E731
-    disk, memory = [], []
+
+    def size(i):  # Of the largest snapshot.
+        sizes = [0]
+        for p in (rig.dir / str(i)).glob("R-*.snapshot"):
+            with contextlib.suppress(FileNotFoundError):  # It may be deleted just then.
+                sizes.append(p.stat().st_size)
+        return max(sizes)
+
+    disk, memory, books = [], [], []
     for n in range(times):
         old = rig.led_agreed()
         rig.signal(old, KILL)
+        had = last_file(rig, old)
         options = rig.lose(old, rnd) if n % 2 else []
-        behind = newest(1 - old)
         rig.wait("the other one to go on alone", lambda old=old: rig.leader() == 1 - old)
-        # What is not in the last two snapshots is needed. So after four new ones this machine lacks something.
-        rig.wait("new snapshots", lambda old=old, b=behind: newest(1 - old) > b + 40_000, 60)
+        # Three files are 65,000 records, and more than --behind-mb in memory. So then this machine lacks something.
+        # It has to be counted from what the dead one has. Snapshots come more rarely the more orders wait, and
+        # from the last one of the other machine it was sometimes too little. Then no snapshot was needed.
+        forgets_until(rig, 1 - old, had + 3)
         taken = rig.snapshots_taken_over()
         rig.start(old, *options)
         rig.wait("it to take a snapshot", lambda t=taken: rig.snapshots_taken_over() > t)
@@ -555,6 +590,7 @@ def forget(rig, rnd, times=6):
         rig.rest(rnd.uniform(0, 0.5))
         disk.append(max(size_of(rig.dir / str(i)) for i in range(2)) >> 20)
         memory.append(max(memory_of(rig, i) for i in range(2)) >> 10)
+        books.append(max(size(i) for i in range(2)) >> 20)
     # At least 100 bytes each, see --max-mb below. A slow computer needs longer for so many.
     enough = 2 * (16 << 20) // 100
     rig.wait("more records than fit in memory", lambda: min(newest(i) for i in range(2)) > enough, 60)
@@ -562,7 +598,10 @@ def forget(rig, rnd, times=6):
     assert max(disk) < 120, f"the files of a machine take {disk} MB"
     parts = [int(pair.newest_journal(rig.dir / str(i)).name[8:] or 1) for i in range(2)]
     assert min(parts) > 1 and max(parts) > 5, f"the journals go on in one file: parts {parts}"  # A new disk counts from 1 again.
-    assert memory[-1] < memory[1] * 1.5, f"the memory of a machine grows: {memory} MB"
+    # The orders that wait become more and more, and a fast computer gets further. They may take their room: four books,
+    # in tables that are up to half empty, and a snapshot that is on its way twice. Nothing else may grow.
+    may = memory[1] * 1.5 + 10 * max(0, books[-1] - books[1])
+    assert memory[-1] < may, f"the memory of a machine grows: {memory} MB, while a snapshot has {books} MB"
     records = min(newest(i) for i in range(2))
     assert records * 100 > 2 * (16 << 20), f"{records} records would have fitted in memory"
     return {"times_away": times, "records": records, "snapshots_taken_over": rig.snapshots_taken_over(), "disk_mb": disk, "memory_mb": memory, **rig.finish()}
@@ -574,14 +613,13 @@ def half_way(rig, rnd, times=3):
     the machine that is alone goes on trading all the same. Nothing half done stays on the disks."""
     rig.trade(rnd)
     rig.rest(2)
-    newest = lambda i: max(int(p.stem[2:]) for p in (rig.dir / str(i)).glob("R-*.snapshot"))  # noqa: E731
     kills = halves = 0
     for _ in range(times):
         old = rig.led_agreed()
         rig.signal(old, KILL)
-        behind, folder = newest(1 - old), rig.dir / str(old)
-        # More than fits in memory, at 100 bytes and more for each.
-        rig.wait("new snapshots", lambda old=old, b=behind: newest(1 - old) > b + 160_000, 60)
+        folder = rig.dir / str(old)
+        # Eight files are 174,000 records. That is more than fits in memory, at 100 bytes and more for each.
+        forgets_until(rig, 1 - old, last_file(rig, old) + 8)
         for n in range(8):
             rig.start(old)
             end, fuse = time.monotonic() + rnd.uniform(0.02, 0.6), rnd.uniform(0, 0.02)
@@ -689,7 +727,9 @@ MORE = {  # Options for both machines.
     "narrow": ["--file-mb", 64, "--max-mb", 32],
     # 4096 changes are gone after 60 ms under this load, before our follower has asked twice. See below.
     "half_way": ["--file-mb", 1, "--keep-mb", 4, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 32_768],
-    "forget": ["--file-mb", 1, "--keep-mb", 4, "--behind-mb", 2, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
+    # With 2 MB for what the other machine lacks, a computer with two cores filled that again and again while the
+    # other one took a snapshot and started. DESIGN.md has this among the weak places.
+    "forget": ["--file-mb", 1, "--keep-mb", 4, "--behind-mb", 4, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 32_768],
 }
 
 MORE["rewritten"] = MORE["forget"]
