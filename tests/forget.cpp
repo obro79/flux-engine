@@ -155,7 +155,7 @@ u64 held_for_it(const pair::Config& c) {
   t.trade(200);
   const u64 has = t.m[1].pair->released();
   t.kill(1), t.go(500);
-  while (t.m[0].pair->begin() <= has && t.made < 100'000) t.trade(50);
+  for (int i = 0; t.m[0].pair->begin() <= has && i < 2000; i++) t.trade(50);  // Not for ever: a full log that lets nothing go takes no more.
   return t.made - has;
 }
 // Most of the memory is used for that, not half. After a snapshot the other copy needs all that came meanwhile.

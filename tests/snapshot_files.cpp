@@ -407,7 +407,7 @@ void hurry_on_the_way() {
   add(m, log, 6 * kFile + 5);
   for (u32 n = 0; n < 6 * kFile + 5; n++) CHECK(taker.next(99));
   CHECK(places == Numbers{4 * kFile});
-  usleep(1000), taker.next(99);
+  for (int i = 0; i < 3; i++) usleep(1000), taker.next(99);  // One, and not the same again.
   CHECK((places == Numbers{4 * kFile, 6 * kFile + 5}));
 }
 // The book is large and grows, so each snapshot is larger than the log files since the last one. All but the
