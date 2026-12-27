@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py every_order: 17 of 82 bugs tried, 17 noticed, and by what.
+Written by tests/run_bugs.py every_order: 32 of 82 bugs tried, 32 noticed, and by what.
 
 votes twice in one term
     case 5, 844 states: two leaders in one term
@@ -154,3 +154,85 @@ leader calls its records stored before the sync
     case 7, 49,472 states: the newest leader lacks a released record
     case 11, 93,788 states: the newest leader lacks a released record
     case 1, 99,663
+confirms records before storing them
+    case 6, 46,266 states: the newest leader lacks a released record
+    case 7, 71,581 states: the newest leader lacks a released record
+    case 1, 111,455 states: the newest leader lacks a released record
+    case 9, 116,593 states: the newest leader lacks a released record
+    case 2, 124,606 states: the newest leader lacks a released record
+    case 3, 161,486 states: the newest leader lacks a released record
+    case 10, 287,116 states: the newest leader lacks a released record
+    case 4, 289,837 states: the newest leader lacks a released record
+    case 5, 643,324 states: the newest leader lacks a released record
+    case 8,
+copies onto a different past
+    case 6, 23,560 states: a copy was asked to replace a released record
+    case 9, 43,943 states: a copy was asked to replace a released record
+    case 3, 48,201 states: a copy was asked to replace a released record
+    case 2, 58,623 states: a copy was asked to replace a released record
+    case 4, 62,318 states: a copy was asked to replace a released record
+    case 10, 66,986 states: a copy was asked to replace a released record
+    case 5, 124,257 states: a copy was asked to replace a released record
+    case 1, 217,303 states: a copy was asked to replace a released record
+    case 7, 249,694 states: a copy was asked to r
+keeps its own record where the leader has another
+    case 6, 81,637 states: a released record was replaced
+    case 9, 177,787 states: a released record was replaced
+    case 5, 225,456 states: a copy was asked to replace a released record
+    case 2, 282,195 states: a released record was replaced
+    case 1, 1,122,247 states: a released record was replaced
+follower calls records final that it lacks
+    case 6, 7,859 states: a copy released more than it has
+    case 9, 8,091 states: a copy released more than it has
+    case 7, 10,340 states: a copy released more than it has
+    case 1, 11,333 states: a copy released more than it has
+    case 2, 13,570 states: a copy released more than it has
+    case 4, 14,250 states: a copy released more than it has
+    case 3, 15,331 states: a copy released more than it has
+    case 10, 15,751 states: a copy released more than it has
+    case 11, 16,307 states: a copy released more than it has
+    case 5, 19,249 states: a copy released more than it has
+    case 12, 28,006 states: a copy released 
+counts a confirmation from an old term
+    case 3, 1,499,685 states: the newest leader lacks a released record
+takes a repeated record twice
+    case 6, 1,800 states: a client's records came out twice, not at all or out of order
+    case 9, 1,800 states: a client's records came out twice, not at all or out of order
+    case 2, 2,004 states: a client's records came out twice, not at all or out of order
+    case 10, 3,537 states: a client's records came out twice, not at all or out of order
+    case 3, 3,537 states: a client's records came out twice, not at all or out of order
+    case 11, 9,444 states: a client's records came out twice, not at all or out of order
+    case 4, 9,444 states: a client's records came out twice, not at all or out of order
+    case 7, 10
+takes a record after a lost one
+    case 4, 4,494 states: a client's records came out twice, not at all or out of order
+    case 11, 5,201 states: a client's records came out twice, not at all or out of order
+a dropped record cannot come again
+    not found in 53,143,726 states. From reading only: to do harm it needs two records of one client, one of the other, and three terms.
+does not sync at restart
+    case 1, 27,980 states: two leaders in one term
+    case 7, 45,361 states: two leaders in one term
+    case 6, 106,845 states: two leaders in one term
+    case 9, 106,845 states: two leaders in one term
+    case 2, 109,840 states: two leaders in one term
+    case 10, 155,215 states: two leaders in one term
+    case 3, 155,215 states: two leaders in one term
+    case 11, 230,628 states: two leaders in one term
+    case 4, 230,628 states: two leaders in one term
+    case 5, 271,316 states: two leaders in one term
+    case 12, 358,081 states: two leaders in one term
+    case 8, 1,910,178 states: two leaders in one term
+synced mark written before the sync
+    not found in 53,058,016 states. The mark is only for finding damage on a disk, and here no disk is damaged.
+a blank disk may vote
+    case 1, 11,326 states: two leaders in one term
+a blank disk may lead
+    case 1, 3,742 states: two leaders in one term
+    case 7, 4,161 states: two leaders in one term
+a blank disk is let in by any note
+    case 7, 373,536 states: the newest leader lacks a released record
+    case 1, 576,220 states: the newest leader lacks a released record
+a blank disk is let in half filled
+    case 1, 1,215,498 states: a released record was replaced
+a blank disk is let in without the witness
+    case 1, 2,628,890 states: a released record was replaced
