@@ -152,7 +152,8 @@ def reads(w, i):
 
 
 def unsaved(a):
-    with world(False, a.seed, options=("--file-mb", 1), gate_options=OFTEN) as w:
+    # Without snapshots: the exchange looks at a full file for them too, and ends if somebody takes that away.
+    with world(False, a.seed, options=("--file-mb", 1, "--snapshots", "no"), gate_options=OFTEN) as w:
         settle(w, [Bot(w, "ALPHA", a.seed)])
         file = reads(w, 0)
         w.gate[0].send_signal(signal.SIGSTOP)
