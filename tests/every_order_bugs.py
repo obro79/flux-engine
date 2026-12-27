@@ -47,6 +47,8 @@ UNSEEN = {
     "sends a bad snapshot again and again": DAMAGE,
     "begins no new part of the storage while much is waiting": "It only keeps files for ever.",
     "a snapshot may replace what was released": FORGOT + "Otherwise no leader has a snapshot of anything else. `forget` tells the story.",
+    "two leaders of one term look the same": FORGOT + "Only a forgotten vote makes two leaders in one term.",
+    "does not say that other records are in the place of forgotten ones": FORGOT + "Otherwise no leader has other records in the place of released ones.",
     "begins with the older snapshot, and says it was the newest": DAMAGE + "The older one is as good as the newer, and the log still goes on from it.",
 }
 
