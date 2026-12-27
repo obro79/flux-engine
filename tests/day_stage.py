@@ -521,7 +521,9 @@ def page():
         gone = [s for s in away if (s["silent_ms"] or 0) < 100 and s["checked"]["upto"] > s["faults"][0]["clock"]]
         assert gone and all("logs" in s["checked"]["behind"] for s in gone), "both logs, it says, while one copy was dead"
         part = [s for s in away if s["checked"]["sure"] == "part"]
-        assert part and all(s["checked"]["behind"].get("logs", "~") < s["checked"]["upto"] for s in part[1:]), "it does not say how far the logs were compared"
+        # Shown are whole seconds. So at first both can be the same one, and it must show once the copy is away for longer.
+        reach = [(s["checked"]["behind"].get("logs", "~"), s["checked"]["upto"], s["faults"][0]["clock"][:8]) for s in part]
+        assert part and all(logs <= min(upto, died) for logs, upto, died in reach[1:]) and reach[-1][0] < reach[-1][1], f"it does not say how far the logs were compared: {reach}"
         dark = [s for s in turned if "dead" in s["parts"] and (s["silent_ms"] or 0) > 150]
         assert dark and all(s["lost"]["sure"] != "good" for s in dark), "green while nobody was answered"
         end = v.wait("the end", lambda s: s["phase"] in ("over", "failed"), 90)
