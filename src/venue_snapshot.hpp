@@ -259,7 +259,7 @@ class Taker {
   bool worth_it(const Place& end) const {
     if (!choice_.every) return true;
     const u64 grown = (end.file - (saved_.seq ? saved_.file : 0)) * std::filesystem::file_size(log_path(dir_, name_, end.file));
-    return in_a_hurry() ? grown / 2 >= choice_.log_most : grown >= std::min(weight_, choice_.log_most);
+    return in_a_hurry() ? grown / 8 >= choice_.log_most : grown >= std::min(weight_, choice_.log_most);
   }
   bool in_a_hurry() const { return choice_.hurry && *choice_.hurry; }
   // Of all up to `end`, which is the last record that the nodes have seen.

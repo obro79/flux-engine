@@ -177,7 +177,7 @@ The price: the recorder and the market data engine are not built this way, so th
 ## Known weak places
 
 - The two copies cannot serve traders on another computer. Order ports and prices stay on the loopback interface (`venue_net.hpp`), and only the link between the copies takes an address.
-- With two copies, a machine holds orders for a copy that is away only up to `--behind-mb`, or seven eighths of `--max-mb` if that is less. A copy that was away for longer gets a snapshot. If orders come so fast that this fills up again while the snapshot is sent and read, it gets another one, and may never catch up. Give it more memory then.
+- With two copies, a machine holds orders for a copy that is away only up to `--behind-mb`, or seven eighths of `--max-mb` if that is less. A copy that was away for longer gets a snapshot. If orders come so fast that this fills up again while the snapshot is sent and read, it gets another one, and may never catch up. Give it more memory then. And a machine that has just caught up can have more in memory than `--max-mb`. If it has to lead at that moment, it takes no order until its first snapshot is stored.
 - A program that reads the released log from outside has to keep up. What is older than the last two snapshots stays only up to `--keep-mb`. A program that is further behind stops and says that a file is missing.
 - With two copies, only one batch is on its way at a time. If they wait for the disk, full speed depends on how many orders are waiting ([speed](TESTS-AND-SPEED.md#speed)).
 - A trader's program that hangs before its first login looks new when it wakes up, and wins over its replacement.

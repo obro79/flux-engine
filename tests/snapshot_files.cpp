@@ -401,7 +401,7 @@ void hurry_on_the_way() {
   std::atomic<bool> full{true};
   std::vector<u64> places;
   snapshot::Choice choice = m.choice;
-  choice.every = 1, choice.delete_logs = false, choice.hurry = &full, choice.log_most = 2 * (64 << 10);
+  choice.every = 1, choice.delete_logs = false, choice.hurry = &full, choice.log_most = (64 << 10) / 2;
   choice.hand_over = [&](const snapshot::Written& w) { places.push_back(w.at.seq); };
   snapshot::Taker taker(m.dir, 'V', nullptr, choice, quiet);
   add(m, log, 6 * kFile + 5);

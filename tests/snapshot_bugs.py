@@ -210,8 +210,9 @@ BUGS = [
     ("no hurry when memory is full", SNAP, "return choice_.hurry && *choice_.hurry;", "return false;"),
     ("in a hurry it takes one after another", SNAP, " && now_ns() >= soonest_) take", ") take"),
     ("in a hurry it takes the same one again", SNAP, "in_a_hurry() && before.seq > saved_.seq", "in_a_hurry()"),
-    ("in a hurry it takes one at each end of a file", SNAP, "return in_a_hurry() ? grown / 2 >= choice_.log_most : ", "return "),
-    ("in a hurry it takes none until all is read", SNAP, "in_a_hurry() ? grown / 2 >= choice_.log_most", "in_a_hurry() ? false"),
+    ("in a hurry it takes one at each end of a file", SNAP, "return in_a_hurry() ? grown / 8 >= choice_.log_most : ", "return "),
+    ("in a hurry it takes one long before all is read", SNAP, "grown / 8 >= choice_.log_most", "grown / 2 >= choice_.log_most"),
+    ("in a hurry it takes none until all is read", SNAP, "in_a_hurry() ? grown / 8 >= choice_.log_most", "in_a_hurry() ? false"),
     (
         "after a start the weight of the last snapshot is not known",
         SNAP,
