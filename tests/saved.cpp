@@ -1,6 +1,7 @@
 // What a gateway keeps on its disk (src/nasdaq/saved.hpp and gate_files.hpp), and the ways to
 // begin with it. The truth is always a gateway that read the log from its first record, with
-// everything in memory.
+// everything in memory. And those parts of the program itself (src/nasdaq_gate.cpp) that save in a
+// copy of it, look whether the log has a record, and talk to the other gateway.
 //
 //   build/saved
 #include <fcntl.h>
@@ -8,7 +9,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 // Every sync from here on is written down: the name of the file, or "folder".
@@ -23,6 +26,8 @@ inline void note_sync(int fd) {
   struct stat s;
   if (fstat(fd, &s)) return;
   const std::string all = path;
+  static std::mutex one;  // Who writes a log saves it on other threads.
+  const std::lock_guard alone(one);
   synced.push_back(S_ISDIR(s.st_mode) ? "folder" : all.substr(all.rfind('/') + 1));
 }
 inline int noted_fsync(int fd) { return note_sync(fd), fsync(fd); }
@@ -39,13 +44,16 @@ int noted_fcntl(int fd, int what, Rest... rest) {
 #include "gate_disk.hpp"
 #include "nasdaq/gate_files.hpp"
 #include "outside_flow.hpp"
+#define main gate_main
+#include "../src/nasdaq_gate.cpp"
+#undef main
 using namespace flux;
 using nasdaq::Beginning, nasdaq::Edge, nasdaq::Finder, nasdaq::Question, nasdaq::Tape;
 
 namespace {
 constexpr u32 kFew = 300;  // Orders at once.
 constexpr u64 kEach = 8;   // Messages in a block.
-constexpr i64 kMs = 1'000'000;
+constexpr i64 kMs = 1'000'000, kHour = 3'600'000 * kMs;
 
 Edge::Make in_memory() {
   return [](const std::string& s, u16) { return std::make_unique<soup::Stream>(s); };
@@ -348,6 +356,34 @@ void not_yet() {
   printf("ok   it waits for its log, asks for a newer state, and never takes a damaged one\n");
 }
 
+// Our log was cut, and our own states are of records that it does not have any more. What comes from the other
+// gateway is older than they are. Only two states stay, so ours have to go, or the copied one would.
+void newer_ones_of_ours() {
+  seed = 6;
+  Day day(seed, 900);
+  PretendDisk mine, theirs;
+  {
+    Gateway before(mine, {});
+    for (u64 at : {700, 800}) before.follow(day, at), before.save();
+  }
+  Gateway other(theirs, {});
+  other.follow(day, 600), other.save();
+  const Log log{100, 650};
+  const auto has = [&](const Place& p) { return log.has(p); };
+  i64 now = 1;
+  Finder f(mine, has, true, false);
+  const auto b = find(f, now, &other);
+  CHECK(b && b->at.seq == 600);
+  CHECK(mine.states() == std::vector<u64>{600});
+  // It goes on from there and saves. Killed after that, it needs nobody.
+  Gateway g(mine, *b);
+  g.follow(day, 650), g.save();
+  Finder alone(mine, has, false, false);
+  const auto again = find(alone, now, nullptr, 1);
+  CHECK(again && again->at.seq == 650);
+  printf("ok   its own states of records that are gone do not push out the one it has copied\n");
+}
+
 struct Dir {
   std::string path;
   Dir() {
@@ -394,6 +430,11 @@ void files() {
   CHECK(disk.states() == std::vector<u64>{700} && disk.size_of(700) == g.state().size() && !disk.size_of(1) && disk.state(1, 0, 10).empty() && disk.state(700, disk.size_of(700), 10).empty());
   g.follow(day, 800), g.save(), g.follow(day, 900), g.save();
   CHECK((disk.states() == std::vector<u64>{800, 900}));
+  // Killed while it saved a longer one, as after a log that was cut. Nothing of that gets into the next one.
+  write_all(File(d.path + "/state.new", O_RDWR | O_CREAT | O_TRUNC).fd, std::string(2 * disk.size_of(900), 'x'), "state.new");
+  const std::string right = disk.state(900, 0, ~size_t(0));
+  g.save();
+  CHECK(disk.state(900, 0, ~size_t(0)) == right && nasdaq::good_state(right));
   // A bad place among the messages is noticed when somebody wants them, and not told to him.
   char x;
   const int fd = ::open((d.path + "/messages").c_str(), O_RDWR);
@@ -444,9 +485,248 @@ void orders_in_a_state() {
   CHECK(day.edge.book().waiting(1) == 3 && day.edge.prices().at(day.edge.prices().next() - 1)[0] == 'D');
   printf("ok   a state knows of each order whose it is, what it is, and what the public was told\n");
 }
+
+// ---- The parts of the program itself.
+struct TwoEnds {
+  int a, b;
+  explicit TwoEnds(int kind) {
+    int both[2];
+    if (socketpair(AF_UNIX, kind, 0, both)) fail("make two sockets");
+    a = both[0], b = both[1];
+  }
+  ~TwoEnds() { close(a), close(b); }
+};
+// A log on the disk with the records of a day. Gives the place of each.
+std::vector<Place> write_log(const std::string& dir, const Day& day, u64 records) {
+  {
+    LogWriter log(dir, 'V', 1 << 16);
+    for (u64 n = 0; n < records; n++) {
+      const std::string all = std::string(bytes(day.log[n].c)) + day.log[n].tails;
+      Rec r{};
+      r.len = u32(all.size()), r.kind = Frame, r.stream = kStreams, r.t = day.log[n].c.t;
+      log.add(r, all.data());
+    }
+  }
+  std::vector<Place> places;
+  LogReader log(dir, 'V');
+  Rec r;
+  const char* p;
+  while (log.next(r, p)) places.push_back(log.place());
+  CHECK(places.size() == records && places.back().file > 3);
+  return places;
+}
+// Nobody waits longer than this for something to read. It would be for ever, if there is a bug.
+bool patient(int fd, int ms) {
+  pollfd p{fd, POLLIN, 0};
+  return poll(&p, 1, ms) == 1;
+}
+// The copy of the program that saves. It writes down in which order things are on the disk.
+void saver() {
+  seed = 12;
+  Day day(seed, 1200);
+  Dir d;
+  const auto places = write_log(d.path, day, 1200);
+  const std::string streams = d.path + "/streams";
+  std::string stops_at;
+  TwoEnds told(SOCK_STREAM), goes_on(SOCK_STREAM);
+  nasdaq::Folder disk(streams, [&](const char* step) {
+    if (step == std::string("named")) {
+      std::string all;
+      for (auto& s : synced) all += s + " ";
+      write_all(File(d.path + "/order", O_RDWR | O_CREAT | O_TRUNC).fd, all, "order");
+    }
+    char x = 'x';
+    if (step == stops_at && (write(told.b, &x, 1) != 1 || !patient(goes_on.b, 30'000) || read(goes_on.b, &x, 1) != 1)) _exit(7);
+  });
+  auto order = [&] {
+    std::ifstream f(d.path + "/order");
+    std::string all;
+    return std::getline(f, all), all;
+  };
+  Gateway g(disk, {});
+  // Up to the last record in a file of the log, as the program does.
+  auto follow_file = [&](u64 file) {
+    while (places[g.read].file <= file) g.follow(day, g.read + 1);
+    return places[g.read - 1];
+  };
+  auto save = [&](Saver& s, const Place& at, u64 full, const std::vector<int>& sockets = {}) { synced.clear(), s.save('V', full, at, disk, g.tape, g.edge, sockets); };
+  auto wait_for = [&](Saver& s) {
+    for (int i = 0; !s.may(now_ns()); i++) {
+      CHECK(i < 10'000);
+      usleep(1000);
+    }
+  };
+  {
+    Saver s(d.path, 0);
+    const Place at = follow_file(1);
+    save(s, at, 1), wait_for(s);
+    // A state counts if its record is in the log. After a power cut it is only there if it was forced onto the disk before.
+    CHECK(disk.states() == std::vector<u64>{at.seq});
+    CHECK(order() == "V-00000001.log messages state.new folder ");
+    CHECK(*nasdaq::place_of(disk.state(at.seq, 0, nasdaq::kStateHead)) == at && in_log(d.path, 'V', at));
+    // One that the other gateway asked for is of a file that is still written to. That one is not waited for.
+    save(s, at, 0), wait_for(s);
+    CHECK(order() == "messages state.new folder ");
+    // Without the full log file nothing may be saved: it would be a state that nobody can go on from.
+    const Place next = follow_file(2);
+    std::filesystem::rename(log_path(d.path, 'V', 2), d.path + "/away");
+    save(s, next, 2), wait_for(s);
+    CHECK(disk.states() == std::vector<u64>{at.seq});
+    std::filesystem::rename(d.path + "/away", log_path(d.path, 'V', 2));
+    save(s, next, 2), wait_for(s);  // And it is no reason to give up saving.
+    CHECK((disk.states() == std::vector<u64>{at.seq, next.seq}));
+  }
+  printf("ok   the full log file is on the disk before the state that needs it, and without it there is no state\n");
+
+  // While the copy still works nobody waits for it, no second one begins, and it holds no connection of ours.
+  const Place third = follow_file(3);
+  std::optional<Saver> s;
+  s.emplace(d.path, 0);
+  TwoEnds client(SOCK_STREAM);
+  char x;
+  stops_at = "written";
+  save(*s, third, 3, {client.a});
+  CHECK(patient(told.a, 20'000) && read(told.a, &x, 1) == 1);  // It is in the middle of saving now.
+  const i64 began = now_ns();
+  CHECK(!s->may(began) && !s->may(began + kHour) && now_ns() - began < 1'000'000'000);
+  close(std::exchange(client.a, -1));  // As if we were killed.
+  CHECK(patient(client.b, 2000) && recv(client.b, &x, 1, 0) == 0);  // The client hears of it now, and not when the copy is done.
+  CHECK(disk.states().back() < third.seq);
+  // This life of the gateway ends. The next one looks at the states, so the copy has to be done by then.
+  std::thread later([&] { usleep(200'000), write_all(goes_on.a, "x", "a socket"); });
+  s.reset();
+  const auto now = disk.states();
+  later.join(), stops_at.clear();
+  CHECK(now.back() == third.seq);
+  printf("ok   nobody waits for the copy that saves but the next life, and it holds no connection\n");
+
+  // It rests for as long as saving took, and no two begin within --save-ms.
+  constexpr i64 kSecond = 1000 * kMs;
+  for (i64 every : {i64(0), kHour}) {
+    s.emplace(d.path, every);
+    const i64 before = now_ns();
+    save(*s, third, 0);
+    const i64 after = now_ns();
+    siginfo_t how{};
+    CHECK(!waitid(P_ALL, 0, &how, WEXITED | WNOWAIT) && how.si_status == 0);  // It has ended, and nobody has asked yet.
+    const i64 seen = after + 5 * kSecond;  // As if it had taken 5 seconds.
+    CHECK(!s->may(seen));
+    CHECK(!s->may(std::max(before + every, seen + 5 * kSecond) - 1) && s->may(std::max(after + every, seen + (seen - before))));
+  }
+  printf("ok   between two saves it rests\n");
+}
+// Whether the log on the disk can be read from the record after this one.
+void looks_in_the_log() {
+  seed = 13;
+  Day day(seed, 1200);
+  Dir d;
+  CHECK(!in_log(d.path, 'V', {}) && !in_log(d.path, 'V', {1, 0, 1, 77}));  // Nothing is there at all.
+  const auto places = write_log(d.path, day, 1200);
+  CHECK(in_log(d.path, 'V', {}));
+  for (auto& p : places) CHECK(in_log(d.path, 'V', p));
+  Place other = places[700];
+  other.head ^= 1;
+  CHECK(!in_log(d.path, 'V', other));  // The log of another day, or one that was cut, has something else there.
+  CHECK(!in_log(d.path, 'V', {places.back().file + 1, 0, 1201, 5}));
+  // The first file has a name and no record, as in a log that came with a snapshot. Its later ones are good.
+  {
+    Map first = map_log(log_path(d.path, 'V', 1), true);
+    memset(first.data(), 0, 4096);
+  }
+  CHECK(!in_log(d.path, 'V', {}) && in_log(d.path, 'V', places[700]));
+  std::filesystem::remove(log_path(d.path, 'V', 1));
+  CHECK(!in_log(d.path, 'V', {}) && !in_log(d.path, 'V', places[0]) && in_log(d.path, 'V', places[700]));
+  printf("ok   it knows from which records the log can be read on\n");
+}
+// The two ends of the line between two gateways, with real sockets.
+void asks_the_other() {
+  Dir d;
+  const std::string port = d.path + "/door";
+  Random rnd{4};
+  PretendDisk disk;
+  for (int i = 0; i < 3'000'000; i++) disk.messages += char(rnd.below(256));
+  disk.keep(500, std::string(300'000, 's'));
+  const Question messages{nasdaq::kGiveMagic, ~u64(0), 0, 1'234'567}, state{nasdaq::kGiveMagic, 0, 0, 1000}, newer{nasdaq::kGiveMagic, 0, 500, 0};
+  bool save = false;
+  auto right = [&](const Question& q) { return nasdaq::give(disk, q, 900, save); };
+
+  // Whoever asks. The other one is not there, or it hangs: a machine without power says nothing, and does not hang up.
+  Socket link;
+  CHECK(ask_other(link, port, state).empty());
+  Socket door(open_link(port, true));
+  for (int kind = 0; kind < 4; kind++) {
+    std::atomic<bool> done = false;
+    std::thread other([&] {
+      for (int i = 0; !kind && !done && i < 1200; i++) usleep(10'000);  // Nobody takes the call, or only after 12 seconds.
+      if (done) return;
+      const Socket s(accept(door.fd, nullptr, nullptr));
+      Question q;
+      CHECK(recv(s.fd, &q, sizeof q, MSG_WAITALL) == sizeof q && q == state);
+      std::string answer = right(q);
+      if (kind == 1) answer.resize(5000);                                                                    // It dies in the middle.
+      if (kind == 2) answer = std::string(bytes(nasdaq::AnswerHead{q, 500, 1ull << 62, 1ull << 62}));  // Nonsense. No memory is that large.
+      for (size_t at = 0; at < answer.size(); at += 50'000) write_all(s.fd, std::string_view(answer).substr(at, 50'000), "a socket"), usleep(kind == 3 ? 5000 : 0);
+      char x;
+      if (kind > 1) CHECK(recv(s.fd, &x, 1, 0) == 0);  // Until the one who asked hangs up.
+    });
+    const i64 began = now_ns();
+    const std::string got = ask_other(link, port, state);
+    done = !kind;
+    CHECK(now_ns() - began < 10'000'000'000);
+    // What still comes on a line that failed is no answer to the next question.
+    CHECK(kind == 3 ? got == right(state) && link.fd >= 0 : got.empty() && link.fd < 0);
+    link = Socket();
+    other.join();
+    if (!kind) door = Socket();  // With the call that nobody took.
+    if (!kind) door = Socket(open_link(port, true));
+  }
+  printf("ok   another gateway that hangs, dies or talks nonsense costs a second and no more\n");
+
+  // Whoever is asked.
+  Giver giver;
+  giver.door = std::move(door), fcntl(giver.door.fd, F_SETFL, O_NONBLOCK);
+  auto call = [&] {
+    Socket s(open_link(port, false));
+    CHECK(s.fd >= 0);
+    giver.look(disk, 900);
+    return s;
+  };
+  // What comes until there are so many bytes, or until the line is dead.
+  auto hears = [&](const Socket& s, size_t bytes) {
+    std::string in;
+    char b[5000];
+    for (int idle = 0; in.size() < bytes && idle < 200;) {
+      giver.look(disk, 900);
+      const ssize_t n = recv(s.fd, b, sizeof b, 0);
+      if (!n) return in + "HANGS UP";
+      if (n > 0) in.append(b, size_t(n)), idle = 0;
+      else idle++, usleep(100);
+    }
+    return in;
+  };
+  const Socket hung = call();
+  write_all(hung.fd, bytes(messages).substr(0, 10), "a socket"), giver.look(disk, 900);
+  const Socket next = call();  // The other machine is back. It never hung up before.
+  write_all(next.fd, bytes(messages).substr(0, 7), "a socket");
+  CHECK(hears(next, 1).empty());
+  write_all(next.fd, bytes(messages).substr(7), "a socket");
+  CHECK(hears(next, right(messages).size()) == right(messages) && right(messages).size() == sizeof(nasdaq::AnswerHead) + nasdaq::kPiece);
+  write_all(next.fd, bytes(state), "a socket");
+  CHECK(hears(next, right(state).size()) == right(state) && !giver.save);
+  write_all(next.fd, bytes(newer), "a socket");
+  CHECK(hears(next, right(newer).size()) == right(newer) && giver.save);  // It has none that is newer, and makes one.
+  Question wrong = state;
+  wrong.magic++;
+  write_all(next.fd, bytes(wrong), "a socket");
+  CHECK(hears(next, 1) == "HANGS UP");
+  const Socket last = call();
+  write_all(last.fd, bytes(state), "a socket");
+  CHECK(hears(last, right(state).size()) == right(state));
+  printf("ok   it answers the newest line, each question whole\n");
+}
 }  // namespace
 
 int main() {
-  streams(), goes_on(), own_ways(), from_the_other(), not_yet(), files(), orders_in_a_state();
+  streams(), goes_on(), own_ways(), from_the_other(), not_yet(), newer_ones_of_ours(), files(), orders_in_a_state(), saver(), looks_in_the_log(), asks_the_other();
   return 0;
 }
