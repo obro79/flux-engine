@@ -289,23 +289,29 @@ def stuck():
 
 def slow():
     """More orders at once than the exchange can take. It may take as long as it needs, also after the last one was
-    due, and then the runner says how fast the day really went and which program was busy. It used to break off."""
-    healed = runs.HEALED
+    due, and then the runner says how fast the day really went and which program was busy. It used to break off.
+    That shows only if the day goes on for longer after its last order was due than the runner is patient. How long
+    that takes depends on the computer, so a day that was over too soon is played again and longer."""
+    healed, asked, patience = runs.HEALED, 1000, 1  # A scenario can not ask for more than 1000.
     try:
-        runs.HEALED = 0  # So the second of patience that is left is less than this day takes.
-        result, said = play("", head=HEAD.replace("14 s", "600 s").replace("speed 1", "speed 1000"))
+        runs.HEALED = 0  # So a second of patience is left.
+        for length in (600, 1800, 3600):
+            result, said = play("", head=HEAD.replace("14 s", f"{length} s").replace("speed 1", f"speed {asked}"))
+            speed, used = result["speed"], result["used"]
+            if result["why"] or speed["seconds"] > length / asked + patience:
+                break
     finally:
         runs.HEALED = healed
-    speed, used = result["speed"], result["used"]
     assert "still waits" not in " ".join(result["why"]) and result["answered"] == result["judge"]["lines"], result["why"]
     assert result["lost"] == 0 and result["judge"]["word"] in (runs.KEPT, runs.STOPPED), result["judge"]
-    assert speed["asked"] == 1000 and speed["seconds"] > 1.6 and speed["reached"] < 1000 * 0.6 / 1.6, speed
+    assert speed["asked"] == asked and speed["seconds"] > length / asked + patience, speed
+    assert abs(speed["reached"] - length / speed["seconds"]) < 0.1 * speed["reached"], speed  # It says how fast the day really went.
     need = float(said.split("may need ")[1].split()[0]) * 1000
     assert "reached" in said and need / 4 < used["disk_mb"] < need, f"{used['disk_mb']} MB, and {need} were worked out"
     busiest = max((p["busy_most"] or 0, name) for name, p in used["programs"].items())
     if sys.platform in ("darwin", "linux"):
         assert busiest[0] > 0.05 and all(p["memory_mb"] for n, p in used["programs"].items() if n.startswith("copy")), used
-    return {"reached": speed["reached"], "busiest": busiest[1]}
+    return {"reached": speed["reached"], "of_a_day_of_s": length, "busiest": busiest[1]}
 
 
 def bug():
