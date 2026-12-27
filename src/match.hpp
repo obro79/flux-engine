@@ -84,7 +84,7 @@ struct Wish {
   u8 more;     // How many Tails follow in the log.
   Act kind;    // Enter and Swap: Limit, Market, Ioc or PostOnly.
   u8 sale;     // 0 as `side` says, 1 short, 2 short and exempt, 3 swap: as it was. MassCancel: a bit for each: buy, sell, short, exempt. 0 is all.
-  bool bad;    // Swap: only take the old order away. MassCancel: only this group.
+  u8 bad;      // Not 0: a Swap only takes the old order away, a MassCancel is only for this group. No bool: it can be any byte in the log.
   u16 group;   // The trader's name for some orders. 0: none.
   u16 code;    // Refuse: the reason, for whoever writes the answer.
 };

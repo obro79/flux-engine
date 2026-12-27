@@ -61,7 +61,7 @@ struct Flow {
     if (roll < 850) return c.id = 0, c.qty = rnd.below(2) ? 0 : c.qty, finish(Act::Reduce);
     if (roll < 940) return c.id = 0, finish(Act::Modify);
     last = std::max(last, mine);
-    if (roll < 955) return c.stock = u16(rnd.below(4)), w.sale = u8(rnd.below(16)), w.bad = rnd.below(2), finish(Act::MassCancel);
+    if (roll < 955) return c.stock = u16(rnd.below(4)), w.sale = u8(rnd.below(16)), w.bad = u8(rnd.below(2)), finish(Act::MassCancel);
     if (roll < 965) return finish(Act::Block);
     if (roll < 980) return finish(Act::Unblock);
     if (roll < 990) return finish(Act::Query);
