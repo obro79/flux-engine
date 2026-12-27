@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -15,9 +16,10 @@
 struct Synced {
   std::string name;
   long long size;
+  bool full = true;  // Also out of the drive's own cache. On Linux every sync does that.
 };
 inline std::vector<Synced> synced;
-inline void note_sync(int fd) {
+inline void note_sync(int fd, bool full = true) {
   char path[1024]{};
 #if defined(__APPLE__)
   fcntl(fd, F_GETPATH, path);
@@ -27,9 +29,18 @@ inline void note_sync(int fd) {
   struct stat s;
   if (fstat(fd, &s)) return;
   const std::string all = path;
-  synced.push_back({S_ISDIR(s.st_mode) ? "folder" : all.substr(all.rfind('/') + 1), S_ISDIR(s.st_mode) ? 0 : (long long)s.st_size});
+  static std::mutex one;  // The log makes and saves its files on threads.
+  const std::lock_guard g(one);
+  synced.push_back({S_ISDIR(s.st_mode) ? "folder" : all.substr(all.rfind('/') + 1), S_ISDIR(s.st_mode) ? 0 : (long long)s.st_size, full});
 }
-inline int noted_fsync(int fd) { return note_sync(fd), fsync(fd); }
+inline int noted_fsync(int fd) {
+#if defined(__APPLE__)
+  note_sync(fd, false);
+#else
+  note_sync(fd);
+#endif
+  return fsync(fd);
+}
 #define fsync noted_fsync
 #if defined(__APPLE__)
 template <class... Rest>
@@ -232,6 +243,26 @@ int main() try {
     w.flush();
     expect(in_order({{"journal", 17}, {"journal-2", 4}, {"folder", 0}}), "then the next part, and its name before anything is promised");
   }
+  // A program that promises nothing about a power cut never asks the drive to empty its cache. And before it does promise, all of it is forced.
+  Folder m;
+  {
+    forced = false;
+    synced.clear();
+    Shelf(m.dir, 0).keep(500, std::string(5000, 's'));
+    LogWriter log(m.dir, 'R', 1 << 16);
+    for (int i = 0; i < 3000; i++) log.add(Rec{}, nullptr), log.tidy();
+    log.sync(true);
+#if defined(__APPLE__)
+    expect(synced.size() > 4 && std::none_of(synced.begin(), synced.end(), [](auto& s) { return s.full; }), "without a promise about a power cut the drive's cache is never emptied");
+#endif
+    forced = true;
+  }
+  synced.clear();
+  sync_all(m.dir);
+  std::set<std::string> left_out;
+  for (auto& e : std::filesystem::directory_iterator(m.dir))
+    if (e.file_size() && std::none_of(synced.begin(), synced.end(), [&](auto& s) { return s.full && s.name == e.path().filename() && s.size == (long long)e.file_size(); })) left_out.insert(e.path().filename());
+  expect(log_files(m.dir, 'R').size() > 3 && left_out.empty() && synced.back().name == "folder" && synced.back().full, "then all of it is forced, and the names last");
   return bad != 0;
 } catch (const std::exception& e) {
   return printf("FAIL %s\n", e.what()), 1;

@@ -48,9 +48,15 @@ inline void reserve(int fd, u64 have, u64 bytes) {
 // Puts a file on the disk itself. On macOS fsync stops at the drive's own cache,
 // which a power cut empties. The full version empties that cache too. It takes
 // about 5 ms, so never call it on the live path.
+//
+// `forced` is false in a program that promises nothing about a power cut (safe.cpp). It says so once, at its
+// start. Then macOS hands the data to the drive and the drive may keep it in its cache. To empty that cache holds
+// up every other write on the drive. With full books two copies asked for it all the time, and their journals waited.
+// To hand over nothing was tried too. Then gigabytes pile up, and now and then everything stood still for seconds.
+inline bool forced = true;
 inline void sync_disk(int fd) {
 #if defined(__APPLE__)
-  if (!fcntl(fd, F_FULLFSYNC)) return;  // Not every disk can. Then do what it can.
+  if (forced && !fcntl(fd, F_FULLFSYNC)) return;  // Not every disk can. Then do what it can.
 #endif
   if (fsync(fd)) fail("sync to disk");
 }
@@ -240,6 +246,21 @@ class Map {
   size_t size_ = 0;
   char* at_ = nullptr;
 };
+
+// Forces all that a folder holds onto the disk: what was written there while nobody asked for that. Mapped first,
+// because a sync alone need not see what somebody wrote through a mapping.
+inline void sync_all(const std::string& dir) {
+  std::vector<std::string> files;
+  for (auto& e : std::filesystem::directory_iterator(dir))
+    if (e.is_regular_file() && e.file_size()) files.push_back(e.path().string());
+  for (auto& f : files) {
+    const int fd = ::open(f.c_str(), O_RDONLY | O_CLOEXEC);
+    struct stat s;
+    if (fd < 0 || fstat(fd, &s)) fail("open " + f);
+    Map(fd, size_t(s.st_size), false).save(0, size_t(s.st_size), fd);
+  }
+  sync_disk(File(dir, O_RDONLY).fd);
+}
 
 // Makes a whole new file: `start`, then zeros. Its space is really reserved, so a
 // full disk is an error here and not a crash later. It gets its name last, when

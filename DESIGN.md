@@ -24,7 +24,7 @@ The price: a mapped file on a full disk kills the program that writes to it, so 
 
 `disk.hpp`. This one was found by a test and not by thinking. The first version only reserved the space for a new file. In a test that imitated power cuts while old files were deleted, nothing started again (`e332803`). The new files had been given the space of deleted ones, and showed their old records. The checksums were right, because those had been good records once.
 
-Now a new file is filled with zeros, forced to the disk, and only then renamed to its log name. A page lost in a power cut reads as zeros, so a file full of zeros has not been used yet, and a file with no bytes, or one that is missing where the log goes on, is damage. Another thread makes three files ahead, so the writer hardly ever waits for one.
+Now a new file is filled with zeros, forced to the disk, and only then renamed to its log name. A page lost in a power cut reads as zeros, so a file full of zeros has not been used yet, and a file with no bytes, or one that is missing where the log goes on, is damage. (Two copies with `--store memory` leave it in the drive's cache, because after a power cut they do not trust these files. See 8.) Another thread makes three files ahead, so the writer hardly ever waits for one.
 
 A mark at the start of each page would work too, but every reader would have to know about it. The price of the zeros is that every file is written twice.
 
@@ -103,7 +103,7 @@ The price: a reader sees the newest answer, not each one, and it may have to try
 
 What broke the promise was mostly about disks.
 
-*A witness forgot.* The first rules did not cover a witness that is killed, reads back a note that was never forced to the disk, confirms it, and then loses power (`fe11198` rebuilt them). Now nothing is said that rests on bytes that are not on the disk, also after a restart. (`--store memory` leaves the disk out on purpose. Then a machine that restarts counts as one with an empty disk, and if both copies lose power the exchange stays down.)
+*A witness forgot.* The first rules did not cover a witness that is killed, reads back a note that was never forced to the disk, confirms it, and then loses power (`fe11198` rebuilt them). Now nothing is said that rests on bytes that are not on the disk, also after a restart. (`--store memory` leaves the disk out on purpose. Then a machine that restarts counts as one with an empty disk, and if both copies lose power the exchange stays down. So the drive is never asked to empty its cache then, which would hold up all other writes. It once was, for each file of the released log and each snapshot. When the same folder is used with `--store disk` later, all of it is forced once, before it counts.)
 
 *An empty disk.* A machine with a new disk has forgotten its votes. If it is let in like a slow follower, it can win and lose everything. So what an empty disk stores does not count until the witness has confirmed that leader again, and it may not vote or lead until a leader has filled it (`76f9161`).
 

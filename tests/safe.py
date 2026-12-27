@@ -20,6 +20,7 @@ import argparse
 import concurrent.futures
 import json
 import random
+import re
 import resource
 import shutil
 import signal
@@ -332,17 +333,29 @@ def wild(rig, rnd):
 
 def synced(rig, rnd):
     """What was synced is never thrown away as if it had not been. The pair used --store memory before, and
-    then somebody starts a second program with that by mistake. After that both computers restart."""
+    then somebody starts a second program with that by mistake. After that both computers restart. And before
+    the journal counts as synced, everything is: the snapshots it names and its older parts too."""
+    # Written by slow_sync.h. macOS may call a log file by the other name that our archive gave it.
+    names = lambda f: (f, rig.archive.dir / f"{f.stem}.{f.stat().st_ino}")  # noqa: E731
+    forced = lambda f: any(n.with_name(n.name + ".synced").exists() for n in names(f))  # noqa: E731
+    files = lambda: [f for i in range(2) for f in (rig.dir / str(i)).iterdir() if re.fullmatch(r"journal(-\d+)?|R-\d+\.(log|snapshot)", f.name)]  # noqa: E731
     rig.trade(rnd)
     rig.rest(0.5)
     for i in range(3):
         rig.signal(i, signal.SIGTERM)
     for i in range(3):
         assert rig.up[i].wait(20) == 0, rig.log()
+    old = files()
+    kinds = {f.name.split("-")[0] + f.suffix for f in old}
+    assert kinds == {"journal", "R.log", "R.snapshot"} and len(old) > 10, f"too little to look at: {kinds}, {len(old)} files"
+    if sys.platform == "darwin":  # On Linux a sync always empties the drive's cache.
+        assert not any(map(forced, old)), "without a promise about a power cut, the drive had to empty its cache"
     rig.store, before = "disk", now()
     for i in range(3):
         rig.start(i)
     first_answer(rig, before)
+    left = [f.name for f in old if f.exists() and not forced(f)]
+    assert not left, f"counts as synced, and never was: {left}"
     rig.whole()
     rig.store = "memory"
     for i in range(2):
@@ -692,7 +705,7 @@ MORE = {  # Options for both machines.
     "forget": ["--file-mb", 1, "--keep-mb", 4, "--behind-mb", 2, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 4096],
 }
 
-MORE["rewritten"] = MORE["forget"]
+MORE["rewritten"] = MORE["synced"] = MORE["forget"]
 # For --small: the same, but for --keep-changes. Our follower asks now and then and uses no snapshots of
 # prices. When all machines die at once it would find that what it missed is gone.
 SMALL = [x for i, x in enumerate(MORE["forget"]) if "--keep-changes" not in MORE["forget"][max(0, i - 1) : i + 1]]
@@ -731,9 +744,10 @@ def archive_keeps_all():
 def watched(build):
     """The programs again, with slow_sync.h writing down what their disk syncs really saved."""
     out, here = build / "watched-safe", Path(__file__).parent
+    watch = "slow_sync.h" if sys.platform == "darwin" else "slow_sync_linux.h"
     out.mkdir(exist_ok=True)
     for name in ("safe", "pair"):
-        command = ["c++", "-std=c++20", "-O2", "-pthread", "-march=native", "-include", here / "slow_sync.h"]
+        command = ["c++", "-std=c++20", "-O2", "-pthread", "-march=native", "-include", here / watch]
         subprocess.run([*command, here.parent / f"src/{name}.cpp", "-o", out / name], check=True)
     for name in ("venue", "venue_client"):
         shutil.copy(build / name, out)
@@ -816,7 +830,7 @@ if __name__ == "__main__":
         if name == "power" and sys.platform != "darwin":
             print(json.dumps({"test": name, "skipped": "only macOS can tell what was synced"}), flush=True)
             continue
-        build = watched(options.build) if name == "power" else options.build
+        build = watched(options.build) if name in ("power", "synced") else options.build
         rig = Rig(build, STORE.get(name, options.store), more=MORE.get(name, SMALL if options.small else ()))
         more = {"times": options.kills} if name == "kill" else {}
         try:

@@ -1,4 +1,5 @@
 Written by tests/run_bugs.py safe: 76 of 76 bugs tried, 76 noticed, and by what.
+Two more were added on December 27 and tried by safe_bugs.py: what was not forced, and the drive's cache.
 
 tells what is not released yet
     safe, an old leader goes on talking, run 1: a released record was replaced
@@ -104,6 +105,10 @@ prices on one line only
     safe.py cut: ValueError: not enough values to unpack (expected 2, got 1)
 a synced journal still counts as not synced
     safe.py synced: AssertionError: timed out waiting for an answer from a new leader: wrong: record 1 is not the one in the journal. Wrote it again f
+counts what was not forced as synced
+    safe.py synced: AssertionError: counts as synced, and never was: ['journal-10', 'journal-11', 'R-00000008.log', 'journal-14', 'journal-13', ...]
+asks the drive to empty its cache without need
+    safe.py synced: AssertionError: without a promise about a power cut, the drive had to empty its cache
 a second start changes the folder before it is refused
     safe.py synced: AssertionError: timed out waiting for an answer from a new leader: wrong: record 1 is not the one in the journal. Wrote it again f
 a new leader can not begin when the log is full

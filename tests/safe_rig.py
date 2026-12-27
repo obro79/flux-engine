@@ -311,7 +311,8 @@ class Rig:
 
     def lose(self, i, rnd):
         """Makes a dead machine look as if it lost its disk, or without syncs as if it lost power:
-        another start of the computer, and the end of the journal is gone. Returns how to start it."""
+        another start of the computer, and the end of the journal is gone. So are pages of the released log and
+        of the snapshots, or all of a file, because the drive was never asked to keep it. Returns how to start it."""
         self.archive.scan()
         if self.store == "disk":
             shutil.rmtree(self.dir / str(i))
@@ -319,6 +320,17 @@ class Rig:
         self.computer_restarted(i)
         journal = pair.newest_journal(self.dir / str(i))
         os.truncate(journal, max(0, journal.stat().st_size - rnd.randint(0, 200_000)))
+        for f in sorted((self.dir / str(i)).glob("R-*")):
+            data = bytearray(f.read_bytes())
+            how = rnd.choice(("whole", "empty", "zeros", "holes"))
+            if how == "whole" or not f.is_file():
+                continue
+            for at in range(0, len(data), 4096):
+                if how == "zeros" or rnd.random() < 0.3:
+                    data[at : at + 4096] = bytes(len(data[at : at + 4096]))
+            spoiled = f.with_name("spoiled")  # A new file, because the archive has the old one under a name of its own.
+            spoiled.write_bytes(b"" if how == "empty" else data)
+            spoiled.rename(f)
         return []
 
     def computer_restarted(self, i):

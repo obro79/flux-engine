@@ -127,7 +127,10 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
   SafeVenue venue(me, config, kMaxOrders, 10'000, u64(args.num("keep-reports")));
   venue.start(world, journal.stored);
   journal.stored = {};
-  if (!memory) std::filesystem::remove(dir + "/not-synced");  // It is now.
+  if (const std::string note = dir + "/not-synced"; !memory && std::filesystem::exists(note)) {
+    sync_all(dir);  // The older parts of the journal and the snapshots it names were not forced either.
+    std::filesystem::remove(note);
+  }
   const u64 file_bytes = u64(args.num("file-mb")) << 20;
   auto saved = venue.take_saved();
   const Place from = saved ? saved->at : Place{};
@@ -203,6 +206,9 @@ int main(int argc, char** argv) try {
   refuse_old_log(dir, 'R');
   const bool lost = lost_its_end(dir, memory), rejoin = args.yes("rejoin") || lost;
   if (lost) fprintf(stderr, "safe %u: this machine was restarted, and its journal was not synced. It starts with a blank one. The old one is kept\n", me);
+  // The note is on the disk now. If the machine goes down, the journal counts as lost, and then nothing here is
+  // read again: the snapshots only count if the journal names them, and R is written anew from the journal.
+  forced = !memory;
   std::random_device random;
   while (rejoin && !config.blank) config.blank = u64(random()) << 32 | random();
   for (bool blank_ok = args.yes("new") || rejoin;; blank_ok = false, config.blank = 0) try {
