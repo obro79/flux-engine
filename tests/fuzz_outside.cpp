@@ -172,7 +172,7 @@ Values options_of(bool from_client, std::string_view m) {
   return all;
 }
 // Of an order or a mass cancel.
-std::string symbol(std::string_view m) { return m[0] == 'O' ? trimmed(m.substr(10, 8)) : m[0] == 'C' ? trimmed(m.substr(9, 8)) : ""; }
+std::string symbol(std::string_view m) { return m.size() < 17 ? "" : m[0] == 'O' ? trimmed(m.substr(10, 8)) : m[0] == 'C' ? trimmed(m.substr(9, 8)) : ""; }
 bool in(std::string_view listed, char c) { return listed.find(c) != listed.npos; }
 bool is_name(std::string_view s) { return std::all_of(s.begin(), s.end(), [](char c) { return c == ' ' || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }); }
 bool is_firm(std::string_view s, std::string_view firm) { return s == "    " || s == firm; }  // Spaces: the account's own.
@@ -413,7 +413,7 @@ struct Exchange : World {
         MUST(m[0] == 'J' && id == e.request && !request.empty() && in("OU", request[0]));
         const bool enter = request[0] == 'O';
         const std::string name = request.substr(enter ? 31 : 24, 14);
-        const auto codes = !readable ? std::set<int>{0x0F} : enter ? refusals(request, options_of(true, request), firm_of(trader), first.edge.stock(symbol(request))) : std::set<int>{};
+        const auto codes = !enter ? std::set<int>{} : !readable ? std::set<int>{0x0F} : refusals(request, options_of(true, request), firm_of(trader), first.edge.stock(symbol(request)));
         const int why = int(big(m, 13, 2));
         MUST(m.substr(15, 14) == (is_name(name) ? name : std::string(14, ' ')));
         return MUST(!codes.empty() ? codes.contains(why) : !enter ? why == 0x15 : why == (e.why == Why::DayOver ? 0x02 : e.why == Why::Blocked ? 0x0C : 0x0A));

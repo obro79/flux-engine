@@ -66,6 +66,8 @@ struct Reader {
   template <class T>
   void operator()(T& x) {
     if (in.size() < sizeof x) throw std::runtime_error("a snapshot is shorter than it should be");
+    if constexpr (std::is_same_v<T, bool>)
+      if (u8(in[0]) > 1) throw std::runtime_error("a snapshot with something between yes and no");
     memcpy(&x, in.data(), sizeof x);
     in.remove_prefix(sizeof x);
   }

@@ -39,6 +39,8 @@ struct User {
 //   account MEMBR1 secret 7 FRMA     User name, password, trader, firm. One account for each trader.
 //   end-of-day                       When this line is there the day ends. The next one needs new folders, for the exchange too.
 //
+// A user name and a password have only what everybody can type: ASCII, and no space.
+//
 // It is read at the start and at every SIGHUP. Stocks and accounts can be added during the
 // day. The log keeps the names, but never a password. If a line for an account goes or
 // changes, everybody has to log in again.
@@ -82,6 +84,7 @@ struct Setup {
         must(s.stocks.emplace(number(w[1], kStocks), w[2]).second && names.insert("stock " + w[2]).second, "this stock is there twice");
       } else if (w[0] == "account" && w.size() == 5) {
         must(w[1].size() <= soup::kUser && w[2].size() <= soup::kPassword, "a user name has up to 6 letters, a password 10");
+        must(printable(w[1]) && printable(w[2]), "a user name or a password with something in it that nobody can type");  // Such as a space from a web page, which is not one of ours.
         must(plain(w[4], 4), "a firm has up to 4 letters, none of them small");
         std::string low = w[1];
         for (char& c : low) c = c >= 'A' && c <= 'Z' ? char(c + 32) : c;

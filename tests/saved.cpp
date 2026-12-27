@@ -36,75 +36,11 @@ int noted_fcntl(int fd, int what, Rest... rest) {
 #define fcntl noted_fcntl
 #endif
 
-#include "gate_disk.hpp"
+#include "gate_day.hpp"
 #include "nasdaq/gate_files.hpp"
-#include "outside_flow.hpp"
-using namespace flux;
-using nasdaq::Beginning, nasdaq::Edge, nasdaq::Finder, nasdaq::Question, nasdaq::Tape;
 
 namespace {
-constexpr u32 kFew = 300;  // Orders at once.
-constexpr u64 kEach = 8;   // Messages in a block.
 constexpr i64 kMs = 1'000'000;
-
-Edge::Make in_memory() {
-  return [](const std::string& s, u16) { return std::make_unique<soup::Stream>(s); };
-}
-// A day in a log: record n is log[n - 1]. Four accounts who send OUCH, others in our own format, and sessions that change.
-struct Record {
-  Command c;
-  std::string tails;
-};
-struct Day {
-  std::vector<Record> log;
-  Edge edge{in_memory(), kFew};
-  Random rnd;
-  u64 sent = 0;
-  u32 ref[5]{};
-  void put(Command c, std::string_view text) {
-    c.t = i64(log.size() + 1) * 1000;
-    const std::string whole = from_outside(c) ? with_text(c, text) : std::string(bytes(c));
-    memcpy(&c, whole.data(), sizeof c);
-    log.push_back({c, whole.substr(sizeof c)});
-    edge.follow(c, log.back().tails);
-  }
-  void outside(Act act, u16 trader, u16 stock, std::string_view text) {
-    Command c{};
-    c.act = act, c.trader = trader, c.stock = stock, c.magic = kOutsideMagic;
-    put(c, nasdaq::stamped({i64(log.size()) * 1'000'000 + 40'000'000'000'000, 1, ++sent}, text));
-  }
-  void ask(u16 trader, const ouch::Inbound& m) {
-    std::string text;
-    ouch::write(text, m);
-    const auto t = nasdaq::to_command(text, trader, ouch::Firm(std::string_view("FRM" + std::to_string(trader))), [&](const ouch::Symbol& s) { return edge.stock(s.view()); });
-    if (!t.ignored) put(t.c, nasdaq::stamped({i64(log.size()) * 1'000'000 + 40'000'000'000'000, 1, ++sent}, text));
-  }
-  Day(u64 luck, size_t records) : rnd{luck * 2654435769 + 1} {
-    put(session_mark(1), "");
-    outside(Act::Day, 0, 0, bytes(nasdaq::DayText{0, {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'}, {}}));
-    outside(Act::List, 0, 1, "AAPL"), outside(Act::List, 0, kStocks - 1, "LAST");
-    for (u16 t = 1; t <= 4; t++) outside(Act::Account, t, 0, soup::pad_right("USER" + std::to_string(t), 6) + "FRM" + std::to_string(t));
-    outside(Act::OpenDay, 0, 0, "");
-    static constexpr const char* kName[]{"AAPL", "LAST", "#7"};
-    while (log.size() < records) {
-      const u16 trader = u16(1 + rnd.below(4));
-      const u64 roll = rnd.below(1000), price = 1'000'000 + 100 * rnd.below(12);
-      u32& last = ref[trader];
-      const u32 old = last - u32(rnd.below(std::min<u32>(last + 1, 20)));
-      if (roll < 3) put(session_mark(1), "");
-      else if (log.size() == records / 10 * 9) outside(Act::EndDay, 0, 0, "");
-      else if (roll < 100) {
-        Command c{};
-        c.act = Act::Limit, c.trader = 9, c.stock = u16(rnd.below(2) ? 1 : 7), c.id = log.size(), c.side = u8(rnd.below(2)), c.price = 10'000 + u32(rnd.below(12)), c.qty = 1 + u32(rnd.below(50)), c.magic = kCommandMagic;
-        put(c, "");
-      } else if (roll < 600)
-        ask(trader, ouch::EnterOrder{++last, rnd.below(2) ? ouch::Side::Buy : ouch::Side::Sell, 1 + u32(rnd.below(50)), kName[rnd.below(3)], price, rnd.below(4) ? ouch::TimeInForce::Day : ouch::TimeInForce::Ioc,
-                                     rnd.below(5) ? ouch::Display::Visible : ouch::Display::Attributable, ouch::Capacity::Agency, ouch::YesNo::No, ouch::CrossType::Continuous, "", {}});
-      else if (roll < 750) ask(trader, ouch::ReplaceOrder{old, ++last, 1 + u32(rnd.below(80)), price, ouch::TimeInForce::Day, ouch::Display::Visible, ouch::YesNo::No, "", {}});
-      else ask(trader, ouch::CancelOrder{old, u32(rnd.below(30)), {}});
-    }
-  }
-};
 
 // Whether an edge tells what the truth tells, from message `from` of each stream on.
 void same(Edge& a, Edge& truth, u64 back = ~u64(0)) {
@@ -120,20 +56,6 @@ void same(Edge& a, Edge& truth, u64 back = ~u64(0)) {
   }
 }
 
-// One gateway without its sockets: the disk, and what it has in memory.
-struct Gateway {
-  nasdaq::Disk& disk;
-  Tape tape;
-  Edge edge;
-  u64 read;
-  Gateway(nasdaq::Disk& d, const Beginning& b) : disk(d), tape(d, kEach), edge(tape.make(), kFew), read(b.at.seq) { nasdaq::put_into(tape, edge, b); }
-  void follow(const Day& day, u64 to) {
-    for (; read < to; read++) edge.follow(day.log[read].c, day.log[read].tails);
-  }
-  Place place() const { return {1, 0, read, 77}; }
-  std::string state() { return nasdaq::pack(place(), tape, edge); }
-  void save() { disk.keep(read, state()); }
-};
 Edge truth_at(const Day& day, u64 to) {
   Edge e(in_memory(), kFew);
   for (u64 n = 0; n < to; n++) e.follow(day.log[n].c, day.log[n].tails);
@@ -348,6 +270,172 @@ void not_yet() {
   printf("ok   it waits for its log, asks for a newer state, and never takes a damaged one\n");
 }
 
+void mend(std::string& whole) {
+  const u32 sum = crc32(whole.data() + sizeof sum, whole.size() - sizeof sum);
+  memcpy(whole.data(), &sum, sizeof sum);
+}
+// A state with a right checksum that no gateway should write. A program with a mistake in it did. It must not
+// stop the gateway, and least of all at every start.
+void no_sense() {
+  seed = 9;
+  Day day(seed, 900);
+  PretendDisk disk;
+  Gateway g(disk, {});
+  g.follow(day, 300), g.save(), g.follow(day, 500);
+  const std::string good = g.state();
+  auto number = [&](size_t at) {
+    u64 n;
+    return memcpy(&n, &good.at(at), sizeof n), n;
+  };
+  // Where things are in it. Behind the blocks comes the book: how many orders, a byte for each trader and one for the
+  // day, the highest number of each, and the orders. Then the clocks and numbers, two yes or no, and the session.
+  const size_t blocks = nasdaq::kStateHead + 8, book = blocks + number(blocks - 8) * sizeof(nasdaq::Block), numbers = book + 8 + kTraders + 1, order = numbers + 8 + 8 * number(numbers);
+  const size_t open = order + 32 * number(book) + sizeof(nasdaq::Stamp) + 7 * 8, session = open + 2 + 8, prices = session + 10 + 8;
+  CHECK(number(book) > 5 && number(blocks) == 0 && good.substr(session, 10) == "ABCDEFGHIJ" && number(prices) > 5 && good[open] == 1);
+  auto put = [&](size_t at, auto x) { return [=](std::string& s) { s.replace(at, sizeof x, bytes(x)); }; };
+  const std::vector<std::pair<const char*, std::function<void(std::string&)>>> all{
+      {"longer", [](std::string& s) { s += 'x'; }},
+      {"shorter", [](std::string& s) { s.pop_back(); }},
+      {"half", [](std::string& s) { s.resize(s.size() / 2); }},
+      {"nothing but the start", [](std::string& s) { s.resize(nasdaq::kStateHead); }},
+      {"a hole in the messages", put(blocks + sizeof(nasdaq::Block), ~u64(0) - 50)},
+      {"a block that is not there", put(prices + 8, u32(1) << 30)},
+      {"an order with a number that reaches into another trader's", put(order, ~u64(0))},
+      {"an order that is neither post-only nor not", put(order + 25, u8(7))},
+      {"a day that is neither open nor not", put(open, u8(2))},
+      {"a day that is open and has no session", [&](std::string& s) { s = good.substr(0, session - 8) + std::string(8 + 8 * (kStocks - 1) + 8 + 8, 0); }},
+      {"a time that no message could say", put(open - 24, u64(1) << 48)},
+      {"a clock that is years away", put(open - 48, i64(1) << 62)},
+      {"a clock that was looked at years ago", put(open - 40, std::numeric_limits<i64>::min())},
+      {"a midnight that is days away", put(open - 32, -(i64(1) << 48))},
+      {"a midnight that is years away", put(open - 32, std::numeric_limits<i64>::min())},
+      {"a session without a name", put(session, ' ')},
+      {"a session whose name no listener takes", put(session, '\n')},
+  };
+  for (auto& [what, change] : all) {
+    PretendDisk d = disk;
+    std::string bad = good;
+    change(bad), mend(bad), d.kept[500] = bad;
+    CHECK(bad != good && nasdaq::good_state(bad));
+    auto start = [&](bool again) { return *Finder(d, [](const Place& p) { return p.seq; }, false, again, kFew).find(1); };
+    const Beginning b = start(false);
+    CHECK(b.at.seq == 500);
+    bool thrown = false;
+    try {
+      Tape tape(d, kEach);
+      Edge edge(tape.make(), kFew);
+      nasdaq::begin_with(d, tape, edge, b);
+    } catch (const StartAgain&) {
+      thrown = true;
+    }
+    if (!thrown) printf("taken: %s\n", what);
+    CHECK(thrown && d.kept.size() == 1);
+    const Beginning next = start(true);
+    CHECK(next.at.seq == 300);
+    Gateway back(d, next);
+    back.follow(day, day.log.size()), same(back.edge, day.edge);
+  }
+  // Under the number of another record, so that it could not even be deleted.
+  PretendDisk d = disk;
+  d.kept[700] = good;
+  CHECK(Finder(d, [](const Place& p) { return p.seq; }, false, false, kFew).find(1)->at.seq == 300);
+  // A public message that fits into no packet: the one who sends them would try it for ever. First it is in the state, then in a block.
+  Gateway h(disk, {{1, 0, 300, 77}, disk.kept.at(300)});
+  soup::Messages& all_public = h.edge.prices();
+  auto refused = [&] {
+    try {
+      const Beginning b{h.place(), h.state()};
+      Gateway(disk, b).edge.prices().at(all_public.next() - 1);
+    } catch (const std::runtime_error&) {
+      return 'r';
+    } catch (const StartAgain&) {
+      return 's';
+    }
+    return ' ';
+  };
+  while (all_public.next() % kEach != 1) all_public.add("x");
+  CHECK(refused() == ' ');
+  all_public.add(std::string(mold::kPacket, 'x'));
+  CHECK(refused() == 'r');
+  while (all_public.next() % kEach != 1) all_public.add("x");
+  CHECK(refused() == 's');
+  printf("ok   a state that makes no sense goes, and the one before it is used\n");
+}
+
+// The other gateway says things that can not be. That must not cost us what we have, or keep us from an honest one later.
+void lies() {
+  seed = 13;
+  Day day(seed, 900);
+  PretendDisk theirs;
+  Gateway other(theirs, {});
+  other.follow(day, 500), other.save();
+  Log log{400, 900};
+  i64 now = 1;
+  auto finder = [&](PretendDisk& mine, bool again) { return Finder(mine, [&](const Place& p) { return log.has(p); }, true, again, kFew); };
+  // One answer that is not true, to a new gateway that asks for the first time.
+  auto told = [&](Finder& f, u64 state, u64 whole, std::string_view all) {
+    CHECK(!f.find(now));
+    now += Finder::kPause;
+    const auto q = f.ask(now);
+    CHECK(q);
+    f.hear(now, std::string(bytes(nasdaq::AnswerHead{*q, state, whole, all.size()})).append(all));
+  };
+  {  // It has the state of a record that will never be. So nothing that anybody has is newer.
+    PretendDisk mine;
+    Finder f = finder(mine, false);
+    told(f, ~u64(0) - 1, 10, "0123456789");
+    CHECK(find(f, now, &other)->at.seq == 500);
+  }
+  {  // It has one of no record, and then the rest of another one.
+    PretendDisk mine;
+    Finder f = finder(mine, false);
+    told(f, 0, 100, "0123456789");
+    CHECK(!f.find(now) && f.ask(now += Finder::kPause)->from == 0);
+    CHECK(find(f, now, &other)->at.seq == 500);
+  }
+  for (u64 whole : {u64(1) << 60, u64(5), nasdaq::kMostState + 1}) {  // It has more than there is memory for. Or less than it sends.
+    PretendDisk mine;
+    Finder f = finder(mine, false);
+    told(f, 500, whole, "0123456789");
+    CHECK(f.ask(now += Finder::kPause)->from == 0);
+    CHECK(find(f, now, &other)->at.seq == 500);
+  }
+  // A state that makes no sense, or one that names messages that nobody has. Its checksum is right.
+  std::string bad = theirs.kept.at(500), nobody = bad;
+  bad += 'x', mend(bad);
+  nobody[nasdaq::kStateHead + 8 + 12] ^= 1, mend(nobody);
+  for (const std::string& lie : {bad, nobody}) {
+    PretendDisk mine;
+    Gateway ours(mine, {});
+    ours.follow(day, 450), ours.save();
+    const auto kept = mine.kept;
+    Finder f = finder(mine, true);  // It would rather have the state of the other one.
+    PretendDisk liar;
+    liar.kept[500] = lie, liar.messages = theirs.messages;
+    Gateway bad_one(liar, {});
+    bad_one.read = 500;
+    CHECK(!find(f, now, &bad_one, 500) && mine.kept == kept);
+    // Without an honest one it goes on with its own. That may take a second.
+    Finder g = finder(mine, true);
+    CHECK(find(g, now, &bad_one)->at.seq == 450 && mine.kept == kept);
+    // And one that has nothing gets all as soon as there is an honest one.
+    PretendDisk empty;
+    Finder h = finder(empty, false);
+    CHECK(!find(h, now, &bad_one, 3000) && empty.kept.empty());
+    CHECK(find(h, now, &other)->at.seq == 500);
+  }
+  // Somebody has a new state all the time, and all are nonsense. We have a good one.
+  PretendDisk mine;
+  mine.messages = theirs.messages, mine.kept = theirs.kept;
+  Finder f = finder(mine, true);
+  std::optional<Beginning> b;
+  const i64 began = now;
+  for (u64 n = 501; !(b = f.find(now)) && now - began < 5'000 * kMs; now += kMs)
+    if (const auto q = f.ask(now)) f.hear(now, std::string(bytes(nasdaq::AnswerHead{*q, q->state ? q->state : n++, bad.size(), bad.size()})).append(bad));
+  CHECK(b && b->at.seq == 500);
+  printf("ok   whatever the other gateway says, it loses nothing, and can still get all from an honest one\n");
+}
+
 struct Dir {
   std::string path;
   Dir() {
@@ -447,6 +535,6 @@ void orders_in_a_state() {
 }  // namespace
 
 int main() {
-  streams(), goes_on(), own_ways(), from_the_other(), not_yet(), files(), orders_in_a_state();
+  streams(), goes_on(), own_ways(), from_the_other(), not_yet(), no_sense(), lies(), files(), orders_in_a_state();
   return 0;
 }
