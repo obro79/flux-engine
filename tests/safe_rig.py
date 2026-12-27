@@ -175,6 +175,7 @@ class Archive(threading.Thread):
                 for c in gone:
                     if c != best or self.filled[c] == 0:
                         self.seen.discard(c.stat().st_ino)
+                        del self.filled[c]  # A new file may get the same number, and so the same name here.
                         c.unlink()
                         copies.remove(c)
 

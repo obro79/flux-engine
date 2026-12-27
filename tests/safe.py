@@ -28,6 +28,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
@@ -35,7 +36,7 @@ from pathlib import Path
 import pair
 import reference
 import venue
-from safe_rig import CONT, KILL, STOP, Rig, Trader
+from safe_rig import CONT, KILL, STOP, Archive, Rig, Trader
 
 
 def now():
@@ -676,6 +677,36 @@ MORE["rewritten"] = MORE["forget"]
 SMALL = [x for i, x in enumerate(MORE["forget"]) if "--keep-changes" not in MORE["forget"][max(0, i - 1) : i + 1]]
 
 
+def archive_keeps_all():
+    """Our own archive of the released log. A spare file goes, and the file that comes in its place gets the
+    same inode number, as Linux likes to do. The archive once took it for the empty one and threw it away."""
+    with tempfile.TemporaryDirectory(prefix="flux-archive-") as top:
+        top = Path(top)
+        (top / "0").mkdir(), (top / "1").mkdir(), (top / "all").mkdir()
+        archive = Archive([top / "0", top / "1"], top / "archive")
+        archive.over = True  # Here we say when it looks.
+        archive.join()
+        file, name = top / "0" / "R-00000001.log", "R-00000001.log"
+        (top / "1" / name).write_bytes(bytes(100))
+        file.write_bytes(bytes(100))
+        number = file.stat().st_ino
+        archive.scan()
+        file.unlink()
+        archive.scan()
+        for n in range(1000):
+            file.write_bytes(b"x" * 100)
+            if file.stat().st_ino == number:
+                break
+            file.rename(top / f"other{n}")  # Still there, so the next one gets another number.
+        else:
+            file.write_bytes(b"x" * 100)  # This disk never gives a number twice.
+        archive.scan()
+        file.unlink()
+        archive.scan()
+        archive.link_all(top / "all")
+        assert (top / "all" / name).read_bytes() == b"x" * 100, "the archive lost a file"
+
+
 def watched(build):
     """The programs again, with slow_sync.h writing down what their disk syncs really saved."""
     out, here = build / "watched-safe", Path(__file__).parent
@@ -758,6 +789,7 @@ if __name__ == "__main__":
     if options.tests == ["speed"]:
         speed(options.rounds, options.build)
         sys.exit()
+    archive_keeps_all()
     failed = False
     for name in options.tests or TESTS:
         if name == "power" and sys.platform != "darwin":
