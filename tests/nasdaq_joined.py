@@ -44,11 +44,16 @@ GIVE = 0x31305649474E4600  # What a question of one gateway to the other begins 
 @contextlib.contextmanager
 def world(*args, **more):
     w, fine = World(*args, **more), False
+    w.stuck = []
     try:
         yield w
         fine = True
     finally:
+        stuck = [pid for gate in w.gate.values() if gate.poll() is None for pid in copies(gate)] + w.stuck
         w.close(keep=not fine)
+        for pid in stuck:  # A copy that is stuck in a pipe would stay for ever.
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
 
 
 def within(seconds, what, true, *said):
@@ -104,7 +109,7 @@ def saves(a):
         unnamed.unlink(missing_ok=True)
         os.mkfifo(unnamed)
         within(30, "no copy ever saves", lambda: w.native_flood(FILE) or copies(w.gate[0]))
-        copy = copies(w.gate[0])
+        copy = w.stuck = copies(w.gate[0])
         newest = w.newest_state(0)
         for _ in range(3):  # Three more files of the log are full now.
             w.native_flood(FILE)
@@ -134,6 +139,7 @@ def saves(a):
         assert refused(w.soup[0]), "the new gateway began while the copy of the old one still saves"
         unnamed.unlink()
         os.kill(copy[0], signal.SIGKILL)
+        w.stuck = []  # Somebody else can get its number now.
         assert old.poll() is not None
         settle(w, bots)
         same_story(w, before, 0)
