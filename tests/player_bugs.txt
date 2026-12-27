@@ -1,0 +1,54 @@
+Written by tests/run_bugs.py player: 26 of 34 bugs tried, 26 noticed, and by what.
+
+a machine that lost the lead keeps its connections
+    player, a machine leads twice, run 8: the log is not in the tape's order
+orders are dropped while a second login is on its way
+    player, logins still on their way, run 2,006: the log is not in the tape's order
+an order that finds the log full is dropped, and the next one is taken
+    player, the log is often full and forgets, run 86: the log is not in the tape's order
+sends again before everybody is logged in
+    player, nothing goes wrong, run 2: nothing went wrong, and a line was late or sent twice
+sends again only what comes after the break
+    player, a machine leads twice, run 2: it healed but the player is still waiting
+sends again what the exchange has
+    player, two connections at once, run 2: an order was sent again that the exchange had said it has
+sends new lines first, and then the old ones
+    player, a machine leads twice, run 2: the log is not in the tape's order
+goes on with a machine that is silent
+    by hand, FAILS: it asked and got no answer, and it stays
+stays with one machine
+    by hand, FAILS: it stays with a machine that no longer leads
+believes an old leader that everything was heard
+    by hand, FAILS: a machine that led before the newest one said that nothing more happened, and was believed
+does not ask at the end whether a report is missing
+    by hand, FAILS: a machine that led before the newest one said that nothing more happened, and was believed
+does not see that a report is missing
+    crashed
+the plan moves when a line is late
+    player, a machine leads twice, run 16: the plan was moved
+a line goes out a little early
+    player, nothing goes wrong, run 4: a line was ready twice, or before it was due
+does not look at the clock while the exchange is gone
+    player, a machine leads twice, run 21: nothing happened to the player, and it was late
+the day begins before the standing orders are answered
+    player, nothing goes wrong, run 2: the day began before the orders that wait at its start were answered
+the plan is made before the exchange is there
+    player, nothing goes wrong, run 5: nothing went wrong, and a line was late or sent twice
+listens to a connection that it has left
+    by hand, FAILS: it still listens to a connection that it has left
+a replaced order is named by its old number
+    player, nothing goes wrong, run 1: an order was changed
+waits before it knocks again
+    by hand, FAILS: refused after 1 ms, it does not knock at the other machine 5 ms after it knocked here
+asks whether anybody is there, and does not mind silence
+    by hand, FAILS: it asked and got no answer, and it stays
+more lines on their way than allowed
+    by hand, FAILS: one line may be on its way, and it sent two
+does not say that the exchange lost orders
+    by hand, FAILS: the exchange has lost an order that it had answered, and the player does not say so
+does not say that another program plays
+    by hand, FAILS: another program plays for the same traders, and the player does not say so
+does not learn from reports who led last
+    by hand, FAILS: a machine that led before the newest one said that nothing more happened, and was believed
+blames the exchange for its own slow sending
+    by hand, FAILS: a line that we have not come to is said to wait for the exchange, or the other way round

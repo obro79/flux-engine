@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py snapshot: 58 of 69 bugs tried, 58 noticed, and by what.
+Written by tests/run_bugs.py snapshot: 69 of 69 bugs tried, 69 noticed, and by what.
 
 orders at a price are written newest first
     snapshot: tests/snapshot.cpp:39: jumped->state() == state (seed 1)
@@ -116,3 +116,25 @@ a book counts as whole before the changes up to its newest part are in it
     feed: tests/feed.cpp:857: books_of(feed) == at->second (seed 1)
 room for each order only once
     snapshot_files: seed 15: log V: file 1 is missing or cannot be read (record 0)
+no look whether there is room
+    feed: tests/feed.cpp:862: books_of(feed) == books_of(truth) && most > kFew && most <= 2 * kFew && (snapshots == 1) == fits && whole (seed 1)
+takes a part that is older than the first
+    feed: tests/feed.cpp:787: !feed.next() && !feed.qty(2, 0, 200) (seed 1)
+asks for one snapshot after another
+    feed: tests/feed.cpp:791: h.kind == Pack::AskRange && h.first == 51 (seed 1)
+a follower without the last price
+    feed: tests/feed.cpp:789: feed.next() == 51 && !feed.good() && feed.levels() == 2 && feed.best(kLastStock, 0) == kPrices - 1 (seed 1)
+a follower without the last stock
+    feed: tests/feed.cpp:789: feed.next() == 51 && !feed.good() && feed.levels() == 2 && feed.best(kLastStock, 0) == kPrices - 1 (seed 1)
+a secret of 32 bits
+    match: tests/match.cpp:455: best < 3'000 (command 61097)
+no secret
+    match: tests/match.cpp:455: best < 3'000 (command 61097)
+a short old question waits for ever
+    feed: tests/feed.cpp:882: refuses([&] { ask_size(reinterpret_cast<const char*>(&packet), 4); }) == "not a request" (seed 1)
+a heavy snapshot for each log file
+    snapshot_files: tests/snapshot_files.cpp:383: all <= 60 * (64 << 10) (seed 1)
+a heavy snapshot lets the log grow without end
+    snapshot_files: tests/snapshot_files.cpp:384: places[i] - places[i - 1] <= most (seed 1)
+after a start the weight of the last snapshot is not known
+    snapshot_files: tests/snapshot_files.cpp:383: all <= 60 * (64 << 10) (seed 1)

@@ -1,0 +1,8 @@
+Written by tests/run_bugs.py pair: 2 of 105 bugs tried, 2 noticed, and by what.
+
+votes twice in one term
+    sim_pair, runs: 25 / 31 / 19. pair, witness killed between two votes: two leaders in one term
+    pair_node: seed 254: two leaders in term 3
+vote not stored
+    sim_pair, runs: 234 / 500 / 215. pair, witness killed between two votes: two leaders in one term
+    pair_node: vote survives: it forgot its vote
