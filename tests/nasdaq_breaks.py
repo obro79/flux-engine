@@ -207,12 +207,12 @@ def slow_copy(a):
         world.new_disk(i)
         world.whole()
         size = (world.streams(1 - i) / "messages").stat().st_size
-        slow = Slow(world.gives[1 - i], size // 6)  # About six seconds.
+        slow = Slow(world.gives[1 - i], size // 25)  # About 25 seconds.
         real, world.gives[1 - i] = world.gives[1 - i], slow.port
         # start_gate() gives the other's port from the same table, so only this one gets the slow line.
         world.start_gate(i)
         world.gives[1 - i] = real
-        end = time.monotonic() + 40
+        end = time.monotonic() + 90
         while world.gate[i].poll() is None and not world.has_the_day(i) and time.monotonic() < end:
             flood.send(2000)
         code = world.gate[i].poll()
