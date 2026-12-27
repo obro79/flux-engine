@@ -27,6 +27,7 @@ Each row is a test that runs the real programs. [The second page](TESTS-AND-SPEE
 | The leading copy is killed, frozen or cut off under load, while the other is level with it | The other takes over. No report that a trader was told becomes untrue | `safe.py kill freeze cut` |
 | Clients written from Nasdaq's documents alone trade while machines are killed, connections break at any byte, and price packets are lost on both lines | Each gets every answer once. The books that a listener builds are the exchange's own | `nasdaq_trade.py restart kills` |
 | The exchange deletes its old log, and the program that speaks Nasdaq's formats is killed at each step of saving, is away for too long, or loses its disk | Every message of the day can still be asked for, on both machines, and is the same bit for bit | `nasdaq_forgets.py` |
+| A whole made-up day is played in Nasdaq's published formats, with kills, freezes and lost prices | A judge that shares no code with the exchange works out every answer and every price again. It says KEPT with the logs of both machines, and also from outside, with only what the traders and the public got | `nasdaq_day.py` |
 | Every order of messages, timers, crashes and one blank disk, for small cases | A released order is never replaced. This found a hole that random tests had missed. It covers small cases and is not a proof | `make every-order` |
 | Power is cut (imitated; the test of the two copies needs macOS) | One machine can lose about the last second of answered orders. A trader who knows more than the log is told so. Two copies that wait for the disk, and were level, lose nothing they told | `venue.py power`, `build/feed`, `safe.py power` |
 
@@ -62,8 +63,10 @@ make every-order                      # every order of events, for small cases o
 make fuzz                             # any bytes at all, wherever bytes come in from outside
 python3 tests/day_judge.py            # a made-up day with kills, judged by a program that shares no rule with the exchange
 python3 tests/day_stage.py            # a made-up trading day with faults: can its verdict be fooled? 7 minutes
+python3 tests/nasdaq_day.py           # the same in Nasdaq's formats, judged with the logs and then without them. 5 minutes
 make day                              # play such a day and kill the exchange, on a page: http://127.0.0.1:8610
 python3 day/run.py day/scenarios/two-kills.txt   # the same from a file, without a page
+python3 day/run.py day/scenarios/many-stocks.txt # 300 made-up stocks from 9:30 to 16:00 in 90 seconds, in OUCH and ITCH, with kills
 make demo                             # break it yourself, on a page: http://127.0.0.1:8600
 make live                             # the engine and the exchange at work, on a page
 ```
