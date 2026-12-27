@@ -12,7 +12,10 @@ begins one as well, so a journal that never begins one by itself could pass.
 import argparse
 import json
 import random
+import shutil
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pair
@@ -48,7 +51,7 @@ def refuses_to_follow(rig, i):
     before = list(reference.records(rig.dir / str(i), "R"))
     rig.start(i)
     stops(rig, i, lambda: not rig.alone(), "it follows a leader that has other records in the place of those it had released")
-    assert "asked to replace a released record" in rig.log(4000)
+    assert any(w in rig.log(4000) for w in ("asked to replace a released record", "two leaders in one term")), rig.log()
     assert list(reference.records(rig.dir / str(i), "R")) == before, "its released log was changed"
     return {"it_had_released": len(before)}
 
@@ -82,6 +85,39 @@ def lied_safe(rig, rnd):
     lies(rig, b, lambda: (trade(5, 50), rig.whole()))
     trade(6, 100)
     return refuses_to_follow(rig, 1 - b)
+
+
+def by_snapshot(rig, rnd):
+    """safe.py rewritten: two of three disks forget, and the two go on so far that all the third machine can get
+    is a snapshot, of other records than it had released."""
+
+    def orders(who, n):
+        client = [rig.build / "venue_client", "--role", "load", "--trader", who, "--seed", who, "--window", 200, "--count", n]
+        subprocess.run([str(x) for x in [*client, *rig.client_ports()]], check=True, stdout=subprocess.DEVNULL, timeout=60)
+
+    orders(10, 20_000)
+    odd = rig.led_agreed()
+    others = (1 - odd, 2)
+    for i in others:  # One after the other, so that `odd` goes on leading.
+        rig.signal(i, KILL)
+        shutil.copytree(rig.dir / str(i), rig.dir / f"before{i}")
+        rig.start(i)
+        rig.rest(1)
+        rig.whole()
+    assert rig.led() == odd, "the lead went over, so this is another story"
+    orders(11, 5_000)
+    for i in range(3):
+        rig.signal(i, KILL)
+    for i in others:
+        shutil.rmtree(rig.dir / str(i))
+        (rig.dir / f"before{i}").rename(rig.dir / str(i))
+        rig.start(i)
+    rig.wait("the two to go on", lambda: rig.leader() == 1 - odd)
+    orders(13, 300_000)
+    oldest = lambda: min((int(f.stem[2:]) for f in (rig.dir / str(1 - odd)).glob("R-*.snapshot")), default=0)  # noqa: E731
+    rig.wait("the leader to forget all that they had in common", lambda: oldest() > 40_000)
+    time.sleep(0.5)  # Not rest(): our follower rightly says that some prices came in two versions.
+    return refuses_to_follow(rig, odd)
 
 
 def other_folder(rig, rnd):
@@ -123,8 +159,8 @@ def parts(rig, rnd):
     return {"parts": last}
 
 
-STORIES = {f.__name__: f for f in (lied_pair, lied_safe, other_folder, over_4_mb, parts)}
-MORE = {"parts": safe.MORE["forget"]}  # Options for both machines.
+STORIES = {f.__name__: f for f in (lied_pair, lied_safe, by_snapshot, other_folder, over_4_mb, parts)}
+MORE = {"parts": safe.MORE["forget"], "by_snapshot": safe.MORE["forget"]}  # Options for both machines.
 
 
 def main():

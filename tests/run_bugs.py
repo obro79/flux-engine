@@ -99,7 +99,7 @@ LISTS = {  # name: the bugs, where the name of a bug is, how one is tried
     "player": (player_bugs.BUGS, 0, player),
     "every_order": (pair_bugs.BUGS + pair_bugs.FORGETS, 0, every_order_bugs.check),
 }
-NOT = "NOT NOTICED. "
+NOT = "NOT NOTICED."
 
 
 def names(bugs, at):
@@ -153,7 +153,7 @@ def main():
         except Exception:
             found, said = False, traceback.format_exc(limit=-3)
         clean = re.sub(r"\S*/flux-[a-z-]*bug-\w+/", "", said)  # Names of folders differ each time.
-        record.add(name, ("" if found else NOT) + re.sub(r"\n\s*", "\n", clean)[:600])
+        record.add(name, ("" if found else NOT + " ") + (re.sub(r"\n\s*", "\n", clean)[:600] or "Every test passed."))
         print(f"{record.name}: {name}\n    {record.said[name]}", flush=True)
 
     todo = []

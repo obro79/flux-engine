@@ -110,8 +110,8 @@ REAL = [
     ("a login lost with the lead is waited for", VENUE, "    for (auto& t : trader_) t.asks = 0;\n", "", "feed"),  # In sim_safe a program always comes back, and then it does no harm.
     ("waits for a login that was not taken", VENUE, "        if (!put_forward(w, c)) t.asks = 0;  //", "        put_forward(w, c);  //", "feed"),
     ("the program does not say what it had released", PROGRAM, "  venue.known_released(log.seq());\n", "", "lied_safe"),
-    ("a snapshot may replace what was released", PAIR, "if (!log_.same_to(std::min(released_, m.seq), reigns)) throw", "if (false) throw", "rewritten"),
-    ("lets in one trader for each round", DOOR, "n < kAtOnce && (fd =", "n < 1 && (fd =", "crowd"),
+    ("a snapshot may replace what was released", PAIR, "if (!log_.same_to(std::min(released_, m.seq), reigns)) throw", "if (false) throw", "by_snapshot"),
+    ("lets in one trader for each round", DOOR, "n < kAtOnce && (fd =", "n < 1 && (fd =", "feed"),
 ]  # fmt: skip
 
 
@@ -152,7 +152,7 @@ def found_for_real(box, test):
         ran = subprocess.run([box / "build" / test], capture_output=True, text=True)
         said = re.search(r"^(?:FAIL |tests/)(.*)", ran.stdout + ran.stderr, re.M)
         return ran.returncode and f"{test}: {said[1] if said else 'crashed'}"
-    script = "power_linux.py" if test == "power" and sys.platform == "linux" else "closely.py" if test in ("lied_safe", "other_folder", "parts") else "safe.py"
+    script = "power_linux.py" if test == "power" and sys.platform == "linux" else "closely.py" if test in ("lied_safe", "by_snapshot", "other_folder", "parts") else "safe.py"
     ran = subprocess.run([sys.executable, "-B", box / "tests" / script, test], capture_output=True, text=True)
     for kept in re.findall(r"^  kept (.*)", ran.stdout, re.M):
         shutil.rmtree(kept)
