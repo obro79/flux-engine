@@ -68,7 +68,7 @@ class Asker:
         self.session = exchange.session(user, direct=True)
         nasdaq_trade.log_in(exchange, self.session)
         self.session.problems.clear()  # Nobody listened yet when it first tried.
-        self.ref = 0
+        self.ref, self.rest = 0, []  # `rest`: came right behind the last answer, so it belongs to the next call.
         while self.session.poll(0.3):
             pass  # After a second login the old answers come again.
         self.hear()
@@ -85,9 +85,10 @@ class Asker:
         self.send(b"Q")
         out, end = [], time.monotonic() + 10
         while True:
-            for _, name, f in self.session.poll(0.1):
+            came, self.rest = self.rest or self.session.poll(0.1), []
+            for i, (_, name, f) in enumerate(came):
                 if name == "Account Query Response" and not f.get("appendage"):
-                    self.free = f["next_user_ref_num"]
+                    self.free, self.rest = f["next_user_ref_num"], came[i + 1 :]
                     note(out)
                     return out
                 out.append((name, f))
