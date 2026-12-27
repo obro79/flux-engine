@@ -1,10 +1,13 @@
-"""Attacks on the gateway beside an exchange that forgets, with the real programs. Each one says what it found.
+"""Attacks on the gateway beside an exchange that forgets, with the real programs. Each one says what it found,
+and the exit code is 1 if one line begins with FOUND.
 
     python3 tests/nasdaq_breaks.py [--seed 7] dark slow_copy beside frozen flood
 
     dark       two machines lose their power at the same moment. The released log, which nobody syncs, has a hole near its
                end then, as pages reach a disk in any order. All else is on the disks. Then the day has to go on
     dark_kill  the same without the hole, for comparison
+    dark_later as dark, but the gateways start when the exchanges have mended the released log. Then nothing that is
+               older than the newest snapshot is left in it, and what the gateways saved is older
     slow_copy  a gateway with an empty disk gets the day over a slow line, and meanwhile the log moves on
     beside     only the exchange program of a machine is away, for longer than the other one remembers. Its gateway lives on
     frozen     a gateway is frozen (SIGSTOP) for longer than the log keeps, and wakes up
@@ -13,6 +16,8 @@
 
 import argparse
 import contextlib
+import fcntl
+import os
 import random
 import shutil
 import signal
@@ -26,8 +31,16 @@ from collections import Counter
 from pathlib import Path
 
 import nasdaq_trade
+import venue
 from nasdaq_forgets import OFTEN, ONE, SMALL, TRADERS, TWO, Flood, World, first_record, same_story, trade  # noqa: F401
 from nasdaq_trade import Bot, compare, raw, settle
+
+
+CUT_POWER = 0x8004587D  # EXT4_IOC_SHUTDOWN.
+
+
+def run(*command):
+    return subprocess.run([str(c) for c in command], capture_output=True, text=True, check=True).stdout
 
 
 def snapshots(world, i):
@@ -43,21 +56,34 @@ def begun(world, a):
     return bots, flood
 
 
+def fill(world, i, commands):
+    """The log of machine i gets longer, and nobody trades: cancels of orders that never were, in the exchange's own format.
+    9,000 of them are 1 MB of log, and go in 0.1 s. Ends early if the exchange goes."""
+    with contextlib.suppress(AssertionError, OSError):
+        s, hello, _ = venue.come_back(world.native[i], 20)
+        with s:
+            for n in range(hello.order, hello.order + commands, 1000):
+                s.sendall(b"".join(venue.command(venue.CANCEL, n + k, 20) for k in range(1, 1001)))
+                venue.answers(s, 1000)
+
+
+def newest_file(world, i):
+    """The newest file of R that something is in, its bytes, and how many whole pages of it are full."""
+    path = [p for p in sorted((world.dir / str(i)).glob("R-????????.log")) if p.read_bytes()[:8] != bytes(8)][-1]
+    data = bytearray(path.read_bytes())
+    return path, data, len(data.rstrip(b"\0")) // 16384
+
+
 def hole(world, i, rnd):
     """One page of the newest file of R never reached the disk, and later ones did. Everything after the last sync may go like that."""
-    used = [p for p in sorted((world.dir / str(i)).glob("R-????????.log")) if p.read_bytes()[:8] != bytes(8)]
-    data = bytearray(used[-1].read_bytes())
-    end = len(data.rstrip(b"\0"))
-    pages = end // 16384
-    if pages < 3:
-        return None
+    path, data, pages = newest_file(world, i)
     n = rnd.randrange(1, pages - 1)
     data[n * 16384 : (n + 1) * 16384] = bytes(16384)
-    used[-1].write_bytes(data)
-    return used[-1].name, n, pages
+    path.write_bytes(data)
+    return path.name, n, pages
 
 
-def dark(a, holes=True):
+def dark(a, holes=True, later=False):
     world, fine, rnd = World(True, a.seed, options=(*SMALL[:-4], "--snapshot-ms", 1000, "--keep-reports", 5000, "--keep-changes", 4096, "--max-mb", 16, "--behind-mb", 2)), False, random.Random(a.seed)
     try:
         bots, flood = begun(world, a)
@@ -69,7 +95,7 @@ def dark(a, holes=True):
             looks += 1
             ahead = all(snapshots(world, i) > world.newest_state(i) for i in (0, 1))
             newer += ahead
-            if ahead and all(p.stat().st_size for p in (world.dir / "0").glob("R-*.log")):
+            if ahead and all(newest_file(world, i)[2] >= 4 for i in (0, 1)):  # Or there is no place for a hole.
                 break
             assert time.monotonic() < end, "it never came to that"
         for table in (world.gate, world.up):
@@ -82,6 +108,9 @@ def dark(a, holes=True):
         done = [hole(world, i, rnd) for i in (0, 1)] if holes else []
         for i in range(3):
             world.start(i)
+        if later:
+            world.wait("an exchange that leads", lambda: world.leader() is not None, 60)
+            time.sleep(1)  # Both have looked at R before that, and have written it again.
         for i in (0, 1):
             world.start_gate(i)
         world.whole()
@@ -109,71 +138,121 @@ def dark_kill(a):
     return dark(a, False)
 
 
-def real_dark(a, cuts=10):
-    """The same with a real disk: an image of it is copied in one instant while everybody trades. The copy has what had been
-    handed to the disk, and nothing that was still in memory. Then everything goes on from the copy. macOS only."""
-    from power_cut import new_disk, run
+def dark_later(a):
+    """The gateways start after the exchanges have written R again. In dark they may be quicker, open the old files of R
+    before those go, and have the day by luck."""
+    return dark(a, True, True)
 
-    work = Path(tempfile.mkdtemp(prefix="flux-dark-"))
-    disk, image, rnd = work / "disk", work / "disk.dmg", random.Random(a.seed)
-    disk.mkdir()
-    new_disk(image, "900m")
-    run("hdiutil", "attach", "-nobrowse", "-mountpoint", disk, image)
-    was, tempfile.tempdir = tempfile.tempdir, str(disk)
-    world, said, lost = None, [], 0
-    try:
+
+class SmallDisk:
+    """A disk of its own for all folders of a world. It can lose its power, and it can be full. On Linux it needs root, and
+    ext4 can be told to let nothing more through, not even what was on its way. On macOS its image is copied in one instant."""
+
+    def __init__(self, megabytes):
+        self.linux = sys.platform == "linux"
+        self.work = Path(tempfile.mkdtemp(prefix="flux-disk-"))
+        self.dir, self.image = self.work / "disk", self.work / ("image" if self.linux else "disk.dmg")
+        self.dir.mkdir()
+        if self.linux:
+            with open(self.image, "wb") as f:
+                f.truncate(megabytes << 20)
+            run("mkfs.ext4", "-q", "-b", 4096, "-m", 0, self.image)
+        else:
+            from power_cut import new_disk
+
+            new_disk(self.image, f"{megabytes}m")
+        self.mount()
+
+    def __enter__(self):
+        self.was, tempfile.tempdir = tempfile.tempdir, str(self.dir)
+        return self
+
+    def __exit__(self, *_):
+        tempfile.tempdir = self.was
+        self.unmount()
+        shutil.rmtree(self.work)
+
+    def mount(self):
+        run(*(("mount", "-o", "loop", self.image, self.dir) if self.linux else ("hdiutil", "attach", "-nobrowse", "-mountpoint", self.dir, self.image)))
+
+    def unmount(self):
+        """A copy of a gateway that was saving lives a moment longer than the gateway."""
+        end = time.monotonic() + 20
+        while subprocess.run([str(x) for x in (("umount", self.dir) if self.linux else ("hdiutil", "detach", "-force", self.dir))], capture_output=True).returncode:
+            assert time.monotonic() < end, f"{self.dir} is still in use"
+            time.sleep(0.05)
+
+    def cut_power(self):
+        if not self.linux:
+            return run("cp", "-c", self.image, self.work / "cut.dmg")
+        folder = os.open(self.dir, os.O_RDONLY)
+        fcntl.ioctl(folder, CUT_POWER, (2).to_bytes(4, "little"))
+        os.close(folder)
+
+    def power_is_back(self):
+        """Every program is dead by now, and no file is open."""
+        self.unmount()
+        if not self.linux:
+            (self.work / "cut.dmg").rename(self.image)
+        self.mount()
+
+
+def real_dark(a, cuts=5):
+    """The same with a real disk: its power goes while everybody trades and pages are written."""
+    rnd, lost = random.Random(a.seed), 0
+    with SmallDisk(900) as disk:
         for cut in range(cuts):
             world = World(True, a.seed + cut, options=(*SMALL[:-4], "--snapshot-ms", 1000, "--keep-reports", 5000, "--keep-changes", 4096, "--max-mb", 16, "--behind-mb", 2))
-            bots, flood = begun(world, a)
-            before = {user: raw(world, user) for user in TRADERS}
-            end = time.monotonic() + rnd.uniform(1, 6)
-            while time.monotonic() < end:
-                flood.send(700)
-            # What a system does by itself now and then: it writes changed pages to the disk. The cut comes in the middle of that.
-            writes = [subprocess.Popen([sys.executable, "-c", "import os, sys, time\nend = time.monotonic() + 3\nwhile time.monotonic() < end:\n for p in sys.argv[1:]:\n  os.fsync(os.open(p, os.O_RDONLY))", *(str(p) for i in (0, 1) for p in sorted((world.dir / str(i)).glob("R-????????.log")))]) for _ in range(1)]
-            time.sleep(rnd.uniform(0.1, 0.3))
-            flood.send(1500)
-            run("cp", "-c", image, work / "cut.dmg")
-            for w in writes:
-                w.kill()
-                w.wait()
-            for table in (world.gate, world.up):
-                for p in table.values():
+            try:
+                bots, flood = begun(world, a)
+                before = {user: raw(world, user) for user in TRADERS}
+                end = time.monotonic() + rnd.uniform(1, 6)
+                while time.monotonic() < end:
+                    flood.send(700)
+                # What a system does by itself now and then: it writes changed pages to the disk. The cut comes in the middle of that.
+                files = [str(p) for i in (0, 1) for p in sorted((world.dir / str(i)).glob("R-????????.log"))]
+                writes = subprocess.Popen([sys.executable, "-c", "import os, sys, time\nend = time.monotonic() + 3\nfiles = [os.open(p, os.O_RDONLY) for p in sys.argv[1:]]\nwhile time.monotonic() < end:\n for f in files:\n  os.fsync(f)", *files], stderr=subprocess.DEVNULL)
+                time.sleep(rnd.uniform(0.1, 0.3))
+                flood.send(1500)
+                disk.cut_power()
+                for p in (writes, *world.gate.values(), *world.up.values()):
                     p.kill()
-                for p in table.values():
                     p.wait()
-            for e in world.errors:
-                e.close()
-            run("hdiutil", "detach", "-force", disk)
-            (work / "cut.dmg").rename(image)
-            run("hdiutil", "attach", "-nobrowse", "-mountpoint", disk, image)
-            world.errors = [open(world.dir / f"stderr{i}", "a") for i in range(3)]
-            newest = {i: (snapshots(world, i), world.newest_state(i)) for i in (0, 1)}
-            for i in range(3):
-                world.start(i)
-            for i in (0, 1):
-                world.start_gate(i)
-            world.whole()
-            end = time.monotonic() + 30
-            while not any(world.has_the_day(i) for i in (0, 1)) and time.monotonic() < end:
-                time.sleep(0.1)
-            wrong = [w[:160] for i in (0, 1) for w in world.said(i).splitlines() if "released log R was wrong" in w]
-            if any(world.has_the_day(i) for i in (0, 1)):
-                same_story(world, before, world.led())
-                said.append(f"goes on, {len(wrong)} logs were mended")
-            else:
-                lost += 1
-                said.append(f"NO GATEWAY HAS THE DAY after 30 s, snapshot and state {newest}, {wrong}")
-            print(f"  cut {cut + 1}: {said[-1]}", flush=True)
-            world.close()
-            world = None
-        return f"{'FOUND: ' if lost else ''}{lost} of {cuts} power cuts took the day away"
-    finally:
-        if world:
-            world.close()
-        tempfile.tempdir = was
-        subprocess.run(["hdiutil", "detach", "-force", disk], capture_output=True)
-        shutil.rmtree(work)
+                for e in world.errors:
+                    with contextlib.suppress(OSError):
+                        e.close()
+                disk.power_is_back()
+                world.errors = [open(world.dir / f"stderr{i}", "a") for i in range(3)]
+                newest = {i: (snapshots(world, i), world.newest_state(i)) for i in (0, 1)}
+                for i in range(3):
+                    world.start(i)
+                for i in (0, 1):
+                    world.start_gate(i)
+                world.whole()
+                end = time.monotonic() + 30
+                while not any(world.has_the_day(i) for i in (0, 1)) and time.monotonic() < end:
+                    time.sleep(0.1)
+                wrong = [w[:160] for i in (0, 1) for w in world.said(i).splitlines() if "released log R was wrong" in w]
+                if any(world.has_the_day(i) for i in (0, 1)):
+                    world.wait("both gateways", lambda w=world: all(w.has_the_day(i) for i in (0, 1)), 60)
+                    settle(world, bots)
+                    for i in (world.led(),):
+                        same_story(world, before, i)
+                    trade(world, bots, 40)
+                    settle(world, bots)
+                    compare(world, bots)
+                    print(f"  cut {cut + 1}: goes on, {len(wrong)} logs were mended", flush=True)
+                else:
+                    lost += 1
+                    print(f"  cut {cut + 1}: NO GATEWAY HAS THE DAY after 30 s, snapshot and state {newest}, {wrong}", flush=True)
+                    for i in (0, 1):
+                        print(f"  machine {i}: its gateway ended with {world.gate[i].poll()}, first record of R {first_record(world, i)}. It said: {world.said(i)[-900:]}", flush=True)
+            finally:
+                for e in world.errors:
+                    with contextlib.suppress(OSError):
+                        e.close()  # Or the disk is in use.
+                world.close()
+    return f"{'FOUND: ' if lost else ''}{lost} of {cuts} power cuts took the day away"
 
 
 class Slow(threading.Thread):
@@ -210,24 +289,38 @@ class Slow(threading.Thread):
 
 
 def slow_copy(a):
+    """While it copies, the log forgets the record that the state is about. So it has to begin again, with a newer one. What it has
+    of the messages counts, or it would never come to an end. And when it is quieter it has the day."""
     world = World(True, a.seed, options=TWO, gate_options=OFTEN)
     try:
         bots, flood = begun(world, a)
+        before = {user: raw(world, user) for user in TRADERS}
         i = 1 - world.led()
         world.new_disk(i)
         world.whole()
         size = (world.streams(1 - i) / "messages").stat().st_size
-        slow = Slow(world.gives[1 - i], size // 25)  # About 25 seconds.
+        slow = Slow(world.gives[1 - i], size // 12)  # About 12 seconds.
         real, world.gives[1 - i] = world.gives[1 - i], slow.port
         # start_gate() gives the other's port from the same table, so only this one gets the slow line.
+        said = len(world.said(i))
         world.start_gate(i)
         world.gives[1 - i] = real
-        end = time.monotonic() + 90
-        while world.gate[i].poll() is None and not world.has_the_day(i) and time.monotonic() < end:
-            flood.send(2000)
-        code = world.gate[i].poll()
-        print(f"  {size} bytes of messages, {slow.carried} came over the slow line. The gateway says: {world.said(i)[-500:]}")
-        return f"FOUND: the gateway ended by itself with code {code}" if code is not None else f"it has the day: {world.has_the_day(i)}"
+        end = time.monotonic() + 60
+        while world.gate[i].poll() is None and "It starts again" not in world.said(i)[said:] and time.monotonic() < end:
+            fill(world, 1 - i, 5000)  # The log grows, and the messages do not.
+            time.sleep(0.2)
+        assert world.gate[i].poll() is None, f"the gateway ended by itself with code {world.gate[i].poll()}: {world.said(i)[-500:]}"
+        assert "It starts again" in world.said(i)[said:], "the log did not forget faster than it copied, so this shows nothing"
+        carried = slow.carried
+        world.wait("the gateway to have the day when the log has stopped", lambda: world.has_the_day(i), 40)
+        more = slow.carried - carried
+        assert more < size / 2, f"it had all {size} bytes of messages, and copied {more} once more"
+        world.whole()
+        settle(world, bots)
+        world.kill(world.up, 1 - i)
+        world.kill(world.gate, 1 - i)
+        same_story(world, before, i)
+        return f"the log forgot faster than it could copy. It began again, needed {more} bytes more after {carried}, and has the day"
     finally:
         world.close()
 
@@ -343,26 +436,42 @@ def flood_as_shipped(a):
 def one_chaos(a, seconds=60):
     """One exchange that forgets. It and its gateway are killed at any moment, and at each step of saving a snapshot, of deleting
     old files and of saving the gateway's state."""
-    floods, count = [], Counter()
+    floods, count, least, forgotten = [], Counter(), [99], []
     steps = ["log-saved", "written", "saved", "named", "snapshot-deleted", "log-deleted"], ["messages-saved", "written", "saved", "named", "dropped"]
 
+    def room(world):
+        """So many files of the log are older than the one with the record of the newest state. A gateway that dies before
+        its state has a name, again and again, is away as far as --keep-mb goes. When it is that far behind, the day is lost
+        by design, and this would find the limit and not a bug. `late` is about the limit."""
+        states = list(world.streams(0).glob("state-*"))
+        return world.file_of_state(0) - world.log_begins(0) if states else 0
+
     def trouble(world, rnd):
-        if not floods:
-            floods.append(Flood(world, "FLOOD", a.seed))
         for table, start in (world.up, world.start), (world.gate, world.start_gate):
             if table[0].poll() is not None:
                 world.was_killed(table, 0)
                 start(0)
+        if not floods:  # First it has to forget something, or this would be about an exchange that keeps all.
+            end = time.monotonic() + 60
+            while world.log_begins(0) < 3:
+                assert time.monotonic() < end, "the log forgets nothing"
+                fill(world, 0, 5000)
+                time.sleep(0.1)
+            floods.append(Flood(world, "FLOOD", a.seed))
+        least[0] = min(least[0], room(world))
+        if room(world) >= 4:
+            fill(world, 0, rnd.randrange(15_000))
         if rnd.random() < 0.8:
             try:
-                floods[0].send(rnd.randrange(4000))
+                floods[0].send(rnd.randrange(800))
             except AssertionError:
                 if world.up[0].poll() is None and world.gate[0].poll() is None:
                     raise
         roll = rnd.random()
         for table, less in (world.up, 0.35), (world.gate, 0.65):
-            if (roll < less if table is world.up else roll > 0.3) and table[0].poll() is None:
-                world.kill(table, 0)
+            if roll < less if table is world.up else roll > 0.3:
+                table[0].kill()  # It can have died by itself just now. was_killed() looks at how.
+                table[0].wait()
         return 1
 
     # The flood waits for somebody who starts the exchange again too.
@@ -370,7 +479,7 @@ def one_chaos(a, seconds=60):
 
     class Both(World):
         def dies(self, points):
-            if not floods or luck.random() < 0.3:
+            if not floods or luck.random() < 0.3 or points is steps[1] and room(self) < 4:
                 return ()
             die = luck.choice(points)
             count[die] += 1
@@ -380,8 +489,9 @@ def one_chaos(a, seconds=60):
             """The end is near: from here on nothing dies by itself."""
             floods.clear()
             for table, start in (self.up, self.start), (self.gate, self.start_gate):
-                if table[0].poll() is None:
-                    self.kill(table, 0)
+                table[0].kill()
+                table[0].wait()
+                self.was_killed(table, 0)
                 start(0)
 
         def start(self, i, *options):
@@ -396,81 +506,81 @@ def one_chaos(a, seconds=60):
                 self.was_killed(self.up, 0)
                 self.start(0)
 
+        def close(self, keep=False):
+            forgotten.append(self.log_begins(0) - 1)
+            super().close(keep)
+
     nasdaq_trade.Exchange, was = Both, nasdaq_trade.Exchange
     try:
         nasdaq_trade.run("one exchange that forgets", False, a.seed, seconds, trouble, cut=20_000, loss=0.05, users=TRADERS, options=ONE, gate_options=OFTEN)
     finally:
         nasdaq_trade.Exchange = was
-    return f"steps to die at: {dict(count)}"
+    assert forgotten[0] >= 5, f"only {forgotten[0]} files of the log were forgotten"
+    return f"steps to die at: {dict(count)}. {forgotten[0]} files of the log are forgotten, and the newest state was at least {least[0]} files away from that"
 
 
 def full(a):
-    """The disk of the one exchange is full for some seconds, then there is room again. macOS only."""
-    from power_cut import new_disk, run
-
-    work = Path(tempfile.mkdtemp(prefix="flux-full-"))
-    disk, image, said, world = work / "disk", work / "disk.dmg", [], None
-    disk.mkdir()
-    new_disk(image, "300m")
-    run("hdiutil", "attach", "-nobrowse", "-mountpoint", disk, image)
-    was, tempfile.tempdir = tempfile.tempdir, str(disk)
-    try:
+    """The disk of the one exchange is full for some seconds, then there is room again."""
+    with SmallDisk(300) as disk:
         world = World(False, a.seed, options=ONE, gate_options=OFTEN)
-        bots, flood = [Bot(world, user, a.seed) for user in TRADERS], Flood(world, "FLOOD", a.seed)
-        flood.until_forgotten()
-        trade(world, bots, 100)
-        settle(world, bots)
-        before = {user: raw(world, user) for user in TRADERS}
-        with contextlib.suppress(OSError), open(disk / "filler", "wb", buffering=0) as f:
-            while f.write(bytes(4096)):
-                pass
-        end = time.monotonic() + 20
-        codes = []
-        while time.monotonic() < end:
-            try:
-                flood.session.poll()
-                for _ in range(200):
-                    flood.session.enter("B", 1, "AAPL", 1, time_in_force="3")
-                flood.session.poll(0.02)
-            except (ConnectionError, OSError):
+        try:
+            bots, flood = [Bot(world, user, a.seed) for user in TRADERS], Flood(world, "FLOOD", a.seed)
+            flood.until_forgotten()
+            trade(world, bots, 100)
+            settle(world, bots)
+            before = {user: raw(world, user) for user in TRADERS}
+            with contextlib.suppress(OSError), open(disk.dir / "filler", "wb", buffering=0) as f:
+                while f.write(bytes(4096)):
+                    pass
+            end = time.monotonic() + 20
+            codes = []
+            while time.monotonic() < end:
                 try:
-                    flood.session.login()
+                    flood.session.poll()
+                    for _ in range(200):
+                        flood.session.enter("B", 1, "AAPL", 1, time_in_force="3")
+                    flood.session.poll(0.02)
                 except (ConnectionError, OSError):
-                    time.sleep(0.05)
-            for table, start in (world.gate, world.start_gate), (world.up, world.start):
+                    try:
+                        flood.session.login()
+                    except (ConnectionError, OSError):
+                        time.sleep(0.05)
+                for table, start in (world.gate, world.start_gate), (world.up, world.start):
+                    if table[0].poll() is not None:
+                        codes.append(("gateway" if table is world.gate else "exchange", table[0].poll()))
+                        time.sleep(0.2)
+                        start(0)
+            left = {p.name: p.stat().st_size for p in world.streams(0).iterdir()}
+            print(f"  while it was full, these ended: {Counter(codes)}. The gateway's folder: {left}")
+            print("  said:", Counter(line[:140] for line in world.said(0).splitlines() if "rror" in line or "space" in line or "could not" in line))
+            (disk.dir / "filler").unlink()
+            time.sleep(1)
+            for table, start in (world.up, world.start), (world.gate, world.start_gate):
                 if table[0].poll() is not None:
-                    codes.append(("gateway" if table is world.gate else "exchange", table[0].poll()))
-                    time.sleep(0.2)
                     start(0)
-        left = {p.name: p.stat().st_size for p in world.streams(0).iterdir()}
-        print(f"  while it was full, these ended: {Counter(codes)}. The gateway's folder: {left}")
-        print("  said:", Counter(line[:140] for line in world.said(0).splitlines() if "rror" in line or "space" in line or "could not" in line))
-        (disk / "filler").unlink()
-        time.sleep(1)
-        for table, start in (world.up, world.start), (world.gate, world.start_gate):
-            if table[0].poll() is not None:
-                start(0)
-        settle(world, bots)
-        same_story(world, before, 0)
-        flood.send(3000)
-        trade(world, bots, 60)
-        settle(world, bots)
-        compare(world, bots)
-        return "it went on when there was room again, and every message is the same"
-    finally:
-        if world:
+            settle(world, bots)
+            same_story(world, before, 0)
+            flood.send(3000)
+            trade(world, bots, 60)
+            settle(world, bots)
+            compare(world, bots)
+            return "it went on when there was room again, and every message is the same"
+        finally:
+            for e in world.errors:
+                e.close()  # Or the disk is in use.
             world.close()
-        tempfile.tempdir = was
-        subprocess.run(["hdiutil", "detach", "-force", disk], capture_output=True)
-        shutil.rmtree(work)
 
 
-TESTS = {t.__name__: t for t in (dark, dark_kill, real_dark, slow_copy, beside, frozen, one_chaos, full, flood, flood_as_shipped)}
+TESTS = {t.__name__: t for t in (dark, dark_kill, dark_later, real_dark, slow_copy, beside, frozen, one_chaos, full, flood, flood_as_shipped)}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("which", nargs="*", default=list(TESTS))
     parser.add_argument("--seed", type=int, default=1)
     a = parser.parse_args()
+    found = 0
     for which in a.which:
-        print(f"{which}: {TESTS[which](a)}", flush=True)
+        what = TESTS[which](a)
+        found += what.startswith("FOUND")
+        print(f"{which}: {what}", flush=True)
+    sys.exit(found > 0)

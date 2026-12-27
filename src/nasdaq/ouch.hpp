@@ -35,6 +35,13 @@ inline constexpr u64 kMarketPriceToo = 2'000'000'000;  // $200,000
 inline constexpr u32 kMaxExpireTime = 86'399;          // Seconds.
 constexpr bool is_market(u64 price) { return price == kMarketPrice || price == kMarketPriceToo; }
 
+// The options. It stands before the type Firm, or gcc says that one hides the other.
+enum class Tag : u8 {
+  SecondaryOrdRefNum = 1, Firm = 2, MinQty = 3, CustomerType = 4, MaxFloor = 5, PriceType = 6, PegOffset = 7, DiscretionPrice = 9, DiscretionPriceType = 10,
+  DiscretionPegOffset = 11, PostOnly = 12, RandomReserves = 13, Route = 14, ExpireTime = 15, TradeNow = 16, HandleInst = 17, BboWeight = 18, DisplayQuantity = 22,
+  DisplayPrice = 23, GroupId = 24, SharesLocated = 25, LocateBroker = 26, Side = 27, UserRefIdx = 28, AiqStrategy = 29, AiqGroupId = 30
+};
+
 // Text of a fixed size.
 template <size_t N>
 struct Text {
@@ -165,11 +172,6 @@ void get(const char* from, T& v) {
   }
 }
 
-enum class Tag : u8 {
-  SecondaryOrdRefNum = 1, Firm = 2, MinQty = 3, CustomerType = 4, MaxFloor = 5, PriceType = 6, PegOffset = 7, DiscretionPrice = 9, DiscretionPriceType = 10,
-  DiscretionPegOffset = 11, PostOnly = 12, RandomReserves = 13, Route = 14, ExpireTime = 15, TradeNow = 16, HandleInst = 17, BboWeight = 18, DisplayQuantity = 22,
-  DisplayPrice = 23, GroupId = 24, SharesLocated = 25, LocateBroker = 26, Side = 27, UserRefIdx = 28, AiqStrategy = 29, AiqGroupId = 30
-};
 inline constexpr size_t kTags = 26, kLastTag = 30;
 
 // The type of each option's value. `missing` is what it means to leave the option out, where the document says so.

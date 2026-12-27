@@ -11,7 +11,8 @@
 // If one disk of the three breaks its word, then all of this still holds for as long as that
 // machine does not decide an election (sim_forget.hpp). If it did, records may be gone.
 // Then one thing is left, and that is checked: the two copies never go on with logs that
-// differ. They agree in the end, or one of them has stopped and said why.
+// differ, and none lets what it has once released be replaced. They agree in the end, or one of
+// them has stopped and said why.
 // sim_safe.cpp looks at what traders can tell then.
 #include "pair.hpp"
 #include "sim_forget.hpp"
@@ -47,8 +48,10 @@ struct Copy : Pair {
   int& good;  // So many of the last snapshots on its disk can be used for a start.
   u64 taken = 0;
   std::vector<pair::Entry> past;
+  std::vector<pair::Entry>& log;  // Its released log, from record 1. A kill takes nothing of that.
   std::string wrong;
-  Copy(NodeId i, const pair::Config& c, u64 e, u64 s, int& g, const bool& f) : Pair(i, c), forgot(f), every(e), seed(s), good(g) {}
+  Copy(NodeId i, const pair::Config& c, u64 e, u64 s, int& g, const bool& f, std::vector<pair::Entry>& l) : Pair(i, c), forgot(f), every(e), seed(s), good(g), log(l) {}
+  static bool same(const pair::Entry& a, const pair::Entry& b) { return a.term == b.term && a.n == b.n && a.client == b.client && a.data == b.data; }
   void start(World& w, std::string_view stored) override {
     if (stopped) return;
     try {
@@ -62,6 +65,14 @@ struct Copy : Pair {
     }
     pair::each_entry(w.kept(taken = begin(), 0, ~size_t(0)), [&](const pair::EntryHead& h, std::string_view data) { past.push_back({h.term, h.n, h.client, std::string(data), 0, 0}); });
     if (past.size() != begin()) wrong = "a copy began with a snapshot of other records";
+    for (size_t i = 0; i < std::min(past.size(), log.size()); i++)
+      if (!same(past[i], log[i])) return void(wrong = "a snapshot replaced what a copy had released, and nobody says so");
+    if (log.size() < past.size()) log = past;
+    // As pair::mend_released_log does, up to the newest record that the journal has too.
+    size_t end = std::min<size_t>(log.size(), last());
+    while (end > begin() && !same(log[end - 1], entry(end))) end--;
+    log.resize(end);
+    known_released(end);
   }
   void receive(World& w, NodeId from, std::string_view m) override {
     if (stopped) return;
@@ -79,7 +90,11 @@ struct Copy : Pair {
     if (!stopped) Pair::wake(w), after(w);
   }
   void catch_up() {
-    while (past.size() < released()) past.push_back(entry(past.size() + 1));
+    while (past.size() < released()) {
+      past.push_back(entry(past.size() + 1));
+      if (past.size() > log.size()) log.push_back(past.back());
+      if (!same(past.back(), log[past.size() - 1])) wrong = "what a copy had released was replaced, and nobody says so";
+    }
   }
   void after(World& w) {
     catch_up();
@@ -157,6 +172,17 @@ struct Client : Node {
     w.wake_at(w.now() + 60 * kMs);
   }
 };
+
+// So many snapshots does a journal count on. It can be fewer than the copy had: a kill can come right
+// after it wrote that its log now begins with one from the other copy.
+size_t counts_on(std::string_view stored) {
+  size_t seals = 0;
+  pair::each_stored(stored, [&](u64 what, std::string_view body) {
+    if (what == pair::kPart) seals = pair::take<pair::Part>(body).seals;
+    if (what == pair::kSeal) seals++;
+  });
+  return seals;
+}
 
 // Could any copy that is up win an election now? Judged from the disks, and from what
 // a program remembers only if its disk went bad since it started.
@@ -274,7 +300,11 @@ Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead
     Forgetful memory(sim, 0, [&](NodeId i) { return sim.node<Pair>(i); });
     u64 disks = 0;
     int good[2]{};
+    std::vector<pair::Entry> released[3];
     bool refuses[2]{};
+    sim.before_loss = [&](NodeId id) {  // Nobody syncs a released log.
+      if (id < 2) released[id].resize(mix(sim.seed(), 0x5EC + id, sim.lives(id)) % (released[id].size() + 1));
+    };
     auto some = [&](u64 which, u64 most) { return mix(sim.seed(), 0xF0, which) % most; };
     const Forgets f = forgets ? Forgets{3 + some(1, 10), some(2, 2) * some(3, 3000), 500 + some(4, 3000), 100 + some(5, 2000)} : Forgets{};
     // What pair.cpp does before the rules see the stored bytes.
@@ -288,7 +318,7 @@ Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead
         return 0;
       }
       // A snapshot can go bad. Then the one before it has to do, if there is one.
-      if (i < 2 && good[i] > 1 && some(6, 2) && mix(sim.seed(), 0xBAD + i, sim.lives(i)) % 4 == 0) {
+      if (i < 2 && good[i] > 1 && counts_on(stored) > 1 && some(6, 2) && mix(sim.seed(), 0xBAD + i, sim.lives(i)) % 4 == 0) {
         std::string& bytes = sim.snapshots(i).rbegin()->second;
         good[i] = 1;
         bytes[mix(sim.seed(), 0xBAE + i, sim.lives(i)) % bytes.size()] ^= 1;
@@ -307,8 +337,8 @@ Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead
       pair::Config c;
       if (i < 2 && sim.lives(i) && sim.disk(i).empty()) c.blank = ++disks, watch.replaced = true;
       if (f.every) c.keep_bytes = f.keep, c.part_bytes = f.part, c.piece = f.piece;
-      if (i < 2 && sim.disk(i).empty()) good[i] = 0;
-      auto p = std::make_unique<Copy>(i, c, i < 2 ? f.every : 0, sim.seed() + i, good[i % 2], memory.decided);
+      if (i < 2 && sim.disk(i).empty()) good[i] = 0, released[i].clear();
+      auto p = std::make_unique<Copy>(i, c, i < 2 ? f.every : 0, sim.seed() + i, good[i % 2], memory.decided, released[i]);
       if (i < 2 && broken & only({Lie, Rot})) p->refuses = &refuses[i];
       p->stopped = i == 2 && watch.no_witness;
       return p;
@@ -324,7 +354,7 @@ Scenario scenario(std::string name, LosesDisk loses_disk = never, int stays_dead
       decided++;
       while (sim.step(plan.active + plan.calm)) {}
       for (NodeId i : {0u, 1u})
-        if (auto* p = sim.node<Copy>(i); p && !p->stopped) p->catch_up();
+        if (auto* p = sim.node<Copy>(i); p && !p->stopped) p->catch_up(), sim.check(p->wrong.empty(), p->wrong);
       if (sim.failure().empty()) watch.agree(sim);
       return;
     }

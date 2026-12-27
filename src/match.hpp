@@ -84,7 +84,7 @@ struct Wish {
   u8 more;     // How many Tails follow in the log.
   Act kind;    // Enter and Swap: Limit, Market, Ioc or PostOnly.
   u8 sale;     // 0 as `side` says, 1 short, 2 short and exempt, 3 swap: as it was. MassCancel: a bit for each: buy, sell, short, exempt. 0 is all.
-  bool bad;    // Swap: only take the old order away. MassCancel: only this group.
+  u8 bad;      // Not 0: a Swap only takes the old order away, a MassCancel is only for this group. No bool: it can be any byte in the log.
   u16 group;   // The trader's name for some orders. 0: none.
   u16 code;    // Refuse: the reason, for whoever writes the answer.
 };
@@ -285,6 +285,7 @@ class Orders {
     u32 next;           // The rest of the chain.
   };
   static_assert(sizeof(Waiting) == 32 && kMaxQty < 1u << 31);
+  static constexpr u32 kFilled = ~u32(0) >> 1;  // What fits. No order is larger, so this cuts nothing off. gcc wants to see it.
 
  private:
   Pool<Waiting> at_;
@@ -407,7 +408,7 @@ class Matcher {
     const u32 l = prices_.insert(root_[o.stock][o.side], o.stock, o.side, o.price), i = orders_.insert(Orders::key(o.trader, o.id));
     Level& q = prices_[l];
     Waiting& w = orders_[i];
-    w.level = l, w.open = o.open, w.filled = o.filled, w.post = o.post, w.before = q.last, w.after = 0;
+    w.level = l, w.open = o.open, w.filled = o.filled & Orders::kFilled, w.post = o.post, w.before = q.last, w.after = 0;
     if (q.last) orders_[q.last].after = i;
     else q.first = i;
     q.last = i;
@@ -454,7 +455,7 @@ class Matcher {
         trades++;
         u32 n = std::min(in.open, maker.open);
         in.open -= n, in.filled += n;
-        maker.open -= n, maker.filled += n;
+        maker.open -= n, maker.filled = (maker.filled + n) & Orders::kFilled;
         q.qty -= n;
         say(What::Traded, Why::None, order(i), 0, n, true);
         say(What::Traded, Why::None, in, 0, n);

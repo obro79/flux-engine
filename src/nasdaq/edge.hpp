@@ -16,6 +16,10 @@
 //             hours end, the orders go, system hours end, messages end.
 // The first Day and the first name of a stock count. Orders in the exchange's own format may
 // be for a stock without a name. It gets one when the first of them comes: #7 for number 7.
+//
+// Both machines read the same records with this same code. So a record that stops one stops
+// the other too, and again at every start. That must never happen, whoever wrote the record:
+// what makes no sense is left out, and nothing here may throw because of what a record says.
 #pragma once
 #include <functional>
 #include <memory>
@@ -39,6 +43,10 @@ struct DayText {
 struct AccountText {
   char user[6], firm[4];
 };
+// How names are written: that of a stock, a firm or a session.
+inline bool plain(std::string_view s, size_t most) {
+  return !s.empty() && s.size() <= most && std::all_of(s.begin(), s.end(), [](char c) { return c > ' ' && c <= '~' && !(c >= 'a' && c <= 'z'); });
+}
 inline std::string stamped(const Stamp& s, std::string_view text) { return std::string(bytes(s)).append(text); }
 
 class Edge {
@@ -67,7 +75,9 @@ class Edge {
     if (Stamp s; text.size() >= sizeof s) {
       memcpy(&s, text.data(), sizeof s);
       text.erase(0, sizeof s);
-      wall_ = s.wall, wall_at_ = c.t, newest_ = s;
+      newest_ = s;
+      // One from before this day, or later than a message can say, is no time.
+      if (s.wall >= midnight_ && (itch_ ? s.wall - midnight_ <= kLatest : s.wall < i64(1) << 62)) wall_ = s.wall, wall_at_ = c.t;
     }
     // Our clock counts from the start of the computer. The last thing from outside says what
     // time that was in New York. Times never go back, whatever the clocks do.
@@ -92,11 +102,17 @@ class Edge {
   bool opened() const { return open_ || over_; }
   bool over() const { return over_; }
   const std::string& session() const { return session_; }
+  i64 last() const { return midnight_ + i64(time_); }  // The time of the newest message, since 1970.
   soup::Messages& prices() { return *itch_; }
   const std::map<u16, Account>& accounts() const { return accounts_; }
   Account* find(u16 trader) {
     const auto i = accounts_.find(trader);
     return i == accounts_.end() ? nullptr : &i->second;
+  }
+  Account* find(std::string_view user, std::string_view firm) {  // One that has this name or this firm.
+    for (auto& [trader, a] : accounts_)
+      if (a.firm == firm || soup::same_word(a.user, user)) return &a;
+    return nullptr;
   }
   u16 stock(std::string_view name) const {
     const auto i = number_.find(std::string(name));
@@ -159,6 +175,7 @@ class Edge {
   bool open_ = false, over_ = false;
 
   static constexpr i64 kLatest = (i64(1) << 48) - 1;  // More does not fit in 6 bytes. That is after 78 hours.
+  static constexpr i64 kLongestDay = i64(25) * 3600 * 1'000'000'000;  // When the clocks go back.
   static u64 key(u16 trader, u64 id) { return Orders::key(trader, id); }
   template <class Io>
   void stream(Io& io, std::unique_ptr<soup::Messages>& s, u16 trader) {
@@ -173,6 +190,8 @@ class Edge {
     DayText d;
     if (itch_ || text.size() != sizeof d) return;
     memcpy(&d, text.data(), sizeof d);
+    // The next gateway that begins finds no day then, and writes a better one.
+    if (!plain({d.session, sizeof d.session}, sizeof d.session) || d.midnight > wall_ || d.midnight < wall_ - kLongestDay) return;
     session_.assign(d.session, sizeof d.session), midnight_ = d.midnight;
     time_ = u64(std::clamp<i64>(wall_ - midnight_, 0, kLatest));
     itch_ = make_(session_, 0);
@@ -180,7 +199,7 @@ class Edge {
   }
   void list(u16 stock, std::string_view text) {
     const std::string name(text);
-    if (!itch_ || over_ || stock == 0 || stock >= kStocks || !name_[stock].empty() || name.empty() || name.size() > 8 || number_.contains(name)) return;
+    if (!itch_ || over_ || stock == 0 || stock >= kStocks || !name_[stock].empty() || !plain(name, 8) || number_.contains(name)) return;
     if (name[0] == '#' && name != "#" + std::to_string(stock)) return;  // It could be in the way of another one.
     name_[stock] = name, number_[name] = stock;
     auto r = itch::make<itch::StockDirectory>(stock, time_);
@@ -197,7 +216,11 @@ class Edge {
     if (!itch_ || over_ || accounts_.contains(trader) || !book_.is_outside(trader) || text.size() != sizeof a) return;
     memcpy(&a, text.data(), sizeof a);
     auto trimmed = [](std::string_view s) { return std::string(s.substr(0, s.find_last_not_of(' ') + 1)); };
-    Account& x = accounts_.emplace(trader, Account{trader, trimmed({a.user, sizeof a.user}), trimmed({a.firm, sizeof a.firm}), make_(session_, trader)}).first->second;
+    const std::string user = trimmed({a.user, sizeof a.user}), firm = trimmed({a.firm, sizeof a.firm});
+    if (user.empty() || !plain(firm, sizeof a.firm)) return;
+    // Two accounts of one firm could trade with each other, and a user has one stream. The first one counts.
+    if (find(user, firm)) return;
+    Account& x = accounts_.emplace(trader, Account{trader, user, firm, make_(session_, trader)}).first->second;
     if (open_) answer(x, ouch::SystemEvent{time_, ouch::EventCode::StartOfDay});
   }
   void open_day() {
@@ -239,7 +262,7 @@ class Edge {
   void add(const Live& l, u16 trader, u16 stock) {
     itch::AddOrderNamed m = itch::make<itch::AddOrderNamed>(stock, time_);
     m.order = l.ref, m.side = l.side == ouch::Side::Buy ? 'B' : 'S', m.shares = l.open, m.stock = Alpha<8>(name_[stock]), m.price = l.price;
-    if (l.named) return m.mpid = Alpha<4>(accounts_.at(trader).firm), say(m);
+    if (const Account* a = l.named ? find(trader) : nullptr) return m.mpid = Alpha<4>(a->firm), say(m);
     m.head.type = itch::AddOrder::kType;
     say(raw(m).substr(0, sizeof(itch::AddOrder)));
   }
@@ -281,12 +304,25 @@ class Edge {
       }(std::make_index_sequence<ouch::kLastTag + 1>{});
   }
 
+  // The message that a command was made from. If the command says anything else than its text, the text is
+  // worth nothing: the books go by the command, and what the public hears has to be what is in them.
+  ouch::Inbound asked_for(const Command& c, std::string_view text) {
+    ouch::Inbound m;
+    const ouch::Read how = ouch::read(text, m);
+    if (const Account* a = from_outside(c) ? find(c.trader) : nullptr) {
+      Translated t = to_command(m, how, c.trader, ouch::Firm(std::string_view(a->firm)), [&](const ouch::Symbol& s) { return stock(s.view()); });
+      Wish w = wish(t.c);
+      w.more = wish(c).more, t.c.t = c.t, set_wish(t.c, w);
+      if (!t.ignored && bytes(t.c) == bytes(c)) return m;
+    }
+    return ouch::AccountQueryRequest{};  // It says nothing.
+  }
+
   // What one command did. First its events go through, and then we know whether the new order
   // waits in the book. Only then is it public: one that trades at once is never shown.
   void tell(const Command& c, std::string_view text) {
     if (events_.empty()) return;
-    ouch::Inbound asked;
-    if (const ouch::Read how = ouch::read(text, asked); how != ouch::Read::Ok && how < ouch::Read::UnknownOption) asked = ouch::AccountQueryRequest{};  // None that has a place below.
+    const ouch::Inbound asked = asked_for(c, text);
     u64 in = 0;     // The order that this command brings, until it is dead.
     u64 before = 0;  // The number of the one whose place it takes, until that is told.
     bool renamed = false;
@@ -303,7 +339,7 @@ class Edge {
           needs_name(stock);
           in = k;
           Live& l = live_[k] = {++refs_, e.price, e.open, e.side ? ouch::Side::Sell : ouch::Side::Buy, ouch::Capacity::Principal, false, false};
-          if (const auto* m = std::get_if<ouch::EnterOrder>(&asked); m && c.act == Act::Enter) accepted(e, l, *m);
+          if (const auto* m = std::get_if<ouch::EnterOrder>(&asked)) accepted(e, l, *m);
           break;
         }
         case What::Replaced: {
@@ -321,7 +357,7 @@ class Edge {
           }
           before = l.ref;
           l.ref = ++refs_, l.price = e.price;
-          if (const auto* m = std::get_if<ouch::ReplaceOrder>(&asked); m && c.act == Act::Swap) renamed = replaced(e, l, *m);
+          if (const auto* m = std::get_if<ouch::ReplaceOrder>(&asked)) renamed = replaced(e, l, *m);
           if (renamed || !l.open) old_goes(stock);  // The replace message can not change whose name is shown.
           if (l.open) live_[in] = l;
           else in = 0;
@@ -360,8 +396,9 @@ class Edge {
         default: break;
       }
     }
-    if (!in) return;
-    const Live& l = live_.at(in);
+    const auto i = live_.find(in);
+    if (i == live_.end()) return;  // Also if `in` is 0.
+    const Live& l = i->second;
     if (!before) return add(l, u16(in >> 48), stock);
     auto m = itch::make<itch::Replaced>(stock, time_);
     m.order = before, m.new_order = l.ref, m.shares = l.open, m.price = l.price, say(m);

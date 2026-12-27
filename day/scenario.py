@@ -23,6 +23,7 @@ a takeover does not get faster when the day does.
 fault waits until both copies hold the same log.
 
 In a day that speaks nasdaq there is one more to kill: "kill the leader's gateway, back after 500 ms".
+By chance only if it is asked for: "random 5 faults, seed 42, between 10:00 and 15:00, only kill double gateway".
 
 "random" becomes ordinary lines before anything runs, and those lines are what is played
 and kept. The same seed always gives the same lines. Any word that is not known here
@@ -41,7 +42,7 @@ WHOM = (LEADER, FOLLOWER, WITNESS, "the leader and the witness")
 GATEWAY = "the leader's gateway"
 SPEAK = ("flux", "nasdaq")
 LINES = {"line A": "A", "line B": "B", "both lines": "AB"}
-KINDS = ("kill", "freeze", "lose", "double")
+KINDS = ("kill", "freeze", "lose", "double")  # What random takes by itself. "gateway" has to be asked for: "only kill gateway".
 TICK = 1_000_000  # Everything here is written in whole milliseconds, and kept in nanoseconds.
 MOST = 1000  # Lines. More is a mistake.
 
@@ -185,8 +186,8 @@ def written_out(text):
     count, seed, first, last = int(m[1]), int(m[2]), when(m[3]), when(m[4])
     kinds = tuple(m[5].split()) if m[5] else KINDS
     for kind in kinds:
-        if kind not in KINDS:
-            raise Wrong(f'random knows {", ".join(KINDS)}, not "{kind}"')
+        if kind not in (*KINDS, "gateway"):
+            raise Wrong(f'random knows {", ".join(KINDS)} and gateway, not "{kind}"')
     if first >= last or not count:
         raise Wrong("random needs at least one fault, and a time that ends after it begins")
     rnd = random.Random(seed)
@@ -203,6 +204,8 @@ def written_out(text):
             out.append([Fault("kill", pick(WHOM[:3]), at, lasts=(1000 + int(rnd.random() * 2000)) * TICK)])
         elif kind == "freeze":
             out.append([Fault("freeze", pick(WHOM[:3]), at, lasts=(50 + int(rnd.random() * 950)) * TICK)])
+        elif kind == "gateway":
+            out.append([Fault("kill", GATEWAY, at, lasts=(100 + int(rnd.random() * 900)) * TICK)])
         elif kind == "lose":
             lost = 5 + int(rnd.random() * 45)
             out.append([Fault("lose", pick(tuple(LINES)), at, percent=lost, lasts=(1 + int(rnd.random() * 3)) * 10**9)])

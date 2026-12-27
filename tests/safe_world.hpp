@@ -18,7 +18,6 @@ using pair::Pair;
 namespace {
 constexpr NodeId kPacer = 0, kWatch = 7, kTrade = 8, kNodes = 12;
 constexpr u32 kRoom = 1024, kOrders = 40;
-constexpr std::array<u16, 3> kStock{1, 2, kStocks - 1};
 constexpr u16 kWho[]{1, 2, 3, 1};  // Whom each trader program works for.
 std::atomic<u64> takeovers{0}, replaced{0}, stopped{0}, jumps{0}, given{0}, forgot{0}, decided{0}, halted{0}, warned{0}, held{0};  // Proof that the hard paths were walked.
 std::atomic<i64> oldest{0};
@@ -154,7 +153,7 @@ struct Machine : Program {
   } offered;
   SafeVenue venue;  // It applies 3 commands at a time, so that it is often caught up only in part.
   RepairNode repair{8, kRoom, 9};  // It keeps so few changes that a follower sometimes needs a snapshot, and sends that in small parts.
-  u64 read = 0, same_until = 0;
+  u64 read = 0;
   struct {
     VenueNode venue{kRoom};
     RepairNode repair{8, kRoom};
@@ -175,12 +174,33 @@ struct Machine : Program {
       *refuses = true;
       throw StartAgain();
     }
-    if (const auto s = venue.take_saved()) {
+    const auto s = venue.take_saved();
+    if (s) {
       snapshot::put_into(repair, s->repair), snapshot::put_into(taker.repair, s->repair), snapshot::put_into(taker.venue, s->venue);
       read = taker.read = taker.taken = venue.applied();
     }
-    if (log.last() < venue.applied()) log = {venue.applied(), {}};
-    same_until = venue.applied();
+    mend_log(s ? s->last : "");
+    venue.known_released(log.last());
+  }
+  // As pair::mend_released_log does. Where R is right it stays as it is, with what is older than the snapshot:
+  // a gateway may still read there. Else it begins again behind the snapshot, and has all up to the newest
+  // record that the journal has too.
+  void mend_log(const std::string& last) {
+    const u64 from = venue.applied(), in_journal = venue.pair().last();
+    bool right = log.begin <= from && log.last() >= from && log.last() <= in_journal && (log.begin == from || log.whole(from) == last);
+    for (u64 n = from + 1; right && n <= log.last(); n++) right = log.whole(n) == record_of(n);
+    if (right) return;
+    u64 end = std::min(log.last(), in_journal);
+    while (end > std::max(from, log.begin) && log.whole(end) != record_of(end)) end--;
+    log = {from, {}};
+    while (log.last() < end) log.all.push_back(record_of(log.last() + 1));
+  }
+  // What it says once must stay true, because the repair service and everybody who reads it take it from there.
+  bool log_is_right() const {
+    const u64 end = venue.pair().last();
+    for (u64 n = std::max(log.begin, venue.pair().begin()) + 1; n <= std::min(log.last(), end); n++)
+      if (log.whole(n) != record_of(n)) return false;
+    return log.last() <= end;
   }
   void wake(World& w) override {
     run([&] { venue.wake(out.to(w)), take_snapshot(w); });
@@ -203,7 +223,7 @@ struct Machine : Program {
       const Command c = log.at(++taker.read);
       taker.venue.restore(c), taker.repair.follow(c, true);
     }
-    const std::string all = snapshot::pack({{1, 0, next, 0}, snapshot::state_of(taker.venue), snapshot::state_of(taker.repair), {}});
+    const std::string all = snapshot::pack({{1, 0, next, 0}, snapshot::state_of(taker.venue), snapshot::state_of(taker.repair), log.whole(next)});
     out.to(w).keep(taker.taken = next, all);
     offered = {next, all.size(), crc32(all.data(), all.size())};
     if (venue.have_snapshot(out.to(w), offered.seq, offered.size, offered.sum)) offered = {};
@@ -216,15 +236,8 @@ struct Machine : Program {
     follow_to(venue.applied());
   }
   std::string record_of(u64 seq) const { return venue.pair().entry(seq).data.substr(sizeof(Rec)); }
-  // As pair::Ahead and add_released() do it.
   void write_log() {
-    for (const u64 end = std::min(venue.applied(), log.last()); same_until < end;)
-      if (++same_until; log.whole(same_until) != record_of(same_until)) {
-        log.all.resize(same_until - log.begin - 1);  // What the next start does.
-        throw StartAgain();
-      }
     while (log.last() < venue.applied()) log.all.push_back(record_of(log.last() + 1));
-    same_until = venue.applied();
   }
   void follow_to(u64 end) {
     while (read < end) {
@@ -338,6 +351,7 @@ struct Truth {
       for (u16 t = 1; t <= 3; t++) sim.check(v.reports(t).size() == reports[t].size(), "a machine lacks a report");
       sim.check(v.changes() == md.size() && v.session() == session, "a machine counts changes or sessions differently");
       if (began || !compared) compare(v), takeovers += began && sessions > 1;
+      if (began || !compared) sim.check(m->log_is_right(), "the released log of a machine has a record that its journal has not");
       compared = true;
     }
   }
@@ -359,6 +373,7 @@ struct Watcher : FeedNode {
   Truth& truth;
   u64 expect = 0;
   bool unproven = false;
+  i64 newest = 0;  // Session it was in.
   void on_change(World&, u64 n, const Md& m) override {
     if (truth.memory.decided) return;
     truth.sim.check(expect && n == expect, "the follower skipped or repeated a change");
@@ -374,24 +389,18 @@ struct Watcher : FeedNode {
   void receive(World& w, NodeId from, std::string_view m) override { FeedNode::receive(w, from, m), check_age(); }
   void wake(World& w) override { FeedNode::wake(w), check_age(); }
   void check_age() {
-    if (good() && !truth.memory.decided && std::exchange(unproven, false)) compare(next() - 1);
-    if (!good() || !truth.timed || truth.memory.decided || next() > truth.md.size()) return;
+    if (truth.memory.decided) return;
+    // Asked here, because it rarely gets as far as a whole snapshot from an old leader.
+    truth.sim.check(session() >= newest, "the follower went back to an older session");
+    newest = session();
+    if (!good()) return;
+    if (std::exchange(unproven, false)) compare(next() - 1);
+    if (!truth.timed || next() > truth.md.size()) return;
     i64 age = truth.sim.time() - truth.when[next() - 1];  // Of the first change it does not know.
     for (i64 old = oldest; age > old && !oldest.compare_exchange_weak(old, age);) {}
     truth.sim.check(age < 110 * kMs, "the follower called old prices good");
   }
-  void compare(u64 n) {
-    std::map<u64, u64> at;
-    for (u64 i = 0; i < n; i++)
-      if (auto& m = truth.md[i]; m.kind == MdKind::Level) at[Matcher::spot(m.stock, m.side, m.price)] = m.qty;
-    std::erase_if(at, [](auto& x) { return !x.second; });
-    each_level([&](u16 stock, u8 side, u32 price, u64 qty, u32) {
-      auto x = at.find(Matcher::spot(stock, side, price));
-      truth.sim.check(x != at.end() && x->second == qty, "the follower's book is wrong");
-      if (x != at.end()) at.erase(x);
-    });
-    truth.sim.check(at.empty(), "the follower's book lacks a price");
-  }
+  void compare(u64 n) { compare_books(truth.sim, *this, truth.md, n); }
 };
 struct Clicker : TraderNode {
   Clicker(Truth& t, NodeId i, u16 w, u32 l, u64 s, u32 b) : TraderNode(w, 2), truth(t), me(i), who(w), life(l), luck(s), begins(b) {}
@@ -450,7 +459,7 @@ struct Clicker : TraderNode {
     c.qty = 1 + u32(below(50));
     if (c.act == Act::Cancel) c.target = last - below(std::min<u64>(last + 1, 9));
     // Follows from the number of the command, so that a cancel can name the same, mostly.
-    c.stock = kStock[mix(who, below(20) && c.act == Act::Cancel ? c.target : last + 1) % 3];
+    c.stock = any_stock(mix(who, below(20) && c.act == Act::Cancel ? c.target : last + 1));
     truth.asked[who][program].push_back(c);  // First, so that a kill in the middle can not hide it.
     truth.asked[who][program].back().id = last + 1;
     c.id = submit(w, c);
@@ -503,6 +512,7 @@ bool can_go_on(Sim& sim) {
   const Machine* m[2];
   for (NodeId i : {0u, 1u}) m[i] = sim.node<Machine>(kExchange + i);
   auto well = [](const Machine* x) { return x && !x->stopped && !x->venue.pair().blank(); };
+  for (auto* x : m) sim.check(!well(x) || x->log_is_right(), "the released log of a machine has a record that its journal has not");
   if (well(m[0]) && well(m[1])) {
     const SafeVenue &a = m[0]->venue, &b = m[1]->venue;
     // What a snapshot has replaced shows in the reports, and in all else once both are equally far.
@@ -538,14 +548,14 @@ bool can_go_on(Sim& sim) {
   auto* w = sim.node<Watcher>(kWatch);
   if (!w || !w->good()) return;  // It says that it has no prices.
   sim.check(w->session() == leader->venue.session() && w->next() == leader->venue.changes() + 1, "the follower calls prices good that are gone");
-  std::map<u64, u64> at;
-  leader->venue.book().each_level_from(0, [&](u16 stock, u8 side, u32 price, u64 qty, u32) { return at[Matcher::spot(stock, side, price)] = qty, true; });
-  size_t right = 0;
-  w->each_level([&](u16 stock, u8 side, u32 price, u64 qty, u32) {
+  std::map<u64, std::pair<u64, u32>> at;
+  leader->venue.book().each_level_from(0, [&](u16 stock, u8 side, u32 price, u64 qty, u32 orders) { return at[Matcher::spot(stock, side, price)] = {qty, orders}, true; });
+  w->each_level([&](u16 stock, u8 side, u32 price, u64 qty, u32 orders) {
     auto x = at.find(Matcher::spot(stock, side, price));
-    right += x != at.end() && x->second == qty;
+    sim.check(x != at.end() && x->second == std::pair(qty, orders), "the follower's book is wrong, and it does not know");
+    if (x != at.end()) at.erase(x);
   });
-  sim.check(right == at.size() && right == w->levels(), "the follower's book is wrong, and it does not know");
+  sim.check(at.empty(), "the follower's book lacks a price, and it does not know");
 }
 // While the old leader is still cut off: has everybody found the new one?
 [[maybe_unused]] void all_have_moved(Sim& sim, const Truth& truth) {
