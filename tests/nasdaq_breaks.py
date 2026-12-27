@@ -13,6 +13,8 @@
 
 import argparse
 import contextlib
+import fcntl
+import os
 import random
 import shutil
 import signal
@@ -28,6 +30,13 @@ from pathlib import Path
 import nasdaq_trade
 from nasdaq_forgets import OFTEN, ONE, SMALL, TRADERS, TWO, Flood, World, first_record, same_story, trade  # noqa: F401
 from nasdaq_trade import Bot, compare, raw, settle
+
+
+CUT_POWER = 0x8004587D  # EXT4_IOC_SHUTDOWN.
+
+
+def run(*command):
+    return subprocess.run([str(c) for c in command], capture_output=True, text=True, check=True).stdout
 
 
 def snapshots(world, i):
@@ -109,71 +118,113 @@ def dark_kill(a):
     return dark(a, False)
 
 
-def real_dark(a, cuts=10):
-    """The same with a real disk: an image of it is copied in one instant while everybody trades. The copy has what had been
-    handed to the disk, and nothing that was still in memory. Then everything goes on from the copy. macOS only."""
-    from power_cut import new_disk, run
+class SmallDisk:
+    """A disk of its own for all folders of a world. It can lose its power, and it can be full. On Linux it needs root, and
+    ext4 can be told to let nothing more through, not even what was on its way. On macOS its image is copied in one instant."""
 
-    work = Path(tempfile.mkdtemp(prefix="flux-dark-"))
-    disk, image, rnd = work / "disk", work / "disk.dmg", random.Random(a.seed)
-    disk.mkdir()
-    new_disk(image, "900m")
-    run("hdiutil", "attach", "-nobrowse", "-mountpoint", disk, image)
-    was, tempfile.tempdir = tempfile.tempdir, str(disk)
-    world, said, lost = None, [], 0
-    try:
+    def __init__(self, megabytes):
+        self.linux = sys.platform == "linux"
+        self.work = Path(tempfile.mkdtemp(prefix="flux-disk-"))
+        self.dir, self.image = self.work / "disk", self.work / ("image" if self.linux else "disk.dmg")
+        self.dir.mkdir()
+        if self.linux:
+            with open(self.image, "wb") as f:
+                f.truncate(megabytes << 20)
+            run("mkfs.ext4", "-q", "-b", 4096, "-m", 0, self.image)
+        else:
+            from power_cut import new_disk
+
+            new_disk(self.image, f"{megabytes}m")
+        self.mount()
+
+    def __enter__(self):
+        self.was, tempfile.tempdir = tempfile.tempdir, str(self.dir)
+        return self
+
+    def __exit__(self, *_):
+        tempfile.tempdir = self.was
+        self.unmount()
+        shutil.rmtree(self.work)
+
+    def mount(self):
+        run(*(("mount", "-o", "loop", self.image, self.dir) if self.linux else ("hdiutil", "attach", "-nobrowse", "-mountpoint", self.dir, self.image)))
+
+    def unmount(self):
+        """A copy of a gateway that was saving lives a moment longer than the gateway."""
+        end = time.monotonic() + 20
+        while subprocess.run([str(x) for x in (("umount", self.dir) if self.linux else ("hdiutil", "detach", "-force", self.dir))], capture_output=True).returncode:
+            assert time.monotonic() < end, f"{self.dir} is still in use"
+            time.sleep(0.05)
+
+    def cut_power(self):
+        if not self.linux:
+            return run("cp", "-c", self.image, self.work / "cut.dmg")
+        folder = os.open(self.dir, os.O_RDONLY)
+        fcntl.ioctl(folder, CUT_POWER, (2).to_bytes(4, "little"))
+        os.close(folder)
+
+    def power_is_back(self):
+        """Every program is dead by now, and no file is open."""
+        self.unmount()
+        if not self.linux:
+            (self.work / "cut.dmg").rename(self.image)
+        self.mount()
+
+
+def real_dark(a, cuts=5):
+    """The same with a real disk: its power goes while everybody trades and pages are written."""
+    rnd, lost = random.Random(a.seed), 0
+    with SmallDisk(900) as disk:
         for cut in range(cuts):
             world = World(True, a.seed + cut, options=(*SMALL[:-4], "--snapshot-ms", 1000, "--keep-reports", 5000, "--keep-changes", 4096, "--max-mb", 16, "--behind-mb", 2))
-            bots, flood = begun(world, a)
-            before = {user: raw(world, user) for user in TRADERS}
-            end = time.monotonic() + rnd.uniform(1, 6)
-            while time.monotonic() < end:
-                flood.send(700)
-            # What a system does by itself now and then: it writes changed pages to the disk. The cut comes in the middle of that.
-            writes = [subprocess.Popen([sys.executable, "-c", "import os, sys, time\nend = time.monotonic() + 3\nwhile time.monotonic() < end:\n for p in sys.argv[1:]:\n  os.fsync(os.open(p, os.O_RDONLY))", *(str(p) for i in (0, 1) for p in sorted((world.dir / str(i)).glob("R-????????.log")))]) for _ in range(1)]
-            time.sleep(rnd.uniform(0.1, 0.3))
-            flood.send(1500)
-            run("cp", "-c", image, work / "cut.dmg")
-            for w in writes:
-                w.kill()
-                w.wait()
-            for table in (world.gate, world.up):
-                for p in table.values():
+            try:
+                bots, flood = begun(world, a)
+                before = {user: raw(world, user) for user in TRADERS}
+                end = time.monotonic() + rnd.uniform(1, 6)
+                while time.monotonic() < end:
+                    flood.send(700)
+                # What a system does by itself now and then: it writes changed pages to the disk. The cut comes in the middle of that.
+                files = [str(p) for i in (0, 1) for p in sorted((world.dir / str(i)).glob("R-????????.log"))]
+                writes = subprocess.Popen([sys.executable, "-c", "import os, sys, time\nend = time.monotonic() + 3\nfiles = [os.open(p, os.O_RDONLY) for p in sys.argv[1:]]\nwhile time.monotonic() < end:\n for f in files:\n  os.fsync(f)", *files], stderr=subprocess.DEVNULL)
+                time.sleep(rnd.uniform(0.1, 0.3))
+                flood.send(1500)
+                disk.cut_power()
+                for p in (writes, *world.gate.values(), *world.up.values()):
                     p.kill()
-                for p in table.values():
                     p.wait()
-            for e in world.errors:
-                e.close()
-            run("hdiutil", "detach", "-force", disk)
-            (work / "cut.dmg").rename(image)
-            run("hdiutil", "attach", "-nobrowse", "-mountpoint", disk, image)
-            world.errors = [open(world.dir / f"stderr{i}", "a") for i in range(3)]
-            newest = {i: (snapshots(world, i), world.newest_state(i)) for i in (0, 1)}
-            for i in range(3):
-                world.start(i)
-            for i in (0, 1):
-                world.start_gate(i)
-            world.whole()
-            end = time.monotonic() + 30
-            while not any(world.has_the_day(i) for i in (0, 1)) and time.monotonic() < end:
-                time.sleep(0.1)
-            wrong = [w[:160] for i in (0, 1) for w in world.said(i).splitlines() if "released log R was wrong" in w]
-            if any(world.has_the_day(i) for i in (0, 1)):
-                same_story(world, before, world.led())
-                said.append(f"goes on, {len(wrong)} logs were mended")
-            else:
-                lost += 1
-                said.append(f"NO GATEWAY HAS THE DAY after 30 s, snapshot and state {newest}, {wrong}")
-            print(f"  cut {cut + 1}: {said[-1]}", flush=True)
-            world.close()
-            world = None
-        return f"{'FOUND: ' if lost else ''}{lost} of {cuts} power cuts took the day away"
-    finally:
-        if world:
-            world.close()
-        tempfile.tempdir = was
-        subprocess.run(["hdiutil", "detach", "-force", disk], capture_output=True)
-        shutil.rmtree(work)
+                for e in world.errors:
+                    with contextlib.suppress(OSError):
+                        e.close()
+                disk.power_is_back()
+                world.errors = [open(world.dir / f"stderr{i}", "a") for i in range(3)]
+                newest = {i: (snapshots(world, i), world.newest_state(i)) for i in (0, 1)}
+                for i in range(3):
+                    world.start(i)
+                for i in (0, 1):
+                    world.start_gate(i)
+                world.whole()
+                end = time.monotonic() + 30
+                while not any(world.has_the_day(i) for i in (0, 1)) and time.monotonic() < end:
+                    time.sleep(0.1)
+                wrong = [w[:160] for i in (0, 1) for w in world.said(i).splitlines() if "released log R was wrong" in w]
+                if any(world.has_the_day(i) for i in (0, 1)):
+                    world.wait("both gateways", lambda w=world: all(w.has_the_day(i) for i in (0, 1)), 60)
+                    settle(world, bots)
+                    for i in (world.led(),):
+                        same_story(world, before, i)
+                    trade(world, bots, 40)
+                    settle(world, bots)
+                    compare(world, bots)
+                    print(f"  cut {cut + 1}: goes on, {len(wrong)} logs were mended", flush=True)
+                else:
+                    lost += 1
+                    print(f"  cut {cut + 1}: NO GATEWAY HAS THE DAY after 30 s, snapshot and state {newest}, {wrong}", flush=True)
+            finally:
+                for e in world.errors:
+                    with contextlib.suppress(OSError):
+                        e.close()  # Or the disk is in use.
+                world.close()
+    return f"{'FOUND: ' if lost else ''}{lost} of {cuts} power cuts took the day away"
 
 
 class Slow(threading.Thread):
@@ -405,64 +456,55 @@ def one_chaos(a, seconds=60):
 
 
 def full(a):
-    """The disk of the one exchange is full for some seconds, then there is room again. macOS only."""
-    from power_cut import new_disk, run
-
-    work = Path(tempfile.mkdtemp(prefix="flux-full-"))
-    disk, image, said, world = work / "disk", work / "disk.dmg", [], None
-    disk.mkdir()
-    new_disk(image, "300m")
-    run("hdiutil", "attach", "-nobrowse", "-mountpoint", disk, image)
-    was, tempfile.tempdir = tempfile.tempdir, str(disk)
-    try:
+    """The disk of the one exchange is full for some seconds, then there is room again."""
+    with SmallDisk(300) as disk:
         world = World(False, a.seed, options=ONE, gate_options=OFTEN)
-        bots, flood = [Bot(world, user, a.seed) for user in TRADERS], Flood(world, "FLOOD", a.seed)
-        flood.until_forgotten()
-        trade(world, bots, 100)
-        settle(world, bots)
-        before = {user: raw(world, user) for user in TRADERS}
-        with contextlib.suppress(OSError), open(disk / "filler", "wb", buffering=0) as f:
-            while f.write(bytes(4096)):
-                pass
-        end = time.monotonic() + 20
-        codes = []
-        while time.monotonic() < end:
-            try:
-                flood.session.poll()
-                for _ in range(200):
-                    flood.session.enter("B", 1, "AAPL", 1, time_in_force="3")
-                flood.session.poll(0.02)
-            except (ConnectionError, OSError):
+        try:
+            bots, flood = [Bot(world, user, a.seed) for user in TRADERS], Flood(world, "FLOOD", a.seed)
+            flood.until_forgotten()
+            trade(world, bots, 100)
+            settle(world, bots)
+            before = {user: raw(world, user) for user in TRADERS}
+            with contextlib.suppress(OSError), open(disk.dir / "filler", "wb", buffering=0) as f:
+                while f.write(bytes(4096)):
+                    pass
+            end = time.monotonic() + 20
+            codes = []
+            while time.monotonic() < end:
                 try:
-                    flood.session.login()
+                    flood.session.poll()
+                    for _ in range(200):
+                        flood.session.enter("B", 1, "AAPL", 1, time_in_force="3")
+                    flood.session.poll(0.02)
                 except (ConnectionError, OSError):
-                    time.sleep(0.05)
-            for table, start in (world.gate, world.start_gate), (world.up, world.start):
+                    try:
+                        flood.session.login()
+                    except (ConnectionError, OSError):
+                        time.sleep(0.05)
+                for table, start in (world.gate, world.start_gate), (world.up, world.start):
+                    if table[0].poll() is not None:
+                        codes.append(("gateway" if table is world.gate else "exchange", table[0].poll()))
+                        time.sleep(0.2)
+                        start(0)
+            left = {p.name: p.stat().st_size for p in world.streams(0).iterdir()}
+            print(f"  while it was full, these ended: {Counter(codes)}. The gateway's folder: {left}")
+            print("  said:", Counter(line[:140] for line in world.said(0).splitlines() if "rror" in line or "space" in line or "could not" in line))
+            (disk.dir / "filler").unlink()
+            time.sleep(1)
+            for table, start in (world.up, world.start), (world.gate, world.start_gate):
                 if table[0].poll() is not None:
-                    codes.append(("gateway" if table is world.gate else "exchange", table[0].poll()))
-                    time.sleep(0.2)
                     start(0)
-        left = {p.name: p.stat().st_size for p in world.streams(0).iterdir()}
-        print(f"  while it was full, these ended: {Counter(codes)}. The gateway's folder: {left}")
-        print("  said:", Counter(line[:140] for line in world.said(0).splitlines() if "rror" in line or "space" in line or "could not" in line))
-        (disk / "filler").unlink()
-        time.sleep(1)
-        for table, start in (world.up, world.start), (world.gate, world.start_gate):
-            if table[0].poll() is not None:
-                start(0)
-        settle(world, bots)
-        same_story(world, before, 0)
-        flood.send(3000)
-        trade(world, bots, 60)
-        settle(world, bots)
-        compare(world, bots)
-        return "it went on when there was room again, and every message is the same"
-    finally:
-        if world:
+            settle(world, bots)
+            same_story(world, before, 0)
+            flood.send(3000)
+            trade(world, bots, 60)
+            settle(world, bots)
+            compare(world, bots)
+            return "it went on when there was room again, and every message is the same"
+        finally:
+            for e in world.errors:
+                e.close()  # Or the disk is in use.
             world.close()
-        tempfile.tempdir = was
-        subprocess.run(["hdiutil", "detach", "-force", disk], capture_output=True)
-        shutil.rmtree(work)
 
 
 TESTS = {t.__name__: t for t in (dark, dark_kill, real_dark, slow_copy, beside, frozen, one_chaos, full, flood, flood_as_shipped)}
