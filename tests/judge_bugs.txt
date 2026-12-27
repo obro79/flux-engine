@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py judge: 140 of 182 bugs tried, 140 noticed, and by what.
+Written by tests/run_bugs.py judge: 182 of 182 bugs tried, 182 noticed, and by what.
 
 the tape's checksum
     FAIL a bit of the tape
@@ -280,3 +280,87 @@ nobody said how long it may stop
     FAIL no word about how long it may stop
 the longest stop, not the last
     tests/day_judge.cpp:1175: w.word == Word::Kept && w.stops.size() == 2 && w.longest >= 249 * kMs && w.longest <= 251 * kMs && w.stopped_for > 310 * kMs
+a stop that shows later
+    FAIL a stop that ends with the answer to a new order
+a stop that is the player's own
+    FAIL the player stood still
+a stop that is only in part the player's own
+    tests/day_judge.cpp:1156: is("both stood still", w, Word::Stopped, 8, "are allowed") && w.surely > 149 * kMs && w.surely < 152 * kMs
+a stop in which the player came to nothing
+    FAIL the player stood still
+a fault while the player stood still
+    FAIL a kill while the player stood still
+a stop nobody waited in
+    FAIL a kill just before an order is due
+a stop at the start
+    FAIL a good run, seed 1
+a player that is slow at first
+    tests/day_judge.cpp:1136: w.word == Word::Kept && w.late > v.late + 90 && w.late < v.late + 110
+10 s and not 5
+    FAIL answered after 8 s
+10 s and not 12
+    FAIL answered far too late
+the fault that was over last
+    FAIL 12 s after the first fault, and 6 s after the last
+a fault at a time without orders
+    FAIL a kill while nobody trades
+a loss outside the day
+    FAIL lost prices before the day
+a fault that ended before an order was due
+    FAIL a kill while nobody trades
+one fault counted twice
+    FAIL one kill that counts twice
+10 s after the last fault
+    FAIL answered far too late
+counted from when it was due
+    FAIL a kill with an order due
+an empty log
+    FAIL the log is empty
+nobody heard anything
+    FAIL nobody heard anything
+no trades
+    FAIL no trade at all
+no order after another
+    FAIL nothing to compare
+something is not known, and it says KEPT
+    FAIL a fingerprint with many connections
+sums that nobody checked
+    tests/day_judge.cpp:996: says.find("not added up") != std::string::npos && says.find("nothing appeared") == std::string::npos
+faults that did harm
+    tests/day_judge.cpp:997: says.find("1 faults\n") != std::string::npos && says.find("broke a promise") == std::string::npos
+results of half a judgement
+    tests/day_judge.cpp:1003: in_words(judge(r), n).find("fingerprint") == std::string::npos
+the 95% limit
+    tests/day_judge.cpp:1000: in_words(judge(r), n).find("1 faults, 0 broke a promise. That still allows 95%") != std::string::npos
+newest first
+    by hand: the oldest first at one price
+the worst price first
+    by hand: the best price first, and the price is that of who waited
+a replace never loses its place
+    by hand: more at the same price loses it
+a replace always loses its place
+    by hand: less at the same price keeps the place
+own orders trade
+    by hand: nobody trades with themselves: the newer one gives way
+trades without end
+    by hand: no more than 1,000 trades
+one trade too few
+    by hand: no more than 1,000 trades
+one stock is all stocks
+    by hand: cancel, and what is not there
+which stock it should have been
+    FAIL a good run, seed 1
+no room is enough room
+    by hand: a full house
+the exchange cancels one share too few
+    FAIL a good run, seed 1
+the exchange lets own orders trade
+    FAIL a good run, seed 1
+the exchange always keeps the place
+    FAIL a good run, seed 1
+the exchange does not say that a level changed
+    FAIL a good run, seed 1
+the exchange does an order again
+    FAIL a good run, seed 3
+the exchange counts reports from zero
+    FAIL a good run, seed 1

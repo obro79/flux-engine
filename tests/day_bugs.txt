@@ -1,0 +1,8 @@
+Written by tests/run_bugs.py day: 3 of 35 bugs tried, 3 noticed, and by what.
+
+the newest order trades first
+    day_rules: day_rules.cpp:91: day.count(Ours) == 0 && day.count(MovedWrong) == 0 && day.not_done == 0
+the core gives a smaller order a new place
+    day_rules: day_rules.cpp:90: day.compare() == ""
+a replaced order keeps its place
+    day_rules: day_rules.cpp:90: day.compare() == ""
