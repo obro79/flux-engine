@@ -442,8 +442,10 @@ def settle(exchange, bots, seconds=40):
         assert time.monotonic() < end, f"no answer to {[list(b.session.pending.items())[:3] for b in bots]}, or prices missing after {listener.next}: {exchange.log()}"
 
 
-def compare(exchange, bots):
-    listener, numbers = exchange.listener, {s: n for n, s in exchange.stocks.items()}
+def compare(exchange, bots, others=None):
+    """`others` is a stock that the setup does not name, where people trade in the exchange's own format. The public calls
+    it "#1" then. Only its trades and orders are known to nobody here."""
+    listener, numbers = exchange.listener, {s: n for n, s in exchange.stocks.items()} | ({f"#{others}": others} if others else {})
     for b in bots:
         assert not b.session.problems, f"{b.session.username}: {b.session.problems[:5]}"
     assert not listener.problems, listener.problems[:5]
@@ -464,9 +466,11 @@ def compare(exchange, bots):
         assert len(two) == 2 and {two[0][2], two[1][2]} == {"B", "S"} and two[0][0] != two[1][0], f"trade {match}: {two}"
         assert two[0][1:2] + two[0][3:] == two[1][1:2] + two[1][3:], f"trade {match}: {two}"
         assert listener.books.trades.get(match) == (two[0][1], *two[0][3:]), f"trade {match}: {two}, the public heard {listener.books.trades.get(match)}"
-    assert set(sides) == set(listener.books.trades) == set(range(1, len(sides) + 1)), "trades that only one side knows"
+    ours = {match for match, trade in listener.books.trades.items() if trade[0] != f"#{others}"}
+    assert set(sides) == ours and set(listener.books.trades) == set(range(1, len(listener.books.trades) + 1)), "trades that only one side knows"
     public = {ref: (o["stock"], o["side"], o["price"], o["shares"]) for ref, o in listener.books.orders.items()}
-    assert public == orders, f"the public and the traders do not agree about {set(public.items()) ^ set(orders.items())}"
+    seen = {ref: o for ref, o in public.items() if o[0] != f"#{others}"}
+    assert seen == orders, f"the public and the traders do not agree about {set(seen.items()) ^ set(orders.items())}"
     # And the exchange itself, on each machine.
     mine = collections.Counter()
     for stock, side, price, shares in public.values():
