@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py every_order: 50 of 82 bugs tried, 50 noticed, and by what.
+Written by tests/run_bugs.py every_order: 53 of 82 bugs tried, 53 noticed, and by what.
 
 votes twice in one term
     case 5, 844 states: two leaders in one term
@@ -289,3 +289,9 @@ forgets what no snapshot covers
     case all, 0 states: the program crashed
 never sends a snapshot
     not found in 18,718,459 states. It can only make things slower or stop them, and every_order does not look at that. The other copy stays behind for ever.
+old storage goes with the newest snapshot, not the one before
+    not found in 24,670,914 states. It needs a snapshot that has gone bad, and here none does. Only then is the one before it used.
+old storage goes before the disk has the note of the snapshot
+    not found in 34,427,386 states. It needs a snapshot that has gone bad, and here none does. After a power cut the disk still names the one before, and that one is good.
+takes a snapshot that is older than what it has
+    not found in 0 states. The search has no end: the copy takes the same snapshot over and over.
