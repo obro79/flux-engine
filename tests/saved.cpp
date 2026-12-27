@@ -425,9 +425,9 @@ void lies() {
   Finder f = finder(mine, true);
   std::optional<Beginning> b;
   const i64 began = now;
-  for (u64 n = 501; !(b = f.find(now)); now += kMs)
+  for (u64 n = 501; !(b = f.find(now)) && now - began < 5'000 * kMs; now += kMs)
     if (const auto q = f.ask(now)) f.hear(now, std::string(bytes(nasdaq::AnswerHead{*q, q->state ? q->state : n++, bad.size(), bad.size()})).append(bad));
-  CHECK(b->at.seq == 500 && now - began < 5'000 * kMs);
+  CHECK(b && b->at.seq == 500);
   printf("ok   whatever the other gateway says, it loses nothing, and can still get all from an honest one\n");
 }
 
