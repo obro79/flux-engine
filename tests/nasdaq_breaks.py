@@ -8,6 +8,7 @@ and the exit code is 1 if one line begins with FOUND.
     dark_kill  the same without the hole, for comparison
     dark_later as dark, but the gateways start when the exchanges have mended the released log. Then nothing that is
                older than the newest snapshot is left in it, and what the gateways saved is older
+    busy_disk  the copy of a dead gateway that saves needs seven seconds more, and the next gateway starts meanwhile
     slow_copy  a gateway with an empty disk gets the day over a slow line, and meanwhile the log moves on
     beside     only the exchange program of a machine is away, for longer than the other one remembers. Its gateway lives on
     frozen     a gateway is frozen (SIGSTOP) for longer than the log keeps, and wakes up
@@ -253,6 +254,33 @@ def real_dark(a, cuts=5):
                         e.close()  # Or the disk is in use.
                 world.close()
     return f"{'FOUND: ' if lost else ''}{lost} of {cuts} power cuts took the day away"
+
+
+def busy_disk(a, seconds=7):
+    """A gateway dies while its copy still saves, and the disk is so busy that this takes some seconds more. The copy has the
+    lock of the folder until then. The next gateway has to wait for it, and may not say that there is another gateway."""
+    world = World(False, a.seed, options=ONE, gate_options=OFTEN)
+    try:
+        bots = [Bot(world, user, a.seed) for user in TRADERS]
+        trade(world, bots, 40)
+        settle(world, bots)
+        before = {user: raw(world, user) for user in TRADERS}
+        world.kill(world.gate, 0)
+        with open(world.streams(0) / "nasdaq_gate.lock", "r+b") as copy:
+            fcntl.flock(copy, fcntl.LOCK_EX)
+            world.start_gate(0)
+            time.sleep(seconds)
+        time.sleep(1)
+        if world.gate[0].poll() is not None:
+            return f"FOUND: the gateway did not wait and ended with code {world.gate[0].poll()}: {world.said(0).splitlines()[-1]}"
+        world.wait("the gateway", lambda: world.has_the_day(0), 30)
+        same_story(world, before, 0)
+        trade(world, bots, 40)
+        settle(world, bots)
+        compare(world, bots)
+        return "it waited"
+    finally:
+        world.close(keep=False)
 
 
 class Slow(threading.Thread):
@@ -571,7 +599,7 @@ def full(a):
             world.close()
 
 
-TESTS = {t.__name__: t for t in (dark, dark_kill, dark_later, real_dark, slow_copy, beside, frozen, one_chaos, full, flood, flood_as_shipped)}
+TESTS = {t.__name__: t for t in (dark, dark_kill, dark_later, real_dark, slow_copy, beside, frozen, one_chaos, full, busy_disk, flood, flood_as_shipped)}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
