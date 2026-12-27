@@ -294,7 +294,7 @@ def busy_disk(a, seconds=7):
 
 
 class Slow(threading.Thread):
-    """A line that carries so many bytes a second from the other gateway."""
+    """A line that carries so many bytes a second from the other gateway. `rate` can change while it does."""
 
     def __init__(self, to, rate):
         super().__init__(daemon=True)
@@ -310,16 +310,16 @@ class Slow(threading.Thread):
             except OSError:
                 a.close()
                 continue
-            threading.Thread(target=self.carry, args=(a, b, 0), daemon=True).start()
-            threading.Thread(target=self.carry, args=(b, a, self.rate), daemon=True).start()
+            threading.Thread(target=self.carry, args=(a, b, False), daemon=True).start()
+            threading.Thread(target=self.carry, args=(b, a, True), daemon=True).start()
 
-    def carry(self, a, b, rate):
+    def carry(self, a, b, slow):
         try:
-            while data := a.recv(max(1, rate // 50) if rate else 65536):
+            while data := a.recv(max(1, self.rate // 50) if slow else 65536):
                 b.sendall(data)
-                if rate:
+                if slow:
                     self.carried += len(data)
-                    time.sleep(len(data) / rate)
+                    time.sleep(len(data) / self.rate)
         except OSError:
             pass
         for s in (a, b):
@@ -343,12 +343,18 @@ def slow_copy(a):
         said = len(world.said(i))
         world.start_gate(i)
         world.gives[1 - i] = real
-        end = time.monotonic() + 60
-        while world.gate[i].poll() is None and "It starts again" not in world.said(i)[said:] and time.monotonic() < end:
+        world.wait("a third of it to be copied", lambda: slow.carried > size / 3, 60)
+        # How fast the log grows depends on the computer. So the line crawls until the log has forgotten the state that is
+        # being copied, and any other that was there by now.
+        fast, slow.rate, state, end = slow.rate, 2000, world.file_of_state(1 - i), time.monotonic() + 120
+        while world.gate[i].poll() is None and "It starts again" not in world.said(i)[said:]:
+            assert time.monotonic() < end, f"the log begins with file {world.log_begins(i)}, the state was about file {state}, and the gateway does not start again: {world.said(i)[-500:]}"
+            if world.log_begins(i) > state:
+                slow.rate = fast
             fill(world, 1 - i, 5000)  # The log grows, and the messages do not.
             time.sleep(0.2)
         assert world.gate[i].poll() is None, f"the gateway ended by itself with code {world.gate[i].poll()}: {world.said(i)[-500:]}"
-        assert "It starts again" in world.said(i)[said:], "the log did not forget faster than it copied, so this shows nothing"
+        slow.rate = fast
         carried = slow.carried
         world.wait("the gateway to have the day when the log has stopped", lambda: world.has_the_day(i), 40)
         more = slow.carried - carried
