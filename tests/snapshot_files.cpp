@@ -360,6 +360,30 @@ void pause_between(i64 every, u32 saving, u32 filling, size_t most) {
     if (n % kFile == 0) usleep(filling);
   CHECK(saves && saves <= most);
 }
+// The book is large and grows, so each snapshot is larger than the log files since the last one. All but the
+// last together must weigh no more than the log, also when the program starts again in between. But if
+// that would let the log grow too far, one is taken after `most` files.
+void no_heavier_than_the_log(bool restart, u64 most) {
+  Machine m;
+  LogWriter log(m.dir, 'V', 64 << 10);
+  add(m, log, 60 * kFile + 1);
+  std::vector<u64> weights, places;
+  const snapshot::Choice choice{10, 10, 1, false, 100'000, [&](const snapshot::Written& w) { weights.push_back(w.size), places.push_back(w.at.file); }, most * (64 << 10)};
+  std::optional<snapshot::Taker> taker(std::in_place, m.dir, 'V', nullptr, choice, quiet);
+  i64 before = now_ns();
+  for (size_t known = 0; taker->next(99); before = now_ns())
+    if (known != weights.size()) {
+      usleep(u32((now_ns() - before) / 1000 + 1000));  // It reads on for as long as saving took, and here that is over at once.
+      known = weights.size();
+      if (restart) taker.emplace(m.dir, 'V', snapshot::newest(m.dir, 'V'), choice, quiet);
+    }
+  u64 all = 0;
+  for (size_t i = 0; i + 1 < weights.size(); i++) all += weights[i];
+  CHECK(weights.size() >= 3 && weights.back() > 64 << 10);
+  if (most > 60) CHECK(all <= 60 * (64 << 10));
+  for (size_t i = 1; i < places.size(); i++) CHECK(places[i] - places[i - 1] <= most);
+  if (most < 60) CHECK(places.back() + most > 60);
+}
 // Written by a version of this program that means something else by the same bytes.
 void another_version() {
   Machine m;
@@ -388,6 +412,8 @@ int main(int argc, char** argv) {
     leftovers(false), leftovers(true);
     failed_snapshot();
     pause_between(1, 100'000, 0, 6), pause_between(3'600'000'000'000, 0, 10'000, 1);
+    for (bool restart : {false, true})
+      for (u64 most : {1000, 3}) no_heavier_than_the_log(restart, most);
     for (u64 i = 0; i < worlds; i++, seed++) files();
   } catch (const std::exception& e) {
     return printf("seed %llu: %s\n", (unsigned long long)seed, e.what()), 1;

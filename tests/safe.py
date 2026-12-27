@@ -535,13 +535,16 @@ def forget(rig, rnd, times=6):
         rig.rest(rnd.uniform(0, 0.5))
         disk.append(max(size_of(rig.dir / str(i)) for i in range(2)) >> 20)
         memory.append(max(memory_of(rig, i) for i in range(2)) >> 10)
+    # At least 100 bytes each, see --max-mb below. A slow computer needs longer for so many.
+    enough = 2 * (16 << 20) // 100
+    rig.wait("more records than fit in memory", lambda: min(newest(i) for i in range(2)) > enough, 60)
     assert min(oldest(i) for i in range(2)) > 10, "no old file was deleted"
     assert max(disk) < 120, f"the files of a machine take {disk} MB"
     parts = [int(pair.newest_journal(rig.dir / str(i)).name[8:] or 1) for i in range(2)]
     assert min(parts) > 1 and max(parts) > 5, f"the journals go on in one file: parts {parts}"  # A new disk counts from 1 again.
     assert memory[-1] < memory[1] * 1.5, f"the memory of a machine grows: {memory} MB"
     records = min(newest(i) for i in range(2))
-    assert records * 100 > 2 * (16 << 20), f"{records} records would have fitted in memory"  # At least 100 bytes each, see --max-mb below.
+    assert records * 100 > 2 * (16 << 20), f"{records} records would have fitted in memory"
     return {"times_away": times, "records": records, "snapshots_taken_over": rig.snapshots_taken_over(), "disk_mb": disk, "memory_mb": memory, **rig.finish()}
 
 

@@ -39,9 +39,9 @@ HEAD = "tape made-up, seed 3, 14 s\nsetup two copies, memory\nspeed 1\nallow tra
 SECOND = runs.SECOND
 
 
-def play(text, build=BUILD, **more):
+def play(text, build=BUILD, head=HEAD, **more):
     lines = []
-    result = runs.once(scenario.parse(HEAD + text), build, say=lines.append, **more)
+    result = runs.once(scenario.parse(head + text), build, say=lines.append, **more)
     return result, "\n".join(lines)
 
 
@@ -134,6 +134,26 @@ def misfit():
             assert result["word"] == runs.NOT_KNOWN and "line 1 of the tape" in result["why"][0], (what, result)
             said[what] = result["why"][0]
     return said
+
+
+def wide():
+    """A day whose books have thousands of prices, as real ones do. At its end each price follower prints its book, and
+    that is more than a pipe holds. Nobody read it, so the follower waited for ever and the run ended in a traceback."""
+    prices = 8000
+    with tempfile.TemporaryDirectory() as folder:
+        path = tapes.made_up(Path(folder) / "wide", 3, 14).path
+        data = path.read_bytes()
+        head, more = list(tapes.HEAD.unpack_from(data)), bytearray()
+        body = tapes.HEAD.size + head[1] * tapes.LINE.size
+        for price in range(1, prices + 1):  # All in the last moment, in a stock of their own.
+            more += tapes.LINE.pack(head[5], 0, price, 1, 0, 0, 2, 1, tapes.WAIT, 0)
+        rest = data[tapes.HEAD.size : body] + more + data[body:]
+        head[1], head[8] = head[1] + prices, zlib.crc32(rest)
+        path.write_bytes(tapes.HEAD.pack(*head) + rest)
+        result, _ = play("", head=HEAD.replace("made-up, seed 3, 14 s", f"file {path}"))
+    expect(runs.KEPT, result)
+    assert result["judge"]["waiting"] >= prices and result["lost"] == 0
+    return {"waiting": result["judge"]["waiting"]}
 
 
 def told_too_little(kept):
@@ -255,6 +275,36 @@ def stopped():
     assert result["lost"] == 0
     assert len(result["faults"]) == 2 and all(n["proof"] for n in result["faults"])
     return {"longest_ms": round(result["judge"]["longest_stop_ns"] / runs.MS)}
+
+
+def stuck():
+    """The leader and the witness die and stay dead. Nobody is ever answered again, so the run has to end by itself."""
+    began = time.monotonic()
+    result, _ = play("09:29:56 kill the leader and the witness")
+    assert result["word"] == runs.NOT_KNOWN and "nobody was answered for 10 s" in " ".join(result["why"]), result["why"]
+    assert result["lost"] == 0
+    return {"seconds": round(time.monotonic() - began)}
+
+
+def slow():
+    """More orders at once than the exchange can take. It may take as long as it needs, also after the last one was
+    due, and then the runner says how fast the day really went and which program was busy. It used to break off."""
+    healed = runs.HEALED
+    try:
+        runs.HEALED = 0  # So the second of patience that is left is less than this day takes.
+        result, said = play("", head=HEAD.replace("14 s", "600 s").replace("speed 1", "speed 1000"))
+    finally:
+        runs.HEALED = healed
+    speed, used = result["speed"], result["used"]
+    assert "still waits" not in " ".join(result["why"]) and result["answered"] == result["judge"]["lines"], result["why"]
+    assert result["lost"] == 0 and result["judge"]["word"] in (runs.KEPT, runs.STOPPED), result["judge"]
+    assert speed["asked"] == 1000 and speed["seconds"] > 1.6 and speed["reached"] < 1000 * 0.6 / 1.6, speed
+    need = float(said.split("may need ")[1].split()[0]) * 1000
+    assert "reached" in said and need / 4 < used["disk_mb"] < need, f"{used['disk_mb']} MB, and {need} were worked out"
+    busiest = max((p["busy_most"] or 0, name) for name, p in used["programs"].items())
+    if sys.platform in ("darwin", "linux"):
+        assert busiest[0] > 0.05 and all(p["memory_mb"] for n, p in used["programs"].items() if n.startswith("copy")), used
+    return {"reached": speed["reached"], "busiest": busiest[1]}
 
 
 def bug():
@@ -576,8 +626,8 @@ def looked_twice():
         assert bool(look.broken) == shown, said
 
 
-TESTS = {t.__name__: t for t in (words, tells, day, misfit, twice, mixed, nothing, asleep, stopped, bug, disk, leaves, page, fails, nobody)}
-SHORT = ("words", "tells", "day", "misfit", "nothing", "bug", "twice", "mixed", "page", "fails")
+TESTS = {t.__name__: t for t in (words, tells, day, misfit, wide, twice, mixed, nothing, asleep, stopped, stuck, slow, bug, disk, leaves, page, fails, nobody)}
+SHORT = ("words", "tells", "day", "misfit", "wide", "nothing", "slow", "bug", "twice", "mixed", "page", "fails")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

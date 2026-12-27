@@ -146,6 +146,7 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
   std::vector<snapshot::Written> offered;
   snapshot::Choice choice{u64(args.num("keep-reports")), changes, args.num("snapshot-ms") * 1'000'000, false};
   choice.hand_over = [&](const snapshot::Written& w) { finished.add(w); };
+  choice.log_most = config.max_bytes / 8;  // In memory the log takes about twice that, and it must never fill up while it waits for one.
   fprintf(stderr, "safe %u: started with %llu records, %llu of them from a snapshot\n", me, (unsigned long long)venue.pair().last(), (unsigned long long)venue.pair().begin());
   Snapshots snapshots(dir, 'R', std::move(saved), choice, helper, [](const char*) {});
 

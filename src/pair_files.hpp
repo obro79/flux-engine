@@ -33,7 +33,7 @@ inline std::string journal_path(const std::string& path, u64 part) { return part
 // This node's own memory: only ever added to, except that whole old parts of it go.
 class Journal {
  public:
-  Journal(const std::string& path, bool blank_ok, bool disk) : path_(path), disk_(disk) {
+  Journal(const std::string& path, bool blank_ok, bool disk) : path_(path), disk_(disk), bin_(path + "-gone-") {
     for (u64 n : journal_parts(path)) parts_.push_back(n);
     if (parts_.empty()) parts_.push_back(1);
     open(parts_.back(), 0);  // Whoever has the newest part has all of them.
@@ -77,8 +77,7 @@ class Journal {
     add(first);
   }
   void keep_parts(size_t n) {
-    for (; parts_.size() > std::max<size_t>(n, 1); parts_.pop_front())
-      if (unlink(journal_path(path_, parts_.front()).c_str()) && errno != ENOENT) fail("delete an old part of " + path_);
+    for (; parts_.size() > std::max<size_t>(n, 1); parts_.pop_front()) bin_.take(journal_path(path_, parts_.front()));
   }
   // After this the bytes survive the death of this program.
   void write_out() { write_all(fd_, waiting_, "journal"), waiting_.clear(); }
@@ -106,6 +105,7 @@ class Journal {
   }
   const std::string path_;
   const bool disk_;
+  Bin bin_;
   int fd_ = -1;
   std::deque<u64> parts_;
   bool unnamed_ = false;  // A power cut could still take the newest part with its name.

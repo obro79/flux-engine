@@ -200,6 +200,19 @@ BUGS = [
     ("a secret of 32 bits", MATCH, "(u64(std::random_device()()) << 32 | std::random_device()()) | 1;", "u64(std::random_device()()) | 1;"),
     ("no secret", MATCH, "(u64(std::random_device()()) << 32 | std::random_device()()) | 1;", "1;"),
     ("a short old question waits for ever", "venue_io.hpp", "if (have >= sizeof h.magic &&", "if (have >= sizeof h &&"),
+    (
+        "a heavy snapshot for each log file",
+        SNAP,
+        "if (!choice_.every) return true;",
+        "return true;",
+    ),
+    ("a heavy snapshot lets the log grow without end", SNAP, "std::min(weight_, choice_.log_most)", "weight_"),
+    (
+        "after a start the weight of the last snapshot is not known",
+        SNAP,
+        "    weight_ = from->venue.size() + from->repair.size();\n",
+        "",
+    ),
 ]
 
 
