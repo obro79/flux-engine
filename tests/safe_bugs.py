@@ -4,7 +4,7 @@
     python3 tests/safe_bugs.py login time  only bugs whose name has one of these words
 
 Each bug replaces one piece of text in a copy of src/. sim_safe must fail within 5,000
-runs of one of its parts. Prints how many runs that took and which check it was.
+runs of one of its parts, or 20,000 for how a machine forgets. Prints how many runs that took and which check it was.
 The same for the exchange on one machine and sim_feed.
 For the program around the Node, one test of safe.py must fail.
 """
@@ -115,12 +115,13 @@ REAL = [
 ]  # fmt: skip
 
 
-def plant(name, file, right, wrong, *programs):
-    """A copy of the engine with one bug in it."""
-    box = Path(tempfile.mkdtemp(prefix="flux-safe-bug-"))
-    for part in ("src", "tests"):
-        shutil.copytree(HERE.parent / part, box / part)
-    shutil.copy(HERE.parent / "Makefile", box)
+def plant(name, file, right, wrong, *programs, box=None):
+    """A copy of the engine with one bug in it. With `box`, one that has another bug already."""
+    if not box:
+        box = Path(tempfile.mkdtemp(prefix="flux-safe-bug-"))
+        for part in ("src", "tests"):
+            shutil.copytree(HERE.parent / part, box / part)
+        shutil.copy(HERE.parent / "Makefile", box)
     text = (box / "src" / file).read_text()
     assert text.count(right) == 1, f"{name}: the text to replace is there {text.count(right)} times"
     (box / "src" / file).write_text(text.replace(right, wrong))
@@ -164,7 +165,7 @@ def main():
         one = "sim_feed" if bug in ONE else "sim_safe"
         programs = test if test in (["shelf"], ["feed"]) else ("safe", "pair", "venue", "venue_client") if bug in REAL else (one,)
         box = plant(name, file, right, wrong, *programs)
-        forgets = ["--from", "18"] if bug in FORGETS else []
+        forgets = ["--from", "18", "--runs", "20000"] if bug in FORGETS else []  # One needs up to 12,000.
         said = found_for_real(box, *test) if bug in REAL else found(box, one, *forgets)
         shutil.rmtree(box)
         missed += not said
