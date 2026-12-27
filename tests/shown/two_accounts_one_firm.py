@@ -1,10 +1,14 @@
 """A setup file may give a firm one account. Between two setup files on one day it can get a second one.
 
-    python3 tests/two_accounts_one_firm.py
+    python3 tests/shown/two_accounts_one_firm.py
 
 ALPHA of FRMA offers 100 shares. Then the setup file changes: ALPHA is gone and ECHO, also of FRMA, is new. ECHO buys.
 NASDAQ-ORDERS.md says of AIQ `W` that orders of one firm do not trade with each other."""
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
 import nasdaq_trade as trade
 
 x = trade.Exchange(False, 1)
