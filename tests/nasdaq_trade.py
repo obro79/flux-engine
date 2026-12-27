@@ -22,6 +22,7 @@ lost, doubled and late on both lines. The clients are those of nasdaq_client.py,
 
 import argparse
 import collections
+import datetime
 import random
 import selectors
 import shutil
@@ -33,6 +34,7 @@ import sys
 import tempfile
 import threading
 import time
+import zoneinfo
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -158,10 +160,21 @@ def multicast(group, port):
     return s
 
 
+def not_at_midnight(minutes=6):
+    """A day of ours that begins shortly before midnight in New York goes on after it. Its times are then of 24 hours and more,
+    and our reader calls that odd. No exchange is open then, so a test waits until the new day is there."""
+    now = datetime.datetime.now(zoneinfo.ZoneInfo("America/New_York"))
+    left = 86_400 - (now.hour * 3600 + now.minute * 60 + now.second)
+    if left <= minutes * 60:
+        print(f"waits {left} s for midnight in New York", file=sys.stderr, flush=True)
+        time.sleep(left + 1)
+
+
 class Exchange:
     """The real programs: one `venue`, or two `safe` with a witness, and a nasdaq_gate beside each."""
 
     def __init__(self, two, seed, cut=0, loss=0.0, linger=10_000, options=("--file-mb", 16), gate_options=()):
+        not_at_midnight()
         self.dir = Path(tempfile.mkdtemp(prefix="flux-nasdaq-"))
         self.two, self.machines, self.linger = two, range(2 if two else 1), linger
         self.options, self.gate_options = options, gate_options
