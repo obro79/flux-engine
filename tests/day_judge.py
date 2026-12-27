@@ -44,19 +44,28 @@ def now():
 
 
 class Follower(safe_rig.Follower):
-    """Writes down each change when it has it, and whether it calls its prices good."""
+    """Writes down each change when it has it, and whether it calls its prices good. If this thread itself
+    stood still, it called nothing good meanwhile, and the last moment at which it did was when it looked
+    last. The C++ follower says the same (venue_client.cpp). Otherwise the exchange gets the blame."""
 
     def __init__(self, *ports):
         self.rows, self.noted, self.good, self.last = [SEEN.pack(now(), 0, 0, 0, 0, 0, 0, PICTURE, 0, 0, 0, 0)], 0, False, 1
+        self.looked, self.stand_still = now(), 0
         super().__init__(*ports)
 
     def drain(self, s):
+        if self.good and self.stand_still:
+            time.sleep(self.stand_still)
+            self.stand_still = 0
         n = super().drain(s)
         self.note()
         return n
 
     def note(self):
         t = now()
+        if self.good and t - self.looked > 20_000_000:
+            self.say(self.looked, False)
+        self.looked = t
         while self.noted + 1 in self.changes:
             self.noted += 1
             kind, side, self.last, _, price, qty, orders, stock, _, taken = venue.CHANGE.unpack(self.changes[self.noted])
@@ -64,8 +73,19 @@ class Follower(safe_rig.Follower):
         fresh = t - self.last_sent.get(self.session, 0) < 100_000_000
         good = fresh and self.noted == self.newest and self.last == 1
         if good != self.good:
-            self.good = good
-            self.rows.append(SEEN.pack(t, self.noted, 0, 0, 0, 0, 0, GOOD if good else NOT_GOOD, 0, 0, 0, 0))
+            self.say(t, good)
+
+    def hold_up(self, seconds):
+        """This thread alone stands still once, while prices change and it calls them good."""
+        end = time.monotonic() + 10
+        while self.noted < 1000:
+            assert time.monotonic() < end, "the follower heard of no prices"
+            time.sleep(0.001)
+        self.stand_still = seconds
+
+    def say(self, t, good):
+        self.good = good
+        self.rows.append(SEEN.pack(t, self.noted, 0, 0, 0, 0, 0, GOOD if good else NOT_GOOD, 0, 0, 0, 0))
 
     def end(self, path):
         """Once nothing new comes any more."""
@@ -210,15 +230,17 @@ def one_exchange(rnd, *options, one=True):
         follower = Follower([a, b], [repair])
 
         def trouble(run):
-            for _ in range(8):
+            follower.hold_up(0.3)
+            for n in range(8):
                 time.sleep(rnd.uniform(0.2, 0.6))
                 run.going()
-                if rnd.random() < 0.6:
+                # One is always a long freeze. After a kill it can be back in 40 ms, and that is no stop to the judge.
+                if n != 4 and rnd.random() < 0.6:
                     over = faults.kill("exchange", rig.venue, rig.kill)
                     rig.start()
                 else:
                     over = faults.freeze("exchange", rig.venue, lambda: rig.venue.send_signal(STOP))
-                    time.sleep(rnd.uniform(0.02, 0.3))
+                    time.sleep(rnd.uniform(0.1 if n == 4 else 0.02, 0.3))
                     rig.venue.send_signal(CONT)
                 over()
 
@@ -240,6 +262,7 @@ def two_machines(rnd, *options, one=True, day=None):
         follower = Follower(rig.lines, rig.repair)
 
         def trouble(run):
+            follower.hold_up(0.3)
             for _ in range(5):
                 time.sleep(rnd.uniform(0.2, 0.6))
                 leader = rig.led_agreed()
