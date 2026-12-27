@@ -60,6 +60,9 @@ python3 tests/nasdaq_forgets.py       # and a log that forgets, while gateways a
 python3 tests/nasdaq_attack.py        # and random orders and bytes, against another reading of the documents
 python3 tests/nasdaq_bytes.py         # and every byte of a day with kills, held against the documents once more
 python3 tests/nasdaq_found.py         # and what was once found in it, like a record that stopped both gateways for good
+make gateway                          # and gateways that are away for too long, in the dark, frozen or without a disk. 20 minutes
+make closely                          # what must not happen with two machines, seen from close by
+sudo make real-disk                   # a small disk that fills up, breaks and loses its power. Linux only
 make sim                              # thousands of random faults, repeatable from a seed
 make every-order                      # every order of events, for small cases of the failover rules. 3 minutes, 4 cores
 make fuzz                             # any bytes at all, wherever bytes come in from outside
@@ -74,7 +77,7 @@ make live                             # the engine and the exchange at work, on 
 ```
 
 These commands listen on 127.0.0.1 only. The tests are timed, so a very busy machine can fail them. Do not run them as root: a few checks need file permissions to count.
-CI runs all of them down to `nasdaq_day.py` on Linux (Intel and ARM) and macOS, but `make fuzz` and `make every-order` only on Linux, and `day_stage.py` in a short form. Some of the imitated power cuts are skipped on Linux.
+CI runs all of them down to `nasdaq_day.py` on Linux (Intel and ARM) and macOS, but `make fuzz`, `make every-order` and `make real-disk` only on Linux, and `day_stage.py` in a short form. Some of the imitated power cuts are skipped on Linux.
 It does not run the pages, the scripts that plant bugs, or those that measure speed ([how](TESTS-AND-SPEED.md#speed)).
 
 ## What it does not do

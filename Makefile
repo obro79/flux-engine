@@ -39,7 +39,7 @@ $(OUT)/%: tests/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp tests/
 $(OUT)/%: live/%.cpp $(wildcard src/*.hpp src/nasdaq/*.hpp src/day/*.hpp)
 	@mkdir -p $(OUT)
 	$(CXX) $(FLAGS) -Isrc $< -o $@
-TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node nasdaq_orders nasdaq_prices outside saved day_judge day_rules
+TESTS := unit threads crashes match feed snapshot snapshot_files shelf forget pair_node late_release snapshot_without_leaders nasdaq_orders nasdaq_prices outside saved day_judge day_rules
 HELPERS := pair_load pair_reader look nasdaq_mirror
 $(OUT)/day_judge: src/day/judge.cpp
 $(OUT)/saved: src/nasdaq_gate.cpp
@@ -68,6 +68,18 @@ nasdaq: $(OUT)/nasdaq_mirror
 # Whole made-up days in those formats, with kills, freezes and lost prices, judged with the logs and without them. About five minutes.
 nasdaq-day: all
 	python3 tests/nasdaq_day.py
+# The gateway beside an exchange that forgets: away for too long, with an empty disk, with damaged messages, in the dark. And lies
+# that fit together, told to the judge of a day. About 20 minutes. nasdaq_breaks.py has two floods more, which are not here.
+BREAKS := dark dark_kill dark_later slow_copy beside frozen one_chaos busy_disk
+gateway: all
+	bad=0; for t in judge_breaks.py joined.py away.py "breaks.py $(BREAKS)" long_day.py; do echo "== nasdaq_$$t"; python3 tests/nasdaq_$$t || bad=1; done; exit $$bad
+# Stories in which something must not happen, for one machine and for two. On Linux also with syncs held back, as in a power cut.
+closely: all
+	python3 tests/closely.py
+	if [ "$$(uname)" = Linux ]; then python3 tests/power_linux.py; fi
+# With a small disk of its own that fills up, breaks and loses its power. Linux, and only as root.
+real-disk: all
+	bad=0; for t in snapshot_disk.py "nasdaq_breaks.py real_dark full"; do echo "== $$t"; python3 tests/$$t || bad=1; done; exit $$bad
 demo: all
 	python3 demo/server.py
 # A made-up trading day on a page, for whoever wants to kill the exchange. SCENARIO=FILE plays another one.
@@ -82,4 +94,4 @@ clean:
 reference-match: $(OUT)/match $(OUT)/outside
 	python3 tests/reference_match.py 300000 1 $(OUT)/match
 	python3 tests/reference_outside.py 5000 40 $(OUT)/outside
-.PHONY: all tests check check-cpp reference-match tsan clean sim every-order sim-planted nasdaq nasdaq-day demo live fuzz day
+.PHONY: all tests check check-cpp reference-match tsan clean sim every-order sim-planted nasdaq nasdaq-day gateway closely real-disk demo live fuzz day
