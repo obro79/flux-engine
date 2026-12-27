@@ -6,7 +6,8 @@
 Each bug replaces one piece of text in a copy of src/. For the rules, sim_pair must
 fail within its own default number of runs. It is tried from three far apart first
 seeds, because one lucky seed proves little. pair_node, the second simulation with
-its fixed stories, is run once as well. One of the two must notice every time.
+its fixed stories, is run once as well. One of the two must notice every time. If neither
+does, late_release is asked: one exact story that random runs are too unlikely to meet.
 For the program around the rules, one test of pair.py must fail. That one works on
 real processes, sockets and files.
 
@@ -186,6 +187,11 @@ def make(box, *programs):
     )
 
 
+def last_words(ran):
+    """Of a program that ended by itself."""
+    return "crashed: " + (ran.stderr.split("what():")[1].splitlines()[0].strip() if "what():" in ran.stderr else f"exit {ran.returncode}")
+
+
 def runs_until_found(box, first, *options):
     """How many runs were needed by the first part of sim_pair that found it, and what it said."""
     with subprocess.Popen(
@@ -203,15 +209,19 @@ def runs_until_found(box, first, *options):
 
 
 def simulated(box):
-    make(box, "sim_pair", "pair_node")
+    make(box, "sim_pair", "pair_node", "late_release")
     tries = []
     while len(tries) < len(FIRST) and (not tries or tries[-1][0]):  # No need to miss it three times.
         tries.append(runs_until_found(box, FIRST[len(tries)]))
     node = subprocess.run([box / "build/pair_node"], capture_output=True, text=True, timeout=600)
     said = re.search(r"^FAIL (.*)", node.stdout, re.M)
     counts = " / ".join("never" if runs is None else f"{runs:,}" for runs, _ in tries)
-    found = tries[-1][0] or said
-    return found, f"sim_pair, runs: {counts}. {tries[0][1]}\n    pair_node: {said[1] if said else 'not found'}"
+    text = f"sim_pair, runs: {counts}. {tries[0][1]}\n    pair_node: {said[1] if said else 'not found'}"
+    if tries[-1][0] or said:
+        return True, text
+    late = subprocess.run([box / "build/late_release"], capture_output=True, text=True, timeout=60)  # A story too rare for both.
+    said = re.search(r"^FAIL (.*)", late.stdout, re.M)
+    return bool(late.returncode), f"{text}\n    late_release: {said[1] if said else last_words(late) if late.returncode else 'not found'}"
 
 
 def forgets(box):
@@ -219,7 +229,7 @@ def forgets(box):
     ran = subprocess.run([box / "build/forget"], capture_output=True, text=True, timeout=300)  # What stays for ever costs no record.
     if ran.returncode:
         said = re.search(r"^FAIL (.*)", ran.stdout, re.M)
-        return True, f"forget: {said[1] if said else 'crashed'}"
+        return True, f"forget: {said[1] if said else last_words(ran)}"
     tries = [runs_until_found(box, first, "--from", "18", "--runs", "20000", "--threads", "2") for first in FIRST[:2]]
     counts = " / ".join("never" if runs is None else f"{runs:,}" for runs, _ in tries)
     if all(runs for runs, _ in tries):
@@ -228,7 +238,7 @@ def forgets(box):
         ran = subprocess.run([box / "build" / other[0], *other[1:]], capture_output=True, text=True, timeout=900)
         if ran.returncode:
             said = re.search(r"^FAIL (.*)", ran.stdout, re.M) or re.search(r"^7[^:]*: (.*)", ran.stdout, re.M)
-            return True, f"sim_pair, runs: {counts}. {' '.join(other)}: {said[1] if said else 'crashed'}"
+            return True, f"sim_pair, runs: {counts}. {' '.join(other)}: {said[1] if said else last_words(ran)}"
     return False, f"sim_pair, runs: {counts}. NOT FOUND"
 
 
