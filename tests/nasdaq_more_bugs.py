@@ -38,7 +38,7 @@ LIVE = [
     ("gap", "ends when the log can not be read on", MAIN, 'throw StartAgain{"the log can not be read on from here"};', "throw;"),
     ("saves", "a new gateway does not wait for the copy that is still saving", MAIN, "if (tries == 100 || stopping) throw;", "throw;"),
     ("saves", "the copy that saves keeps our sockets open", MAIN, "for (int fd : sockets) close(fd);", "(void)sockets;"),
-    ("room", "a single exchange keeps no old log for a gateway", SNAP, "if (logs) delete_logs(dir, name, std::min(kept[0].file, read), keep, step);", "if (logs) (void)keep, delete_logs(dir, name, std::min(kept[0].file, read), 0, step);"),
+    ("room", "a single exchange keeps no old log for a gateway", SNAP, "if (logs) delete_logs(dir, name, std::min(kept[0].file, read), keep, [&]", "if (logs) (void)keep, delete_logs(dir, name, std::min(kept[0].file, read), 0, [&]"),
     ("room", "a single exchange keeps all of the old log", SNAP, "    if (bytes <= keep) return;\n", "    if (keep || bytes <= keep) return;\n"),
     ("shelf", "a machine of two keeps all of the old log", SAFE_FILES, "if (file != ~u64(0)) snapshot::delete_logs", "if (false) snapshot::delete_logs"),
     ("saved", "the folder is not synced after a state has its name", FILES, 'put_in_place(unnamed, path(seq)), step_("named");', 'std::filesystem::rename(unnamed, path(seq)), step_("named");'),
@@ -51,7 +51,7 @@ LIVE = [
     ("saved", "waits for ever for another gateway that hangs", MAIN, "setsockopt(link.fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof patience)", "(void)patience"),
     ("saved", "asks again on a line that has failed", MAIN, "if (!fine) link = Socket(), in.clear();", "if (!fine) in.clear();"),
     ("saved", "believes any size that the other gateway names", MAIN, "fine = h.size <= nasdaq::kPiece;", "fine = true;"),
-    ("saved", "a line that hangs keeps the other gateway out", MAIN, "const int fd = door.fd < 0 ? -1", "const int fd = door.fd < 0 || link.fd >= 0 ? -1"),
+    ("saved", "a line that hangs keeps the other gateway out", MAIN, "const int fd = knocks ? accept", "const int fd = knocks && link.fd < 0 ? accept"),
     ("saved", "the end of a question is lost if it comes in two parts", MAIN, "bool fine = pull(link.fd, [&](std::string_view m) { in += m; });", "bool fine = pull(link.fd, [&](std::string_view m) { in = m; });"),
     ("saved", "an unfinished state from before is mixed into the next", FILES, "const File f(unnamed, O_RDWR | O_CREAT | O_TRUNC);", "const File f(unnamed, O_RDWR | O_CREAT);"),
     ("saved", "gives the state of no use again when a newer one is wanted", SAVED, "if (!q.state && h.state <= q.newer_than)", "if (!q.state && h.state < q.newer_than)"),
@@ -76,9 +76,8 @@ def said(ran):
 def joined(who, box):
     """Asks only the test that has to notice."""
     if who in ("saved", "shelf"):
-        ran = subprocess.run([box / "build" / who], capture_output=True, text=True, timeout=300)
-        bad = [x for x in ran.stdout.splitlines() if not x.startswith("ok ")] or [ran.stderr.strip()[-200:]]
-        return ran.returncode and f"{who}: {bad[0]}"
+        says = nasdaq_bugs.noticed(box, who)
+        return says and f"{who}: {says}"
     ran = subprocess.run([sys.executable, "-B", box / "tests/nasdaq_joined.py", who], capture_output=True, text=True, env={**os.environ, "TMPDIR": str(box)}, timeout=600)
     return ran.returncode and f"nasdaq_joined.py {who}: {said(ran)}"
 

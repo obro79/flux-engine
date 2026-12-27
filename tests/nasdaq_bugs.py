@@ -115,6 +115,20 @@ def plant(programs, name, file, right, wrong):
     return box
 
 
+def complaints(program):
+    """What one of the quick tests says is wrong."""
+    ran = subprocess.run([program], capture_output=True, text=True, timeout=600)
+    bad = [x for x in ran.stdout.splitlines() if x.strip() and not x.startswith("ok ")]
+    return ran.returncode and (bad or [ran.stderr.strip()[-200:] or f"it ended with {ran.returncode}"]) or []
+
+
+def noticed(box, name):
+    """What it says only with the bug. A fault of the gateway that is not mended yet makes it fail without any bug, and then
+    everything here would count as noticed."""
+    known = complaints(HERE.parent / "build" / name)
+    return next((x for x in complaints(box / "build" / name) if x not in known), None)
+
+
 def found(box):
     if (box / "build/nasdaq_gate").exists():
         test = ["nasdaq_forgets.py", "steps", "away", "new_disk", "damaged"] if (box / "build/safe").exists() else ["nasdaq_attack.py", "--seed", "3", "truth", "edges", "logins", "crowd"]
@@ -123,10 +137,12 @@ def found(box):
         said = [x.strip() for x in ran.stderr.splitlines() if re.match(r"\w+(Error|Exception)\b", x) or x.lstrip().startswith("assert ")]
         return f"{test[0]} {len(re.findall('^ok', ran.stdout, re.M)) + 1}: {said[-1][:120]}" if ran.returncode else None
     trace = [sys.executable, "-B", box / "tests/reference_outside.py", "3000", "40", box / "build/outside"]
-    for name, how in ("outside", [box / "build/outside"]), ("saved", [box / "build/saved"]), ("reference_outside.py", trace):  # The quick ones first.
-        ran = subprocess.run(how, capture_output=True, text=True)
-        if ran.returncode:
-            return f"{name}: {(ran.stdout + ran.stderr).strip().splitlines()[-1][:120]}"
+    for name in ("outside", "saved"):  # The quick ones first.
+        if says := noticed(box, name):
+            return f"{name}: {says[:120]}"
+    ran = subprocess.run(trace, capture_output=True, text=True)
+    if ran.returncode:
+        return f"reference_outside.py: {(ran.stdout + ran.stderr).strip().splitlines()[-1][:120]}"
     with subprocess.Popen(
         [box / "build/sim_nasdaq", "--runs", "1000", "--threads", "2"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     ) as p:

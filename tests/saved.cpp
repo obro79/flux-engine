@@ -323,6 +323,23 @@ void from_the_other() {
   }
   printf("ok   a gateway that is too far behind gets all from the other one, and only what it lacks\n");
 }
+// The state of the other one is ahead of our log for so long that a newer one was asked for. There is none, and later this
+// one is just right. This fails until Finder asks for it again. So it is the last one here, or the others would not run.
+void right_later() {
+  seed = 5;
+  Day day(seed, 900);
+  PretendDisk mine, theirs;
+  Gateway other(theirs, {});
+  other.follow(day, 800), other.save();
+  Log log{600, 700};
+  i64 now = 1;
+  Finder f(mine, [&](const Place& p) { return log.has(p); }, true, false);
+  CHECK(!find(f, now, &other, 3000));
+  log.end = 800;
+  const auto b = find(f, now, &other, 3000);
+  CHECK(b && b->at.seq == 800);
+  printf("ok   a state that was too new for some seconds is taken when the log has it\n");
+}
 // The state of the other one can be ahead of our log for a moment. And its messages can be damaged too.
 void not_yet() {
   seed = 5;
@@ -336,13 +353,6 @@ void not_yet() {
   CHECK(!find(f, now, &other, 100));
   log.end = 800;
   CHECK(find(f, now, &other, 10)->at.seq == 800);
-  // It is ahead for so long that a newer one was asked for. There is none, and later this one is just right.
-  mine = {}, log.end = 700;
-  Finder late(mine, [&](const Place& p) { return log.has(p); }, true, false);
-  CHECK(!find(late, now, &other, 3000));
-  log.end = 800;
-  const auto now_right = find(late, now, &other, 3000);
-  CHECK(now_right && now_right->at.seq == 800);
   mine = {}, theirs.messages[50] ^= 1;
   Finder g(mine, [&](const Place& p) { return log.has(p); }, true, false);
   CHECK(!find(g, now, &other, 3000) && g.complaint == "the other gateway has damaged messages" && mine.kept.empty());
@@ -692,10 +702,15 @@ void asks_the_other() {
   // Whoever is asked.
   Giver giver;
   giver.door = std::move(door), fcntl(giver.door.fd, F_SETFL, O_NONBLOCK);
+  auto look = [&] {  // As the program does: it asks first who has something to say.
+    pollfd p[2] = {{giver.door.fd, POLLIN, 0}, {giver.link.fd, short(giver.out.empty() ? POLLIN : POLLOUT), 0}};
+    CHECK(poll(p, 2, 0) >= 0);
+    giver.look(disk, 900, p[0].revents, p[1].revents);
+  };
   auto call = [&] {
     Socket s(open_link(port, false));
     CHECK(s.fd >= 0);
-    giver.look(disk, 900);
+    look();
     return s;
   };
   // What comes until there are so many bytes, or until the line is dead.
@@ -703,7 +718,7 @@ void asks_the_other() {
     std::string in;
     char b[5000];
     for (int idle = 0; in.size() < bytes && idle < 200;) {
-      giver.look(disk, 900);
+      look();
       const ssize_t n = recv(s.fd, b, sizeof b, 0);
       if (!n) return in + "HANGS UP";
       if (n > 0) in.append(b, size_t(n)), idle = 0;
@@ -712,7 +727,7 @@ void asks_the_other() {
     return in;
   };
   const Socket hung = call();
-  write_all(hung.fd, bytes(messages).substr(0, 10), "a socket"), giver.look(disk, 900);
+  write_all(hung.fd, bytes(messages).substr(0, 10), "a socket"), look();
   const Socket next = call();  // The other machine is back. It never hung up before.
   write_all(next.fd, bytes(messages).substr(0, 7), "a socket");
   CHECK(hears(next, 1).empty());
@@ -735,5 +750,6 @@ void asks_the_other() {
 
 int main() {
   streams(), goes_on(), own_ways(), from_the_other(), not_yet(), newer_ones_of_ours(), files(), orders_in_a_state(), saver(), looks_in_the_log(), asks_the_other();
+  right_later();
   return 0;
 }
