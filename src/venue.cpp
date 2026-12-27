@@ -14,14 +14,14 @@ namespace {
 struct Real : World {
   Door door;
   LogWriter& log;
-  int port_a, port_b, udp = multicast_sender();
+  PriceLines prices;
   i64 alarm = 0, sync_ns, saved = 0;
-  u64 logged = 0, unsent = 0;
+  u64 logged = 0;
   // For the crash tests: die by SIGKILL at an exact point, from the Nth command on.
   std::string die_at;
   u64 die_on = 0;
 
-  Real(int port, LogWriter& l, int a, int b, i64 sync) : door(port, command_size, false), log(l), port_a(a), port_b(b), sync_ns(sync) {}
+  Real(int port, LogWriter& l, int a, int b, i64 sync) : door(port, command_size, false), log(l), prices(a, b), sync_ns(sync) {}
   void die(const char* point) {
     if (die_on && logged >= die_on && die_at == point) kill(getpid(), SIGKILL);
   }
@@ -51,9 +51,7 @@ struct Real : World {
   void send(NodeId to, std::string_view m) override {
     if (to != kLineA && to != kLineB) return door.send(to, m);
     if (to == kLineA) door.flush();  // Answers to traders are ahead of this in line.
-    auto at = group(int(to - kLineA), to == kLineA ? port_a : port_b);
-    // A full buffer loses the packet, exactly as a network would. Repair covers it.
-    if (sendto(udp, m.data(), m.size(), 0, reinterpret_cast<sockaddr*>(&at), sizeof at) < 0) unsent++;
+    prices.send(int(to - kLineA), m);
   }
 };
 
@@ -198,7 +196,7 @@ int main(int argc, char** argv) try {
   }
   world.flush();
   printf("{\"commands\":%llu,\"changes\":%llu,\"unsent\":%llu,\"kicked\":%llu}\n", (unsigned long long)world.logged, (unsigned long long)venue.changes(),
-         (unsigned long long)world.unsent, (unsigned long long)world.door.kicked);
+         (unsigned long long)world.prices.unsent, (unsigned long long)world.door.kicked);
   return 0;
 } catch (const std::exception& e) {
   fprintf(stderr, "venue: %s\n", e.what());

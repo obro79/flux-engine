@@ -41,13 +41,11 @@ namespace {
 struct Real : pair::Outside {
   Door door;
   Shelf shelf;
-  int port_a, port_b, udp = multicast_sender();
+  PriceLines prices;
   i64 due = 0;
-  u64 unsent = 0;
 
   Real(NodeId me, pair::Journal& journal, const Args& a)
-      : Outside(me, journal, a.str("listen"), a.str("peers")), door(int(a.num("port")), command_size, false), shelf(a.str("dir"), u64(a.num("keep-mb")) << 20), port_a(int(a.num("feed-port-a"))), port_b(int(a.num("feed-port-b"))) {}
-  ~Real() { close(udp); }
+      : Outside(me, journal, a.str("listen"), a.str("peers")), door(int(a.num("port")), command_size, false), shelf(a.str("dir"), u64(a.num("keep-mb")) << 20), prices(int(a.num("feed-port-a")), int(a.num("feed-port-b"))) {}
   void keep(u64 seq, std::string_view whole) override { shelf.keep(seq, whole); }
   std::string kept(u64 seq, size_t from, size_t most) override { return shelf.kept(seq, from, most); }
   void keep_only(const std::vector<u64>& needed) override { shelf.keep_only(needed); }
@@ -60,9 +58,7 @@ struct Real : pair::Outside {
     if (to >= kExchange && to <= kExchange + pair::kWitness) return Outside::send(to - kExchange, m);
     if (to != kLineA && to != kLineB) return door.send(to, m);
     if (to == kLineA) door.flush();  // Answers to traders are ahead of this in line.
-    auto at = group(int(to - kLineA), to == kLineA ? port_a : port_b);
-    // A full buffer loses the packet, exactly as a network would. Repair covers it.
-    if (sendto(udp, m.data(), m.size(), 0, reinterpret_cast<sockaddr*>(&at), sizeof at) < 0) unsent++;
+    prices.send(int(to - kLineA), m);
   }
 };
 // Outside knows the three nodes as 0 to 2. The exchange knows them as kExchange and up.

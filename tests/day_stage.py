@@ -311,7 +311,11 @@ def slow():
     healed = runs.HEALED
     try:
         runs.HEALED = 0  # So the second of patience that is left is less than this day takes.
-        result, said = play("", head=HEAD.replace("14 s", "600 s").replace("speed 1", "speed 1000"))
+        with tempfile.TemporaryDirectory() as folder:
+            # Ten minutes in 0.6 s. The day of one stock has 0.9 million orders then, and that was too little once the
+            # exchange took a million in a second. This one has 2.3 million.
+            many = busy_open.busy_open(Path(folder) / "many", 3, to=600, stocks=300, standing=6000, scale=0.2)
+            result, said = play("", head=HEAD.replace("made-up, seed 3, 14 s", f"file {many.path}").replace("speed 1", "speed 1000"))
     finally:
         runs.HEALED = healed
     speed, used = result["speed"], result["used"]

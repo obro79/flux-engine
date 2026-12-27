@@ -27,7 +27,7 @@ inline sockaddr_in group(int line, int port) {  // The A line and the B line are
   a.sin_addr.s_addr = htonl(0xEFC00701 + u32(line));  // 239.192.7.1 and 239.192.7.2, kept for private use.
   return a;
 }
-inline int multicast_sender() {
+inline int multicast_sender(int line, int port) {
   int fd = socket(AF_INET, SOCK_DGRAM, 0), size = 4 << 20;
   in_addr on{htonl(INADDR_LOOPBACK)};
   u8 far = 0, loop = 1;
@@ -36,8 +36,26 @@ inline int multicast_sender() {
     fail("open multicast");
   setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size);
   fcntl(fd, F_SETFL, O_NONBLOCK);
+  const auto to = group(line, port);
+  if (connect(fd, reinterpret_cast<const sockaddr*>(&to), sizeof to)) fail("open multicast");
   return fd;
 }
+// Every price packet goes out twice. Each line has a socket of its own, with one receiver for good: a socket that
+// is told another one for each packet has to find the way there each time, and on macOS that took 20 us and not 3.
+// In the made-up open of day/busy_open.py, flat out, it was a third of all that the leader did.
+class PriceLines {
+  int fd_[2];
+
+ public:
+  u64 unsent = 0;
+  PriceLines(int port_a, int port_b) : fd_{multicast_sender(0, port_a), multicast_sender(1, port_b)} {}
+  PriceLines(const PriceLines&) = delete;
+  ~PriceLines() { close(fd_[0]), close(fd_[1]); }
+  // A full buffer loses the packet, exactly as a network would. Repair covers it.
+  void send(int line, std::string_view m) {
+    if (::send(fd_[line], m.data(), m.size(), 0) < 0) unsent++;
+  }
+};
 inline int multicast_receiver(int line, int port) {
   int fd = socket(AF_INET, SOCK_DGRAM, 0), one = 1, size = 4 << 20;
   setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
