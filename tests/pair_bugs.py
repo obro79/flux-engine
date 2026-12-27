@@ -129,6 +129,17 @@ FORGETS = [
     ("two leaders of one term look the same", LOG, "last(), sum_at(last()), 0}", "last(), 0, 0}"),
     ("a new part of the storage does not say who led before it", RULES, "    const auto reigns = log_.reigns_to(seq);\n    std::string all", "    const std::vector<Reign> reigns;\n    std::string all"),
     ("a leader whose records were dropped still counts", LOG, "    while (!reigns_.empty() && reigns_.back().first > last()) reigns_.pop_back();\n", ""),
+    ("a leader whose first record is dropped still counts", LOG, "reigns_.back().first > last()) reigns_.pop_back();", "reigns_.back().first > last() + 1) reigns_.pop_back();"),
+    ("of the leaders whose records were dropped only one goes", LOG, "    while (!reigns_.empty() && reigns_.back().first > last())", "    if (!reigns_.empty() && reigns_.back().first > last())"),
+    ("a leader goes whose last record stays", LOG, "reigns_.back().first > last()) reigns_.pop_back();", "reigns_.back().first >= last()) reigns_.pop_back();"),
+    ("a leader is known by the record before its first", LOG, "last(), sum_at(last()), 0}", "last(), sum_at(last() - 1), 0}"),
+    ("a new part of the storage names leaders that came later", RULES, "    const auto reigns = log_.reigns_to(seq);\n    std::string all", "    const auto reigns = log_.reigns_to(last());\n    std::string all"),
+    ("a snapshot is compared with what was not released", RULES, "log_.same_to(std::min(released_, m.seq), reigns)", "log_.same_to(std::min(last(), m.seq), reigns)"),
+    ("the last released record is not compared with a snapshot", RULES, "log_.same_to(std::min(released_, m.seq), reigns)", "log_.same_to(std::min(released_ - !!released_, m.seq), reigns)"),
+    ("does not know that what a part of the storage begins with was released", RULES, "    released_ = p.seq;  // A part never", "    // A part never"),
+    ("the clients' numbers at a snapshot are one record too old", LOG, "for (u64 i = begin_ + 1; i <= seq; i++) then", "for (u64 i = begin_ + 1; i < seq; i++) then"),
+    ("the clients' numbers at a snapshot are one record too new", LOG, "for (u64 i = last(); i > seq; i--) then", "for (u64 i = last(); i > seq + 1; i--) then"),
+    ("after a snapshot the clients' numbers at its end are not known", LOG, "    begin_newest_ = newest_;\n", ""),
     ("does not say that other records are in the place of forgotten ones", RULES, "    if (!reply.yes && m.seq < log_.begin()) throw", "    if (false) throw"),
 ]  # fmt: skip
 

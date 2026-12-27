@@ -50,6 +50,61 @@ struct Copy : Pair {
   std::vector<pair::Entry> past;
   std::vector<pair::Entry>& log;  // Its released log, from record 1. A kill takes nothing of that.
   std::string wrong;
+  // What it stores and sends passes through here. A list that is wrong shows much later, and only if it
+  // meets a right one. So each is compared at once with what the released records say.
+  struct Checked : World {
+    Copy& copy;
+    World& w;
+    Checked(Copy& c, World& real) : copy(c), w(real) {}
+    i64 now() override { return w.now(); }
+    void send(NodeId to, std::string_view m) override {
+      Msg h;
+      memcpy(&h, m.data(), sizeof h);
+      if (h.kind == Say::Snapshot) {
+        m.remove_prefix(sizeof h);
+        const auto p = pair::take<pair::Piece>(m);
+        if (!p.from) copy.check_lists(p.seal.seq, p.seal.clients, p.seal.reigns, p.seal.log, m);
+        m = {m.data() - sizeof p - sizeof h, m.size() + sizeof p + sizeof h};
+      }
+      w.send(to, m);
+    }
+    void wake_at(i64 t) override { w.wake_at(t); }
+    void append(std::string_view r) override { w.append(r); }
+    void flush() override { w.flush(); }
+    void append_part(std::string_view first) override {
+      pair::each_stored(first, [&](u64 what, std::string_view body) {
+        if (what != pair::kPart) return;
+        const auto p = pair::take<pair::Part>(body);
+        copy.check_lists(p.seq, p.clients, p.reigns, p.log, body);
+      });
+      w.append_part(first);
+    }
+    void keep_parts(size_t n) override { w.keep_parts(n); }
+    void keep(u64 seq, std::string_view whole) override { w.keep(seq, whole); }
+    std::string kept(u64 seq, size_t from, size_t many) override { return w.kept(seq, from, many); }
+    void keep_only(const std::vector<u64>& all) override { w.keep_only(all); }
+  };
+  // The clients' last numbers, who led, and the running checksum, at record `seq`. A snapshot that just came
+  // is not among our records yet. Its lists were checked where they came from.
+  void check_lists(u64 seq, u32 clients, u32 reigns, u32 log_sum, std::string_view body) {
+    if (wrong.empty()) catch_up();
+    if (seq > past.size()) return;
+    std::map<NodeId, u64> newest;
+    std::vector<pair::Reign> led;
+    u32 sum = 0;
+    for (u64 i = 0; i < seq; i++) {
+      const auto& e = past[i];
+      const pair::EntryHead h{e.term, e.n, e.client, u32(e.data.size())};
+      sum = crc32(e.data.data(), e.data.size(), crc32(&h, sizeof h, sum));
+      newest[e.client] = e.n;
+      if (led.empty() || led.back().term != e.term) led.push_back({e.term, i + 1, sum, 0});
+    }
+    std::map<NodeId, u64> said;
+    for (auto& c : pair::take_list<pair::Newest>(body, clients)) said[c.client] = c.n;
+    if (said != newest) wrong = "a list of the clients' last numbers is wrong";
+    if (pair::take_list<pair::Reign>(body, reigns) != led) wrong = "a list of who led is wrong";
+    if (sum != log_sum) wrong = "the checksum of the log is wrong";
+  }
   Copy(NodeId i, const pair::Config& c, u64 e, u64 s, int& g, const bool& f, std::vector<pair::Entry>& l) : Pair(i, c), forgot(f), every(e), seed(s), good(g), log(l) {}
   static bool same(const pair::Entry& a, const pair::Entry& b) { return a.term == b.term && a.n == b.n && a.client == b.client && a.data == b.data; }
   void start(World& w, std::string_view stored) override {
@@ -74,8 +129,9 @@ struct Copy : Pair {
     log.resize(end);
     known_released(end);
   }
-  void receive(World& w, NodeId from, std::string_view m) override {
+  void receive(World& real, NodeId from, std::string_view m) override {
     if (stopped) return;
+    Checked w(*this, real);
     try {
       Pair::receive(w, from, m), after(w);
     } catch (const StartAgain&) {
@@ -86,7 +142,8 @@ struct Copy : Pair {
       stopped = true, loud++;
     }
   }
-  void wake(World& w) override {
+  void wake(World& real) override {
+    Checked w(*this, real);
     if (!stopped) Pair::wake(w), after(w);
   }
   void catch_up() {
