@@ -202,9 +202,15 @@ def asked(a):
                 data += answer(question(state, 0, len(data)))[2]
             file = w.streams(0) / f"state-{state:020}"
             assert data == file.read_bytes(), "the other gateway gets another state than there is"
-            was = file.stat().st_ino
-            time.sleep(0.5)
-            assert file.stat().st_ino == was, "it saves again and again although nobody asked again"
+            # We asked more than once while the first was made, so there can be a second of the same record. Then no more.
+            seen = [(file.stat().st_ino, time.monotonic())]
+
+            def rests():
+                if (now := file.stat().st_ino) != seen[-1][0]:
+                    seen.append((now, time.monotonic()))
+                return time.monotonic() - seen[-1][1] > 1
+
+            within(10, "it saves again and again although nobody asked again. Times so far:", rests, lambda: str(len(seen)))
             trade(w, bots, 40)
             settle(w, bots)
             newer = within(10, "it makes no state that is newer than the one that was of no use", lambda: (got := answer(question(0, state)))[2] and got)[0]

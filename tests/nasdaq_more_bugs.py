@@ -38,7 +38,7 @@ LIVE = [
     ("gap", "ends when the log can not be read on", MAIN, 'throw StartAgain{"the log can not be read on from here"};', "throw;"),
     ("saves", "a new gateway does not wait for the copy that is still saving", MAIN, "if (tries == 100 || stopping) throw;", "throw;"),
     ("saves", "the copy that saves keeps our sockets open", MAIN, "for (int fd : sockets) close(fd);", "(void)sockets;"),
-    ("room", "a single exchange keeps no old log for a gateway", SNAP, "if (logs) delete_logs(dir, name, std::min(kept[0].file, read), keep, step);", "if (logs) (void)keep, delete_logs(dir, name, std::min(kept[0].file, read), 0, step);"),
+    ("room", "a single exchange keeps no old log for a gateway", SNAP, "if (logs) delete_logs(dir, name, std::min(kept[0].file, read), keep,", "if (logs) (void)keep, delete_logs(dir, name, std::min(kept[0].file, read), 0,"),
     ("room", "a single exchange keeps all of the old log", SNAP, "    if (bytes <= keep) return;\n", "    if (keep || bytes <= keep) return;\n"),
     ("shelf", "a machine of two keeps all of the old log", SAFE_FILES, "if (file != ~u64(0)) snapshot::delete_logs", "if (false) snapshot::delete_logs"),
     ("saved", "the folder is not synced after a state has its name", FILES, 'put_in_place(unnamed, path(seq)), step_("named");', 'std::filesystem::rename(unnamed, path(seq)), step_("named");'),
