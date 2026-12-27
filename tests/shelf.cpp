@@ -173,6 +173,28 @@ int main() try {
   for (auto& e : std::filesystem::directory_iterator(h.dir)) halves += e.path().extension() == ".new";
   expect(!halves, "half a snapshot does not stay after a start");
 
+  // Another thread deletes, but the name is free at once. So a new file under it must not go with the old one.
+  Folder b;
+  auto left = [&] {
+    std::set<std::string> all;
+    for (auto& e : std::filesystem::directory_iterator(b.dir)) all.insert(e.path().filename().string());
+    return all;
+  };
+  b.write(b.dir + "/R-gone-1", "a killed program left this");
+  bool stays = left().size() == 1;
+  {
+    Bin bin(b.dir + "/R-gone-");
+    stays &= left().empty();
+    for (int i = 0; i < 300; i++) {
+      b.write(b.dir + "/same", std::to_string(i));
+      bin.take(b.dir + "/same");
+      stays &= !left().contains("same");
+    }
+    b.write(b.dir + "/same", "new");
+    bin.take(b.dir + "/not there");
+  }
+  expect(stays && left() == std::set<std::string>{"same"}, "what is deleted is gone at once, all of it in the end, and nothing else");
+
   // A machine that comes back again and again, and each time its released log is another one.
   Folder old;
   for (int n = 1; n <= 40; n++) {

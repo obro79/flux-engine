@@ -13,6 +13,7 @@ namespace flux {
 class Shelf {
   const std::string dir_;
   const u64 most_;  // Bytes of R to keep that only outside readers need.
+  Bin bin_;
   std::unique_ptr<File> file_;
   u64 open_ = 0;  // Which one that is.
 
@@ -26,7 +27,7 @@ class Shelf {
 
  public:
   // Nobody else writes here yet, so what is not finished is from a program that was killed.
-  Shelf(const std::string& dir, u64 most) : dir_(dir), most_(most) {
+  Shelf(const std::string& dir, u64 most) : dir_(dir), most_(most), bin_(dir + "/R-gone-") {
     std::vector<std::filesystem::path> halves;
     for (auto& e : std::filesystem::directory_iterator(dir))
       if (e.path().filename().string().ends_with(".snapshot.new")) halves.push_back(e.path());
@@ -70,7 +71,7 @@ class Shelf {
     for (u64 seq : snapshot::all(dir_, 'R')) {
       Place at;
       if (std::find(needed.begin(), needed.end(), seq) == needed.end()) {
-        if (seq < newest) std::filesystem::remove(path(seq));
+        if (seq < newest) bin_.take(path(seq));
       } else if (place_in(kept(seq, 0, 256), at)) {
         file = std::min(file, at.file);
       }
@@ -89,7 +90,7 @@ class Shelf {
     for (u64 n : old) {
       if (bytes <= most_) return;
       bytes -= std::filesystem::file_size(log_path(dir_, 'R', n));
-      std::filesystem::remove(log_path(dir_, 'R', n));
+      bin_.take(log_path(dir_, 'R', n));
     }
   }
 };
