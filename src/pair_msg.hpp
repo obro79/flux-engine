@@ -186,9 +186,14 @@ struct Part {
   u32 log, clients, seals, reigns;
 };
 
+inline void stored_form(std::string& out, u64 what, std::string_view first, std::string_view rest) {  // The two are one body.
+  const StoredHead h{u32(first.size() + rest.size()), crc32(rest.data(), rest.size(), crc32(first.data(), first.size(), crc32(&what, 8))), what};
+  out.assign(bytes_of(h)).append(first).append(rest);
+}
 inline std::string stored_form(u64 what, std::string_view body) {
-  StoredHead h{u32(body.size()), crc32(body.data(), body.size(), crc32(&what, 8)), what};
-  return std::string(bytes_of(h)).append(body);
+  std::string out;
+  stored_form(out, what, body, {});
+  return out;
 }
 // Calls f(what, body) for each whole piece, and says how many bytes those were.
 // Pieces after the first bad place are not looked at.

@@ -121,10 +121,15 @@ class SafeVenue : public VenueNode {
   SafeVenue(NodeId me, pair::Config config, u32 orders = kMaxOrders, u64 at_once = 10'000, u64 reports = ~u64(0)) : VenueNode(orders, reports), pair_(me, config), at_once_(at_once) {}
 
   // Records are stored as a recorder stores them, so whatever reads a log can read ours.
-  static std::string stored(const Command& c) {
+  struct Stored {
     Rec r{};
-    r.len = sizeof c, r.kind = Frame, r.t = c.t;
-    return std::string(bytes(r)).append(bytes(c));
+    Command c;
+    operator std::string_view() const { return bytes(*this); }
+  };
+  static Stored stored(const Command& c) {
+    Stored s{{}, c};
+    s.r.len = sizeof c, s.r.kind = Frame, s.r.t = c.t;
+    return s;
   }
   Command command(u64 seq) const {
     Command c;

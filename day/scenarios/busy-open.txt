@@ -1,0 +1,7 @@
+# The first minutes of thousands of stocks at ten times their speed: more orders than the exchange can take in
+# the first moment, so a queue forms, and the question is how fast it is gone. The file is made with
+#     python3 day/busy_open.py build/busy.tape
+tape     file build/busy.tape
+setup    two copies, memory
+speed    10
+allow    trading stops for 1 s

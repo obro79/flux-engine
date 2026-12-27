@@ -618,7 +618,9 @@ class Pair : public Node {
   // ---- Storage
   void put(World& w, const EntryHead& h, std::string_view data) {
     log_.add(h, data);
-    store(w, stored_form(last(), std::string(bytes_of(h)).append(data)));
+    static thread_local std::string piece;  // Used again for each record, so that it takes no new memory each time.
+    stored_form(piece, last(), bytes_of(h), data);
+    store(w, piece);
   }
   void store(World& w, const std::string& piece) { part_size_ += piece.size(), w.append(piece); }
   void save(World& w) {
@@ -644,7 +646,7 @@ class Pair : public Node {
     if (role_ == Leader) {
       bool work = !in_flight() && (durable_ < last() || can_stream(w));
       work |= can_give();
-      w.wake_at(work ? w.now() : next_beat_);
+      w.wake_at(work ? 0 : next_beat_);  // 0 is at once, and asks for no time.
     } else if (me_ != kWitness) {
       w.wake_at(patience_);
     }

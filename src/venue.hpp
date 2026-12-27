@@ -190,7 +190,7 @@ class VenueNode : public Node {
     apply(c, true);
     Trader& t = trader_[c.trader];
     if (t.asks && c.t == t.login) VenueNode::receive(w, std::exchange(t.asks, 0), bytes(c));  // Its login can be answered now.
-    w.wake_at(w.now());
+    w.wake_at(0);  // At once. To ask what time it is for each order was a twentieth of all the work.
   }
   // No two commands have the same time, and a later one always has a higher time,
   // also when a machine with a slower clock takes over. Sessions rely on that:
