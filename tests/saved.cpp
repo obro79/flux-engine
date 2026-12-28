@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -30,16 +31,29 @@ inline void note_sync(int fd) {
   const std::lock_guard alone(one);
   synced.push_back(S_ISDIR(s.st_mode) ? "folder" : all.substr(all.rfind('/') + 1));
 }
+inline std::atomic<int> emptied = 0;  // So often the drive was asked to empty its cache.
 inline int noted_fsync(int fd) { return note_sync(fd), fsync(fd); }
 #define fsync noted_fsync
 #if defined(__APPLE__)
 template <class... Rest>
 int noted_fcntl(int fd, int what, Rest... rest) {
-  if (what == F_FULLFSYNC) note_sync(fd);
+  if (what == F_FULLFSYNC) note_sync(fd), emptied++;
   return fcntl(fd, what, rest...);
 }
 #define fcntl noted_fcntl
 #endif
+// A disk that takes a little at a time, or that lets this program wait and not its copies, or that has an error.
+inline std::atomic<int> disk_says = 0;
+constexpr int kWait = -1;
+inline const pid_t first_one = getpid();
+inline ssize_t fickle_pwrite(int fd, const void* p, size_t n, off_t at) {
+  while (disk_says == kWait && getpid() == first_one) usleep(100);
+  if (disk_says > 0) return errno = disk_says, -1;
+  static std::atomic<int> calls = 0;
+  if (++calls % 50 == 0) return errno = EINTR, -1;
+  return pwrite(fd, p, std::min<size_t>(n, 300'000), at);
+}
+#define pwrite fickle_pwrite
 
 #include "gate_day.hpp"
 #include "nasdaq/gate_files.hpp"
@@ -621,7 +635,7 @@ void files() {
   const int fd = ::open((d.path + "/messages").c_str(), O_RDWR);
   CHECK(pread(fd, &x, 1, 40) == 1);
   x ^= 4;
-  CHECK(pwrite(fd, &x, 1, 40) == 1);
+  CHECK(lseek(fd, 40, SEEK_SET) == 40 && write(fd, &x, 1) == 1);
   close(fd);
   Edge truth = truth_at(day, 900);
   int bad = 0;
@@ -994,8 +1008,150 @@ void behind() {
   printf("ok   messages that wait to be written can be read, a copy that saves writes them, and an error is told\n");
 }
 
+// While the disk takes nothing, everybody still gets what he asks for, and a copy of the program saves a whole state. The
+// thread owes all of it meanwhile. A disk that is full leaves no state that lacks something, and the program hears of it.
+void disk_that_waits() {
+  seed = 14;
+  Day day(seed, 1500);
+  Dir d;
+  alarm(60);  // Whoever waits for this disk here would do it for ever.
+  auto open = [&] { return std::make_unique<nasdaq::Folder>(d.path, [](const char*) {}); };
+  auto saves_in_a_copy = [](Gateway& g, int says) {
+    const pid_t child = fork();
+    if (!child) {
+      disk_says = says;
+      try {
+        g.save(), _exit(0);
+      } catch (const std::runtime_error&) {
+        _exit(3);
+      }
+    }
+    int how = 0;
+    CHECK(waitpid(child, &how, 0) == child && WIFEXITED(how));
+    return WEXITSTATUS(how);
+  };
+  auto from_disk = [&](u64 seq) {  // What another program finds there now.
+    const auto disk = open();
+    const std::string whole = disk->state(seq, 0, ~size_t(0));
+    CHECK(nasdaq::good_state(whole));
+    Gateway g(*disk, {*nasdaq::place_of(whole), whole});
+    Edge truth = truth_at(day, seq);
+    same(g.edge, truth);
+  };
+  {
+    const auto disk = open();
+    Gateway g(*disk, {});
+    disk_says = kWait;
+    g.follow(day, 900);
+    CHECK(std::filesystem::file_size(d.path + "/messages") == 0);
+    Edge truth = truth_at(day, 900);
+    same(g.edge, truth);
+    CHECK(saves_in_a_copy(g, kWait) == 0);
+    from_disk(900);
+    g.follow(day, 1200);
+    CHECK(saves_in_a_copy(g, ENOSPC) == 3 && disk->states() == std::vector<u64>{900});
+    disk_says = ENOSPC;
+    std::string why;
+    try {
+      g.save();
+    } catch (const std::runtime_error& e) {
+      why = e.what();
+    }
+    CHECK(why.ends_with(strerror(ENOSPC)) && disk->states() == std::vector<u64>{900});
+    // From now on everything says so, and does not go on as if nothing had happened.
+    for (int kind = 0; kind < 2; kind++) {
+      bool said = false;
+      try {
+        kind ? void(disk->read(0, 10)) : disk->write(1 << 30, "x");
+      } catch (const std::runtime_error&) {
+        said = true;
+      }
+      CHECK(said);
+    }
+  }
+  disk_says = 0;  // There is room again, and the next one goes on from the last whole state.
+  from_disk(900);
+  {
+    const auto disk = open();
+    const std::string whole = disk->state(900, 0, ~size_t(0));
+    Gateway g(*disk, {*nasdaq::place_of(whole), whole});
+    g.follow(day, 1500), g.save();
+  }
+  from_disk(1500);
+
+  // The same place twice, and both still wait. The later one counts. And what waits has an end.
+  const File nowhere("/dev/null", O_RDWR);
+  nasdaq::Behind w(nowhere.fd);
+  disk_says = kWait;
+  w.write(0, "old"), w.write(0, "new");
+  CHECK(w.find(0, 3) && *w.find(0, 3) == "new");
+  disk_says = 0, w.finish();
+  const std::string large(1 << 20, 'x');
+  for (int turn = 0; turn < 2; turn++) {
+    disk_says = kWait;
+    for (u64 n = 0; n < 256; n++) w.write(100 + (n << 20), large);
+    w.write(0, "x");
+    std::atomic<bool> let_go = false;
+    std::thread later([&] { usleep(200'000), let_go = true, disk_says = 0; });
+    w.write(0, "y");  // The memory is full. So this one waits until all is written.
+    CHECK(let_go);
+    later.join(), w.finish();
+  }
+  // A part of what waits is only in the file when the thread has written it. And the end of the program waits for the rest.
+  const File f(d.path + "/parts", O_RDWR | O_CREAT);
+  auto there = [&](off_t at, size_t size) {
+    std::string s(size, 0);
+    return s.substr(0, size_t(std::max<ssize_t>(pread(f.fd, s.data(), size, at), 0)));
+  };
+  {
+    nasdaq::Behind parts(f.fd);
+    auto soon = [&] { return disk_says = kWait, std::thread([] { usleep(200'000), disk_says = 0; }); };
+    std::thread one = soon();
+    parts.write(0, "hello");
+    CHECK(!parts.find(1, 3) && there(1, 3) == "ell");
+    one.join(), one = soon();
+    parts.write(5, "first"), parts.write(100, "second"), parts.write(50, "third"), one.detach();
+  }
+  CHECK(there(0, 10) == "hellofirst" && there(100, 6) == "second" && there(50, 5) == "third");
+  alarm(0);
+  printf("ok   while the disk takes nothing all can be read and saved, and one that is full is told and leaves no half state\n");
+}
+// What --store says about the cache of the drive.
+void stores() {
+  Dir d;
+  auto says = [&](std::vector<std::string> more) {
+    const pid_t child = fork();
+    if (!child) {
+      more.insert(more.begin(), {"nasdaq_gate", "--dir", d.path, "--setup", d.path + "/none"});
+      std::vector<char*> args;
+      for (auto& s : more) args.push_back(s.data());
+      const File quiet("/dev/null", O_RDWR);
+      dup2(quiet.fd, 2);
+      const int end = gate_main(int(args.size()), args.data());  // It ends because there is no setup.
+      _exit(end == 1 && std::filesystem::exists(d.path + "/streams/messages") ? 10 + forced : 0);
+    }
+    int how = 0;
+    CHECK(waitpid(child, &how, 0) == child && WIFEXITED(how));
+    return WEXITSTATUS(how);
+  };
+  CHECK(says({"--store", "dsik"}) == 0);  // Before anything is touched.
+  CHECK(says({}) == 11 && says({"--store", "disk"}) == 11 && says({"--store", "memory"}) == 10);
+  for (bool disk : {false, true}) {
+    forced = disk, synced.clear(), emptied = 0;
+    // The life before may have been one with --store memory, and what it left is then only in the cache of the drive.
+    nasdaq::Folder folder(d.path, [](const char*) {});
+    CHECK(synced == std::vector<std::string>{"folder"});
+    folder.write(0, "x"), folder.keep(1 + disk, "a state");
+    CHECK((synced == std::vector<std::string>{"folder", "messages", "state.new", "folder"}));
+#if defined(__APPLE__)
+    CHECK(emptied == (disk ? 4 : 0));
+#endif
+  }
+  printf("ok   the drive is asked to empty its cache with --store disk, from the start on, and never with memory\n");
+}
+
 int main() {
-  streams(), goes_on(), own_ways(), from_the_other(), not_yet(), newer_ones_of_ours(), no_sense(), lies(), files(), behind(), orders_in_a_state(), saver(), looks_in_the_log(), asks_the_other();
+  streams(), goes_on(), own_ways(), from_the_other(), not_yet(), newer_ones_of_ours(), no_sense(), lies(), files(), behind(), disk_that_waits(), stores(), orders_in_a_state(), saver(), looks_in_the_log(), asks_the_other();
   right_later(), lacks_messages(), help_each_other();
   return 0;
 }
