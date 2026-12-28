@@ -636,15 +636,38 @@ def size_of(folder):
     return total
 
 
+TAIL_MB = 128  # What safe.cpp takes for --tail-mb if nobody says anything.
+
+
+def tail_of(folder):
+    """Bytes on the disk of the tail of a machine's journal, which is made whole at its start. 0 with --store disk."""
+    with contextlib.suppress(FileNotFoundError):
+        return (folder / "journal-tail").stat().st_blocks * 512
+    return 0
+
+
+def tail_in_memory(maps):
+    """In KB, from the text of /proc/PID/smaps: what of the tail of the journal is in memory."""
+    total, ours = 0, False
+    for line in maps.splitlines():
+        name = line.split()[0]
+        if not name.endswith(":"):  # The first line of a mapping: where it is, and of which file.
+            ours = line.endswith("/journal-tail")
+        elif ours and name == "Rss:":
+            total += int(line.split()[1])
+    return total
+
+
 def memory_of(rig, i):
-    """In KB. On a Mac what the system has packed or moved to the disk counts too. Without it a program that grows
+    """In KB, without the tail of the journal: that is a file, always of the same size, and a Mac does not count it. On a Mac what the system has packed or moved to the disk counts too. Without it a program that grows
     seems to stay small as soon as the computer runs out of memory."""
     pid = rig.up[i].pid
     if sys.platform == "darwin":
         found = (ctypes.c_uint64 * 12)()  # rusage_info_v0: a name of 16 bytes, and then numbers.
         assert not ctypes.CDLL(None).proc_pid_rusage(pid, 0, found), f"machine {i} is gone"
         return found[2 + 7] >> 10
-    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout)
+    tail = tail_in_memory(Path(f"/proc/{pid}/smaps").read_text())
+    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout) - tail
 
 
 def newest_snapshot(rig, i):
@@ -715,7 +738,9 @@ def forget(rig, rnd, times=6):
         rig.wait("it to take a snapshot", lambda t=taken: rig.snapshots_taken_over() > t)
         rig.whole()
         rig.rest(rnd.uniform(0, 0.5))
-        disk.append(max(size_of(rig.dir / str(i)) for i in range(2)) >> 20)
+        tails = [tail_of(rig.dir / str(i)) for i in range(2)]
+        assert max(tails) <= (TAIL_MB << 20) + (1 << 16), f"the tail of a journal grows: {tails} bytes"
+        disk.append(max(size_of(rig.dir / str(i)) - tails[i] for i in range(2)) >> 20)
         memory.append(max(memory_of(rig, i) for i in range(2)) >> 10)
         waiting.append(max(newest_snapshot(rig, i)[1] for i in range(2)))
         assert memory[-1] < may_take(waiting[-1]), f"a machine takes {memory} MB, and {waiting} orders wait"
@@ -723,7 +748,7 @@ def forget(rig, rnd, times=6):
     enough = 2 * (16 << 20) // 100
     rig.wait("more records than fit in memory", lambda: min(newest(i) for i in range(2)) > enough, 60)
     assert min(oldest(i) for i in range(2)) > 10, "no old file was deleted"
-    assert max(disk) < 120, f"the files of a machine take {disk} MB"
+    assert max(disk) < 120, f"the files of a machine take {disk} MB, without the tail of its journal"
     parts = [int(pair.newest_journal(rig.dir / str(i)).name[8:] or 1) for i in range(2)]
     assert min(parts) > 1 and max(parts) > 5, f"the journals go on in one file: parts {parts}"  # A new disk counts from 1 again.
     records = min(newest(i) for i in range(2))
