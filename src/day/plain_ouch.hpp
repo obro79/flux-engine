@@ -71,6 +71,11 @@ class PlainOuch : public PlainBook {
     else if (way == Way::Swap) swap(a, only_wait);
     else less(a, again);
   }
+  // The highest number that was used in this channel. A replace that came too late uses none.
+  std::uint32_t used(std::uint16_t trader, std::uint64_t id) const {
+    const auto at = last_.find(std::uint64_t(trader) << 32 | id >> 32);
+    return at == last_.end() ? 0 : at->second;
+  }
   // Who trades next on this side: price and shares, or two zeros.
   std::pair<std::uint32_t, std::uint32_t> front(std::uint16_t stock, std::uint8_t side) const {
     const Side& there = stocks_[stock].side[side];
