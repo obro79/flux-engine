@@ -2,7 +2,7 @@
 
 Eleven decisions worth arguing about, with what broke where something did, and then one line for each of the others.
 "Tried" means that it was built and dropped. Everything else was rejected by argument, without building or timing it.
-File names are in `src/`. AI agents made these designs and reviewed them: [how it was built](HOW-IT-WAS-BUILT.md).
+File names are in `src/`. Who made these designs and reviewed them: [how it was built](HOW-IT-WAS-BUILT.md).
 
 **The log:** [1](#1-the-log-is-the-truth-and-a-record-appears-all-at-once) · [2](#2-a-file-is-whole-and-on-the-disk-before-it-has-a-name) · [3](#3-the-disk-is-asked-once-a-second) · [4](#4-damage-is-never-stepped-over)
 **The exchange:** [5](#5-one-thread-matches-and-a-price-is-found-in-at-most-eight-steps) · [6](#6-log-first-answer-second-and-every-start-is-a-new-session)
@@ -148,7 +148,7 @@ The price: each answer waits for the other copy. And both have to be updated tog
 
 `node.hpp`, `sim*.hpp`. The worst bugs need several accidents in the right order, and real programs cannot repeat them. So the code that decides for the exchange and the two copies has no sockets, files or clocks. It gets a `World` with `now`, `send`, `wake_at`, `append` and `flush`, and a few more for snapshots. The simulator hands it a pretend one, where delays, losses, kills and power cuts follow a seed. A run that fails is cut down to a short list of faults.
 
-Tests that pass prove little, so these scripts plant bugs, one at a time, and see if a test fails. `tests/sim_planted.py` has 140 for the simulator itself, `tests/pair_bugs.py` 121 for the two copies, 47 of them in how they forget, and `tests/safe_bugs.py` 76 for the exchange, on one machine and on two. `tests/snapshot_bugs.py` has 75 for snapshots and many stocks, `tests/player_bugs.py` 34 for the program that plays a day into it, and `tests/judge_planted.py` about 180 for the judge of that day. `tests/nasdaq_bugs.py` has 103 and `tests/nasdaq_more_bugs.py` 44 for the gateway of [11](#11-nasdaqs-formats-are-spoken-by-a-program-beside-the-exchange-that-reads-its-log). The last full run of the second script on record had 97 (`tests/pair_bugs.txt`), and three were missed. The tests were made sharper for them after that. CI does not run these scripts. Some plants that reviewers got past the tests are in [how it was built](HOW-IT-WAS-BUILT.md#what-the-reviewers-found).
+Tests that pass prove little, so ten scripts plant bugs, about 800 in all, one at a time, and see if a test fails: `sim_planted.py`, `pair_bugs.py`, `safe_bugs.py`, `snapshot_bugs.py`, `player_bugs.py`, `judge_planted.py`, `day.py bugs`, `every_order_bugs.py`, `nasdaq_bugs.py` and `nasdaq_more_bugs.py`, all in `tests/`. The first line of each `tests/*_bugs.txt` says how many were tried in the recorded runs, and the rest what noticed each. Some lists have grown since, so their newest bugs have no recorded run. For the two scripts of the gateway ([11](#11-nasdaqs-formats-are-spoken-by-a-program-beside-the-exchange-that-reads-its-log)), no run is recorded. CI does not run any of them. Some plants that reviewers got past the tests are in [how it was built](HOW-IT-WAS-BUILT.md#what-the-reviewers-found).
 
 What broke was the simulator itself. After one fix, a single random number chose both the moment when a machine died and what its disk lost, so most combinations never came up (`b7e232f`). A simulator can go blind like that and still report no failures, so bugs are planted in it too.
 

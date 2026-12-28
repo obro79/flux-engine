@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py day: 35 of 35 bugs tried, 35 noticed, and by what.
+Written by tests/run_bugs.py day: 37 of 37 bugs tried, 37 noticed, and by what.
 
 the newest order trades first
     day_rules: day_rules.cpp:91: day.count(Ours) == 0 && day.count(MovedWrong) == 0 && day.not_done == 0
@@ -60,6 +60,10 @@ a tape goes back in time
     day_rules: day_rules.cpp:109: l.due >= due && l.want == want
 a cut starts one message late
     the cut has [(0, 0, 50000, 100, 0, 0, 1, 1, 3, 1), (0, 0, 50000, 100, 0, 0, 1, 1, 3, 1), (36059999999999, 0, 50000, 100, 0, 0, 1, 1, 3, 1)]
+the next part starts without what waited in a halt
+    day: AP: our book has 106 orders and Nasdaq's 356, or they are not the same ones
+a part begins in the middle of a time
+    an order was cut in two
 a cut with nothing in it is written
     an empty tape: ['--from', '09:10']
 the first sentence is always 100%

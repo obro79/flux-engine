@@ -2,16 +2,19 @@
 
     python3 tests/day_stage.py              every test
     python3 tests/day_stage.py nothing bug  the ones you name
-    python3 tests/day_stage.py --short      what CI runs, about 6 minutes
+    python3 tests/day_stage.py --short      what CI runs, about 7 minutes
 
 The exchange has its own tests. Here the question is whether this can be fooled: whether a
 fault that never came, a player that slept or a lying exchange could still end in KEPT.
 """
 
 import argparse
+import collections
 import contextlib
+import dataclasses
 import http.client
 import importlib.util
+import itertools
 import json
 import os
 import shutil
@@ -129,17 +132,30 @@ def crowded():
         due = [row[0] for row in rows[a.standing :]]
         assert due == sorted(due), "the orders are not in the order of their times"
         result, _ = play("09:30:00 kill the leader, back after 1 s\n", head=HEAD.replace("made-up, seed 3, 14 s", f"file {a.path}"))
-        # The whole day: orders come until ten seconds after the close, and what comes after the close takes back most of what waits.
-        whole = busy_open.busy_open(Path(folder) / "whole", 3, to=23_420, stocks=300, standing=3000, scale=0.0005)  # So few that most pieces of a second have none.
-        rows = list(whole.rows())[whole.standing :]
-        late = [row[8] for row in rows if row[0] > busy_open.END]
-        assert busy_open.END < whole.last < busy_open.END + 10 * 10**9 and len(late) > 300, (whole, len(late))
-        assert late.count(tapes.CANCEL) > 0.9 * len(late), "orders come after the close"
-        hours = [sum(row[0] // 3600_000_000_000 == h for row in rows) for h in (10, 12, 15)]
-        assert hours[0] > hours[1] < hours[2], f"no quiet hours at midday: {hours}"
     expect(runs.KEPT, result)
     assert result["lost"] == 0 and result["judge"]["lines"] == a.lines
     return {"lines": a.lines, "trades": a.trades, "most_met": most}
+
+
+def whole_day():
+    """The whole made-up day, very thin, with the kills of day/scenarios/busy-day.txt. The rush, the quiet afternoon and the
+    last minutes have to be in it, and nobody may want to wait after the close."""
+    with tempfile.TemporaryDirectory() as folder:
+        tape = busy_open.busy_open(Path(folder) / "day", 3, to=23420, stocks=300, standing=6000, scale=0.0005)
+        rows = itertools.islice(tape.rows(), tape.standing, None)
+        hours, late, acts = collections.Counter(), collections.Counter(), collections.Counter()
+        for due, *_, act, _ in rows:
+            hours[due // (1800 * SECOND)] += 1
+            late[due // (60 * SECOND)] += 1
+            acts[due >= busy_open.END, act] += 1
+        assert set(hours) == set(range(19, 33)) and hours[19] > 1.5 * hours[29], hours  # Half hours, from 9:30 to 16:00.
+        assert late[15 * 60 + 59] > 3 * late[15 * 60], (late[15 * 60 + 59], late[15 * 60])
+        assert acts[True, tapes.CANCEL] and all(act == tapes.CANCEL for after, act in acts if after), acts
+        plan = scenario.read(ENGINE / "day/scenarios/busy-day.txt")
+        result = runs.once(dataclasses.replace(plan, tape=str(tape.path), allow=3 * SECOND), BUILD, say=lambda _: None)
+    expect(runs.KEPT, result)
+    assert result["lost"] == 0 and result["judge"]["lines"] == tape.lines
+    return {"lines": tape.lines, "trades": tape.trades, "faults": len(plan.faults)}
 
 
 def misfit():
@@ -685,8 +701,8 @@ def looked_twice():
         assert bool(look.broken) == shown, said
 
 
-TESTS = {t.__name__: t for t in (words, tells, day, crowded, misfit, wide, twice, mixed, nothing, asleep, stopped, stuck, slow, bug, disk, starts, leaves, page, fails, nobody)}
-SHORT = ("words", "tells", "day", "crowded", "misfit", "wide", "nothing", "slow", "bug", "starts", "twice", "mixed", "page", "fails")
+TESTS = {t.__name__: t for t in (words, tells, day, crowded, whole_day, misfit, wide, twice, mixed, nothing, asleep, stopped, stuck, slow, bug, disk, starts, leaves, page, fails, nobody)}
+SHORT = ("words", "tells", "day", "crowded", "whole_day", "misfit", "wide", "nothing", "slow", "bug", "starts", "twice", "mixed", "page", "fails")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

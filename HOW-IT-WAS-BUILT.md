@@ -7,8 +7,9 @@ The commits carry the student's name because the agents worked on the student's 
 Nothing here shows what the student can explain, and this page makes no claim about it.
 What was asked and decided was said in a chat that is not in the repository, so a reader cannot check it.
 
-The pace can be checked: 238 commits, 38 of them merges, from 7:56pm PT on December 23 to 2:56pm PT on December 24, 2026
-(`git rev-list --count 371f7aa`, and the same with `--merges`. `git log` shows the times an hour later, because the laptop was at UTC-7). That commit holds about 25,000 lines, 7,100 of them in `src/`.
+The pace can be checked: 768 commits, 132 of them merges, from 7:56pm PT on December 23 to 4:23pm PT on December 27, 2026
+(`git rev-list --count 469f0f8`, and the same with `--merges`. `git log` shows most times an hour later, because the laptop was at UTC-7, and some in UTC). That commit holds about 74,000 lines, 18,300 of them in `src/`.
+A third of it was there after the first day (`371f7aa`: 238 commits, 25,000 lines). The snapshots, the many stocks, the gateway for Nasdaq's formats, the played days with their judges and the work on speed came after.
 Nobody can check that much by reading it in that time. So the question is what else was done to find out where it was wrong.
 
 ## How the work was organised
@@ -42,6 +43,11 @@ Reviewers committed tests that failed, and the fixes came after. These commits a
 | `cdc6fe8` | The log and the engine | A third review: ten tests that failed |
 | `a1eebcd` | Two copies of one log | A returning copy could stop the service, and four planted bugs that no test noticed |
 | `c71315f`, `dad6bdd` | Exchange as two copies | Five failing tests on the real programs, and three planted bugs that the simulator missed |
+| `b0faabb` | Two copies of one log | A program that tries every order of events found a hole that hundreds of thousands of random runs had not |
+| `3ec7d8f`, `bd6a3d1` | Nasdaq's formats | A second client, written from the documents alone, found six faults. Five of 18 more planted bugs had got past every test |
+| `1edd9be` | Nasdaq's formats | One record in the log could stop the gateways of both machines for good (fixed in `15b1904`) |
+| `b6281bc` | The judge of a day | Nine lies that it believed. From outside it still cannot see all of them, and now it says which (`9229f3c`) |
+| `afa4e48` | Nasdaq's formats, two copies | A power cut could take the messages of the day from both gateways (fixed in `18f5cc6`) |
 
 ## Four bugs worth knowing
 
@@ -55,14 +61,21 @@ it threw out its own replacement (`d8b61d1`). Now a replaced program stays out f
 
 **A fix made the simulator worse.** After it, one random number chose both the moment when a machine died and what its disk lost, so most combinations never came up (`b7e232f`).
 
+## How it was made faster
+
+For the open of 8,000 stocks an agent first looked where an order waits, then changed one thing at a time and ran the old and the new program in turns. Three changes stayed:
+a connected socket for each price line (`e4b9d3b`), no emptying of the drive's cache where nothing is promised about a power cut (`a64c76a`), and less work for each order (`32a2120`).
+Two ideas brought nothing and were dropped. One earlier change stayed although no gain could be measured: old files are deleted by another thread (`95a627c`).
+What came out is in the [table of speeds](TESTS-AND-SPEED.md#speed), also that such a run is not accepted every time.
+
 ## What went wrong with working this way
 
-- **Checks went stale.** `tests/safe_bugs.py` plants 41 bugs. After a merge one of them no longer compiled, and after a later change to the code another was no longer noticed.
-  Commit `edb8753` repaired both: the first builds again, and the second has a scenario aimed at it. On December 24 those two were run alone on Linux, and both were noticed. No full run of the 41 since then is recorded.
-  `tests/pair_bugs.py` had the first fault too, and it is repaired. No full run of it since then is recorded either.
+- **Checks went stale.** The scripts that plant bugs look for a line of code. When it changes, the bug is no longer planted, or a test no longer notices it. That happened on the first day (`edb8753`) and again later (`7a2abf5`).
+  In the recorded runs (`tests/*_bugs.txt`) every bug was noticed by some test. But the code has changed since. At `469f0f8`, 24 newer bugs had no recorded run, and neither had the 147 of the gateway.
 - **Tests that failed only on a busy machine.** All agents shared one laptop, and several tests waited for a fixed time. Many commits since then make them wait for an event.
 - **Agents broke each other's work.** One changed the shared memory layout (`f8f1519`) while another wrote a crash test that used it (`f717a1a`). `afff137` made the test build again.
-- **The documents claimed too much.** Agents later checked all three pages against the code, and what nobody could trace was taken out. That includes this page's own table of review counts,
+- **The documents claimed too much.** Agents later checked the pages against the code, and what nobody could trace was taken out. That includes this page's own table of review counts,
   which said how many planted bugs the tests had missed at first. The reports behind it are not in this repository.
+  On December 27 a review found it again: the table of speeds gave the typical wait at the open and left out that one order in a hundred waited over half a second, and this page still told of the first day only.
 - **The last fixes were not reviewed.** What was changed after the last review of each part has been tested, but has had no review of its own.
 - **Not everything was fixed.** The limits are in the [README](README.md#what-it-does-not-do) and under [known weak places](DESIGN.md#known-weak-places).
