@@ -27,6 +27,7 @@
 //              each trader and --keep-changes.
 //   on disk    two snapshots, and the journal and R since the older one. And --keep-mb of R
 //              before that, for programs that read it from outside.
+//   in both    with --store memory --tail-mb: what of the journal waits for the disk. 100,000 orders are about 15 MB.
 // Both machines should have the same options.
 #include <mutex>
 #include <random>
@@ -43,12 +44,21 @@ struct Real : pair::Outside {
   Shelf shelf;
   PriceLines prices;
   i64 due = 0;
+  bool trading = false;
+  std::future<void> tidying;  // Last, so that it is over before the shelf goes.
 
   Real(NodeId me, pair::Journal& journal, const Args& a)
       : Outside(me, journal, a.str("listen"), a.str("peers")), door(int(a.num("port")), command_size, false), shelf(a.str("dir"), u64(a.num("keep-mb")) << 20), prices(int(a.num("feed-port-a")), int(a.num("feed-port-b"))) {}
   void keep(u64 seq, std::string_view whole) override { shelf.keep(seq, whole); }
   std::string kept(u64 seq, size_t from, size_t most) override { return shelf.kept(seq, from, most); }
-  void keep_only(const std::vector<u64>& needed) override { shelf.keep_only(needed); }
+  // To delete a file waits for a busy disk too, so not on this thread once we trade. If the last time is not over
+  // yet, the next snapshot does it: what was needed since then is newer, and nothing newer ever goes.
+  void keep_only(const std::vector<u64>& needed) override {
+    if (tidying.valid() && tidying.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    if (tidying.valid()) tidying.get();
+    if (!trading) return shelf.keep_only(needed);
+    tidying = aside([this, needed] { shelf.keep_only(needed); });
+  }
   void wake_at(i64 t) override { Outside::wake_at(due = t); }
   void flush() override {
     door.flush();  // Answers do not wait for the disk.
@@ -123,8 +133,8 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
   const NodeId me = NodeId(args.num("id"));
   const bool memory = args.str("store") == "memory";
   const std::string dir = args.str("dir");
-  // Without syncs a busy disk must not hold up trading, so the journal has a tail, as large as a file of the log.
-  pair::Journal journal(dir + "/journal", blank_ok, !memory, memory ? u64(args.num("file-mb")) << 20 : 0);
+  // Without syncs a busy disk must not hold up trading, so the journal has a tail.
+  pair::Journal journal(dir + "/journal", blank_ok, !memory, memory ? u64(args.num("tail-mb")) << 20 : 0);
   Real world(me, journal, args);
   SafeVenue venue(me, config, kMaxOrders, 10'000, u64(args.num("keep-reports")));
   venue.start(world, journal.stored);
@@ -162,6 +172,7 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
   };
   Peers peers(venue);
   pair::Status status;
+  world.trading = true;
   while (!stopping) {
     const bool on_its_way = venue.applied() < venue.pair().last();
     const bool at_peers = !venue.speaks() || on_its_way;
@@ -187,7 +198,7 @@ int main(int argc, char** argv) try {
   Args args(argc, argv,
             {{"id", ""}, {"dir", ""}, {"listen", ""}, {"peers", ""}, {"new", "no"}, {"rejoin", "no"}, {"beat-ms", "20"}, {"quiet-ms", "200"}, {"store", "disk"}, {"file-mb", "64"}, {"max-mb", "4096"},
              {"port", "7101"}, {"repair-port", "7102"}, {"feed-port-a", "7103"}, {"feed-port-b", "7104"},
-             {"keep-reports", "100000"}, {"keep-changes", "1048576"}, {"snapshot-ms", "1000"}, {"keep-mb", "1024"}, {"behind-mb", "1024"}});
+             {"keep-reports", "100000"}, {"keep-changes", "1048576"}, {"snapshot-ms", "1000"}, {"keep-mb", "1024"}, {"behind-mb", "1024"}, {"tail-mb", "128"}});
   stop_on_signals();
   const NodeId me = NodeId(args.num("id"));
   if (me > 1) throw std::runtime_error("--id is 0 or 1. The witness is another program: pair --id 2");

@@ -726,7 +726,8 @@ def room_for(tape):
     snapshot = reports + 32 * min(1 << 20, 2 * tape.lines) + 64 * waiting
     # The journal goes back to the older of the two, and between two the log grows by as much as one weighs.
     journal = 150 * min(tape.lines, 2 * snapshot // 96)
-    copy = 96 * tape.lines + journal + 3 * snapshot + 10 * (16 << 20)  # And the log, and files made ahead of time.
+    # And the log, files made ahead of time, and the tail of the journal.
+    copy = 96 * tape.lines + journal + 3 * snapshot + 10 * (16 << 20) + (128 << 20)
     seen = 48 * (tape.lines + 2 * tape.trades) * 1.1
     return int(2 * copy + 2 * seen + (240 + 16 + 32) * tape.lines + (64 << 20))  # The player sets aside 240 for the answers to a line.
 

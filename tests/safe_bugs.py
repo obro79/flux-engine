@@ -112,7 +112,7 @@ REAL = [
     ("an old tail comes back over what was synced since", "pair_files.hpp", "const bool gone = !tail && Tail::remove(path);", "const bool gone = false;", "shelf"),
     ("an old part of the journal goes while a start still needs it", "pair_tail.hpp", "old_.push_back({head().end, path});", "std::filesystem::remove(path);", "shelf"),
     ("the tail takes more than it can hold", "pair_tail.hpp", "std::min<u64>(text.size(), room_ - (end - load(filed_)));", "std::min<u64>(text.size(), room_);", "shelf"),
-    ("the journal waits for the disk although nothing is synced", PROGRAM, "memory ? u64(args.num(\"file-mb\")) << 20 : 0);", "0);", "stuck"),
+    ("the journal waits for the disk although nothing is synced", PROGRAM, "memory ? u64(args.num(\"tail-mb\")) << 20 : 0);", "0);", "stuck"),
     ("the name of a new part of the journal is not synced", "pair_files.hpp", "    if (std::exchange(unnamed_, false)) sync_folder();\n", "", "shelf"),
     ("deletes a snapshot that the pair has not heard of", SHELF, "if (seq < newest) bin_.take", "bin_.take", "shelf"),
     ("after a snapshot, the released log begins with nothing before it", "pair_files.hpp", "  if (from.seq) {\n    std::string front(", "  if (false) {\n    std::string front(", "forget"),

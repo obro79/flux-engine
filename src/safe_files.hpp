@@ -18,6 +18,17 @@ class Shelf {
   u64 open_ = 0;  // Which one that is.
 
   std::string path(u64 seq) const { return snapshot::path_of(dir_, 'R', seq); }
+  // Not with kept(), which another thread may be using.
+  std::string front(u64 seq) const {
+    std::string some(256, 0);
+    try {
+      const ssize_t n = read(File(path(seq), O_RDONLY).fd, some.data(), some.size());
+      some.resize(size_t(std::max<ssize_t>(n, 0)));
+    } catch (const std::exception&) {
+      some.clear();
+    }
+    return some;
+  }
   // The place of its last record, which stands near the front.
   static bool place_in(std::string_view front, Place& at) {
     if (front.size() < sizeof(u32) + sizeof(u64) + sizeof at) return false;
@@ -33,7 +44,7 @@ class Shelf {
       if (e.path().filename().string().ends_with(".snapshot.new")) halves.push_back(e.path());
     for (auto& h : halves) std::filesystem::remove(h);
   }
-  u64 reads = 1;  // The file of R that our own repair service is in.
+  std::atomic<u64> reads{1};  // The file of R that our own repair service is in.
 
   void keep(u64 seq, std::string_view whole) {
     const std::string unnamed = path(seq) + ".new";
@@ -62,7 +73,7 @@ class Shelf {
       return open_ = 0, "";
     }
   }
-  // Deletes the snapshots that are not among these. A newer one stays: it is finished, but the
+  // On any thread, one at a time. Deletes the snapshots that are not among these. A newer one stays: it is finished, but the
   // pair has not heard of it yet. Then the files of R go that no start needs, oldest first,
   // but for what others may still want to read.
   void keep_only(const std::vector<u64>& needed) {
@@ -72,7 +83,7 @@ class Shelf {
       Place at;
       if (std::find(needed.begin(), needed.end(), seq) == needed.end()) {
         if (seq < newest) bin_.take(path(seq));
-      } else if (place_in(kept(seq, 0, 256), at)) {
+      } else if (place_in(front(seq), at)) {
         file = std::min(file, at.file);
       }
     }
@@ -82,7 +93,7 @@ class Shelf {
     } catch (const std::exception&) {
       return;  // Next time.
     }
-    if (file != ~u64(0)) snapshot::delete_logs(dir_, 'R', std::min(file, reads), most_, [&](const std::string& old) { bin_.take(old); });
+    if (file != ~u64(0)) snapshot::delete_logs(dir_, 'R', std::min(file, reads.load()), most_, [&](const std::string& old) { bin_.take(old); });
   }
 };
 }  // namespace flux

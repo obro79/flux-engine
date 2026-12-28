@@ -271,7 +271,8 @@ def disk_full(rig, rnd):
     small = 1 - rig.led_agreed()
     rig.signal(small, KILL)
     # As much as --file-mb. A file of the released log is as large as that, and a part of the journal a little larger.
-    rig.start(small, room=16 << 20)
+    # The tail of the journal is there from the start, so it has to fit in that too.
+    rig.start(small, "--tail-mb", 8, room=16 << 20)
     rig.whole()
     rig.signal(1 - small, KILL)
     rig.wait("the small one to lead", lambda: rig.leader() == small)
@@ -309,7 +310,8 @@ def lied(rig, rnd):
     trade(4, 10)
     rig.whole()
     rig.signal(b, KILL)
-    kept = (rig.dir / str(b) / "journal").read_bytes()
+    # Without syncs the end of the journal is in its tail, so both files make up what this disk had.
+    kept = {f: f.read_bytes() for f in (rig.dir / str(b)).glob("journal*") if f.is_file()}
     rig.start(b)
     rig.whole()
     trade(5, 50)
@@ -318,7 +320,8 @@ def lied(rig, rnd):
         rig.signal(i, KILL)
     before = list(reference.records(rig.dir / str(1 - b), "R"))
     assert len(before) >= sum(count.values()), "the log lacks orders that were answered"
-    (rig.dir / str(b) / "journal").write_bytes(kept)
+    for file, old in kept.items():
+        file.write_bytes(old)
     rig.start(b)
     rig.wait("the machine that forgot to lead", lambda: rig.leader() == b)
     trade(6, 100)
