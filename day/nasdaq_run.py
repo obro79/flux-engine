@@ -46,7 +46,7 @@ class Machines(runs.Machines):
             self.start_gate(i)
 
     def start_gate(self, i):
-        command = [self.build / "nasdaq_gate", "--dir", self.dir / str(i), "--setup", self.dir / "setup", "--exchange", self.ports[i], "--beat-ms", 100]
+        command = [self.build / "nasdaq_gate", "--dir", self.dir / str(i), "--setup", self.dir / "setup", "--exchange", self.ports[i], "--beat-ms", 100, "--store", self.store]
         command += ["--port", self.soup[i], "--ask-port", self.asks[i], "--give-port", self.gives[i], "--other", self.gives[1 - i]]
         command += ["--feed-port-a", self.nasdaq[0], "--feed-port-b", self.nasdaq[1]]
         self.gate[i] = self.spawn(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=self.errors[3])
