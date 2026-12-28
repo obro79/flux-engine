@@ -17,6 +17,7 @@ import json
 import os
 import random
 import resource
+import select
 import shutil
 import signal
 import socket
@@ -246,12 +247,24 @@ class Rig:
             shutil.rmtree(self.dir)
 
 
-def replay(rig, options=(), whole=True):
-    """Replays the log from nothing, with the exchange gone. The replay also checks every snapshot there is.
-    If the log is not `whole` it begins at a snapshot, and who logged in before that is not in it."""
+def audit(rig, options=()):
+    """Has the exchange's program replay the log and check every snapshot there is. Leaves what it found in truth.*"""
     command = [rig.build / "venue", "--dir", rig.dir / "log", "--audit", rig.dir / "truth", *options]
     out = subprocess.run([str(x) for x in command], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def replay(rig, options=(), whole=True):
+    """Replays the log from nothing, with the exchange gone. The replay also checks every snapshot there is.
+    If the log is not `whole` it begins at a snapshot, and who logged in before that is not in it."""
+    said = audit(rig, options)
+    take_in(rig, whole)
+    return said
+
+
+def take_in(rig, whole=True):
+    """What an audit found: rig.commands and rig.reports of each trader, rig.changes and rig.book."""
     read = lambda name: (rig.dir / f"truth.{name}").read_bytes()  # noqa: E731
     rig.commands = collections.defaultdict(list)
     programs = collections.defaultdict(list)
@@ -267,7 +280,6 @@ def replay(rig, options=(), whole=True):
         rig.reports[r.trader].append(r)
     rig.changes = read("md")
     rig.book = [list(map(int, line.split())) for line in read("book").decode().splitlines()]
-    return json.loads(out.stdout)
 
 
 def by_reference(rig):
@@ -1008,6 +1020,89 @@ def spam(rig, rnd):
     return {"median_and_worst_ms": middle}
 
 
+ALL_BACK = """
+import json, select, sys
+sys.path.insert(0, sys.argv[1])
+from venue import LOGIN, REPORT, call, command
+port, traders = map(int, sys.argv[2:])
+socks = {call(port): who for who in range(1, traders + 1)}
+got, first, last = [dict.fromkeys(socks.values(), x) for x in (0, b"", b"")]
+print("ready", flush=True)
+sys.stdin.readline()
+for s, who in socks.items():
+    s.sendall(command(LOGIN, 0, who))
+while socks:
+    ready = select.select(list(socks), [], [], 5)[0]
+    if not ready:
+        break
+    for s in ready:
+        who = socks[s]
+        try:
+            more = s.recv(1 << 20)
+        except ConnectionError:
+            more = b""
+        got[who] += len(more)
+        first[who] = first[who] or more[:REPORT.size]
+        last[who] = (last[who] + more[-REPORT.size:])[-REPORT.size:]
+        if not more or len(first[who]) == REPORT.size and got[who] >= (REPORT.unpack(first[who])[3] + 1) * REPORT.size:
+            del socks[s]
+reports = lambda who: got[who] // REPORT.size - 1
+print(json.dumps([[reports(who), REPORT.unpack(last[who])[0] if reports(who) > 0 else 0, who in socks.values()] for who in got]), flush=True)
+"""
+
+
+def all_back(rig, rnd, traders=40, history=100_000):
+    """Many traders with a long history come back at the same moment, know nothing, and read as fast as they can. Nobody
+    is cut off in the middle. How long a trader at work has to wait meanwhile is only shown: a busy machine can pause anything."""
+    rig.kill()
+    # With files of 1 MB most of the time goes into opening 300 of them.
+    rig.options = ("--file-mb", 64, "--snapshots", "no", "--keep-reports", history)
+    rig.start()
+    rig.ready()
+    for who in range(1, traders + 1):
+        s = call(rig.port, who)
+        for at in range(0, history, 1000):
+            s.sendall(b"".join(command(CANCEL, at + i + 1, who) for i in range(1000)))
+            answers(s, 1000)
+        s.close()
+    # Another program, or the one at work would wait for those who read, and not only for the exchange.
+    command_line = [sys.executable, "-c", ALL_BACK, Path(__file__).parent, rig.port, traders]
+    back = subprocess.Popen([str(x) for x in command_line], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert back.stdout.readline() == "ready\n", "those who come back could not connect"
+        s, number, waits = call(rig.port, traders + 1), 0, {"before": [], "during": []}
+
+        def look(when):
+            nonlocal number
+            number += 1
+            t = time.time()
+            s.sendall(command(CANCEL, number, traders + 1))
+            answers(s, 1)
+            waits[when].append((time.time() - t) * 1000)
+
+        for _ in range(1000):
+            look("before")
+        began = time.time()
+        back.stdin.write("go\n")
+        back.stdin.flush()
+        while not select.select([back.stdout], [], [], 0)[0]:
+            look("during")
+        took = time.time() - began
+        heard = json.loads(back.stdout.readline())
+    finally:
+        back.kill()
+        back.communicate()
+    assert rig.venue.poll() is None, rig.log()
+    assert not any(silent for *_, silent in heard), f"nobody was told anything for 5 s: {heard}"
+    cut = [n for n, *_ in heard if n < history]
+    assert not cut, f"{len(cut)} of {traders} were cut off in the middle, after {min(cut)} to {max(cut)} of {history} reports"
+    assert heard == [[history, history, False]] * traders, heard
+    assert waits["during"], "nobody was at work meanwhile"
+    middle = {k: round(statistics.median(v), 2) for k, v in waits.items()}
+    show = {"seconds": round(took, 2), "answered_meanwhile": len(waits["during"])}
+    return {**show, "median_ms": middle, "worst_ms": {k: round(max(v), 1) for k, v in waits.items()}}
+
+
 def hung(rig, rnd):
     """A program hangs until its connection is closed. A new one takes its place. Then the old one wakes up."""
     rig.ready()
@@ -1091,6 +1186,49 @@ def other_options(rig, rnd):
     truth = rig.audit()
     assert (truth["snapshots"], truth["unused"]) == (1, 1), truth
     return truth
+
+
+def audited(rig, rnd):
+    """The log is audited again and again while the exchange writes orders to it and takes snapshots. No good snapshot
+    may be called wrong, and all that the audit writes down has to end at the same command."""
+    rig.kill()
+    rig.options = ("--snapshot-ms", 300)
+    rig.start()
+    rig.ready()
+    crowd = [Trader(rig.port, 1 + i, rnd.randint(1, 10**6), 10**9) for i in range(2)]
+    for t in crowd:
+        t.start()
+    # Of each audit: the time of its last command, when it was done, and how many snapshots it saw. It goes on until a
+    # snapshot was taken meanwhile, and no longer: each snapshot makes an audit longer, and during one none is deleted.
+    seen, names, end = [], set(), time.time() + 60
+    while len(seen) < 3 or len(names) < 2:
+        assert time.time() < end, f"after a minute there were {len(seen)} audits and {len(names)} snapshots"
+        assert rig.venue.poll() is None, f"the exchange stopped: {rig.log()}"
+        for t in crowd:
+            if t.error:
+                raise t.error
+        names |= {f.name for f in (rig.dir / "log").glob("V-*.snapshot")}
+        if not names:
+            time.sleep(0.01)
+            continue
+        truth = audit(rig, rig.options)  # Fails if it says that a snapshot is wrong.
+        done = now_ns()
+        assert truth["snapshots"] and not truth["unused"], truth
+        last = (rig.dir / "truth.commands").read_bytes()[-COMMAND.size :]
+        seen.append((COMMAND.unpack(last)[0], done, truth["snapshots"]))
+    for t in crowd:
+        t.count = len(t.asked) + 200
+    for t in crowd:
+        t.join(30)
+        assert not t.is_alive() and not t.error, t.error
+    take_in(rig)
+    by_reference(rig)  # What the last audit wrote down while the others went on.
+    truth = settle(rig, crowd)
+    # An audit during which nothing was written proves nothing.
+    times = [c[0] for cs in rig.commands.values() for c in cs]
+    meanwhile = [sum(last < t < done for t in times) for last, done, _ in seen]
+    assert all(meanwhile), f"commands that came while an audit was at work: {meanwhile}"
+    return {"came_meanwhile": meanwhile, "snapshots_seen": [n for *_, n in seen], **truth}
 
 
 def power(rig, rnd):
@@ -1214,7 +1352,7 @@ def sweep(rig, rnd, orders=300_000):
     return {"taken_between": between, "median_ms": middle, "worst_ms": {k: round(max(v), 1) for k, v in waits.items()}}
 
 
-ALL = (kill, snapshot, lose, stocks, shards, version_1, rude, hung, forgotten, other_options, power, crowd, spam, flood, sweep)
+ALL = (kill, snapshot, lose, stocks, shards, version_1, rude, hung, forgotten, other_options, audited, power, crowd, all_back, spam, flood, sweep)
 TESTS = {test.__name__: test for test in ALL}
 
 if __name__ == "__main__":

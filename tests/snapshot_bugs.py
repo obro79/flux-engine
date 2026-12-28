@@ -4,12 +4,15 @@
     python3 tests/snapshot_bugs.py lock sync  only bugs whose name has one of these words
 
 Each bug replaces one piece of text in a copy of src/. Then one of build/snapshot,
-build/feed, build/match and build/snapshot_files must fail.
+build/feed, build/match and build/snapshot_files must fail. The bugs in REAL need the
+real exchange: they name the test of venue.py that must fail, and run last, one at a time.
 """
 
 # ruff: noqa: E501  A table of source lines reads best with one line for each.
 import concurrent.futures
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -220,10 +223,24 @@ BUGS = [
         "",
     ),
 ]
+REAL = [
+    ("the audit of a working exchange compares two moments", "venue.cpp", "while (log.seq() < until && log.next(r, p))", "while (log.next(r, p))", "audited"),
+    ("the audit writes down more commands than it has replayed", "venue.cpp", "while (second.seq() < commands && second.next(r, p))", "while (second.next(r, p))", "audited"),
+    ("whoever is far behind gets more than a slice", VENUE, "t.sent < t.reports.size() && n < slice; n++", "t.sent < t.reports.size() && (n < slice || t.reports.size() - t.sent > keep_ / 2); n++", "all_back"),
+]
+
+
+def for_real(box, name, test):
+    made = subprocess.run(["make", "-C", box, "CXXFLAGS=-O2 -Wno-error", "build/venue", "build/venue_client"], capture_output=True, text=True)
+    assert made.returncode == 0, f"{name}: {made.stderr[-600:]}"
+    ran = subprocess.run([sys.executable, "-B", box / "tests/venue.py", test], capture_output=True, text=True, timeout=300)
+    for kept in re.findall(r"^  kept (.*)", ran.stdout, re.M):
+        shutil.rmtree(kept)
+    return ran.returncode and f"venue.py {test}: {json.loads(ran.stdout.splitlines()[0])['why'].strip()[:200]}"
 
 
 def check(bug):
-    name, file, right, wrong = bug
+    name, file, right, wrong, *test = bug
     box = Path(tempfile.mkdtemp(prefix="flux-bug-"))
     try:
         for part in ("src", "tests"):
@@ -232,6 +249,8 @@ def check(bug):
         text = (box / "src" / file).read_text()
         assert text.count(right) == 1, f"{name}: its text is there {text.count(right)} times"
         (box / "src" / file).write_text(text.replace(right, wrong))
+        if test:
+            return name, for_real(box, name, *test)
         # snapshot_files last: about once in ten runs it fails with nothing planted, with "file 1 is missing".
         # Its life() takes the newest snapshot away for a moment, and the log writer may sync the folder just then.
         for program in ("snapshot", "feed", "match", "snapshot_files"):
@@ -250,11 +269,13 @@ def check(bug):
 
 
 if __name__ == "__main__":
-    bugs = [b for b in BUGS if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
+    bugs, real = [[b for b in some if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])] for some in (BUGS, REAL)]
     missed = 0
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        for name, said in pool.map(check, bugs):
-            missed += not said
-            print(f"{name}\n    {said or 'NOT FOUND'}", flush=True)
+        for some in (pool.map(check, bugs), map(check, real)):
+            for name, said in some:
+                missed += not said
+                print(f"{name}\n    {said or 'NOT FOUND'}", flush=True)
+    bugs += real
     print(f"{len(bugs) - missed} of {len(bugs)} found")
     sys.exit(missed != 0)
