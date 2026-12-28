@@ -173,7 +173,7 @@ class Edge {
   std::vector<Event> events_;
   std::unordered_map<u64, Live> live_;
   std::vector<std::string> name_ = std::vector<std::string>(kStocks);
-  std::map<std::string, u16> number_;
+  std::unordered_map<std::string, u16> number_;  // Asked for with every order.
   std::map<u16, Account> accounts_;
   std::unique_ptr<soup::Messages> itch_;
   std::string session_, out_;

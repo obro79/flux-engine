@@ -943,8 +943,59 @@ void asks_the_other() {
 }
 }  // namespace
 
+// Pieces are written on a thread. Whoever reads gets the newest all the same, a copy of the program writes what is
+// still in its memory, and a disk that takes nothing is not kept quiet.
+void behind() {
+  Dir d;
+  std::filesystem::create_directories(d.path);
+  auto piece = [](u64 n) { return std::string(10'000, char('a' + n % 26)); };
+  constexpr u64 kPieces = 3000;
+  bool waited = false;
+  for (int tries = 0; tries < 20 && !waited; tries++) {
+    const File a(d.path + "/a", O_RDWR | O_CREAT | O_TRUNC), b(d.path + "/b", O_RDWR | O_CREAT | O_TRUNC);
+    std::optional<nasdaq::Behind> w(std::in_place, a.fd);
+    for (u64 n = 0; n < kPieces; n++) w->write(n * 10'000, piece(n));
+    const pid_t child = fork();
+    if (!child) {
+      if (dup2(b.fd, a.fd) < 0) _exit(1);  // What the copy writes goes into the other file.
+      try {
+        w->finish(), _exit(0);
+      } catch (...) {
+        _exit(1);
+      }
+    }
+    const std::string* last = w->find((kPieces - 1) * 10'000, 10'000);
+    CHECK(!last || *last == piece(kPieces - 1));
+    int how = 0;
+    CHECK(waitpid(child, &how, 0) == child && WIFEXITED(how) && !WEXITSTATUS(how));
+    w->write(0, piece(7));  // The same place once more: the later one counts.
+    if (last = w->find(0, 10'000); last) CHECK(*last == piece(7));
+    CHECK(!w->find(5000, 10'000));  // Parts of two. So both are in the file now.
+    w.reset();
+    auto read = [](const File& f, u64 n) {
+      std::string s(10'000, 0);
+      const ssize_t got = pread(f.fd, s.data(), s.size(), off_t(n * 10'000));
+      return s.substr(0, size_t(std::max<ssize_t>(got, 0)));
+    };
+    CHECK(read(a, 0) == piece(7));
+    for (u64 n = 1; n < kPieces; n++) CHECK(read(a, n) == piece(n));
+    waited = read(b, kPieces - 1) == piece(kPieces - 1);
+  }
+  CHECK(waited);
+  const File closed(d.path + "/a", O_RDONLY);
+  bool said = false;
+  try {
+    nasdaq::Behind w(closed.fd);
+    w.write(0, "x"), w.finish();
+  } catch (const std::runtime_error&) {
+    said = true;
+  }
+  CHECK(said);
+  printf("ok   messages that wait to be written can be read, a copy that saves writes them, and an error is told\n");
+}
+
 int main() {
-  streams(), goes_on(), own_ways(), from_the_other(), not_yet(), newer_ones_of_ours(), no_sense(), lies(), files(), orders_in_a_state(), saver(), looks_in_the_log(), asks_the_other();
+  streams(), goes_on(), own_ways(), from_the_other(), not_yet(), newer_ones_of_ours(), no_sense(), lies(), files(), behind(), orders_in_a_state(), saver(), looks_in_the_log(), asks_the_other();
   right_later(), lacks_messages(), help_each_other();
   return 0;
 }

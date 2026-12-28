@@ -1,0 +1,9 @@
+# One busy stock from 9:30 to 10:30, in Nasdaq's published formats, at thirty times its speed. Machines and gateways are
+# killed and stand still, and prices are lost. The file is made with
+#     python3 day/busy_open.py build/hour.tape --stocks 1 --standing 800 --scale 0.0125 --to 3610
+tape     file build/hour.tape
+setup    two copies, memory
+speak    nasdaq
+speed    30
+allow    trading stops for 1 s
+random   24 faults, seed 21, between 09:30:30 and 10:28:00, only kill freeze lose double gateway

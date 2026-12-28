@@ -9,6 +9,8 @@
 // a kill are in its folder "streams" (nasdaq/saved.hpp). The exchange may forget the old part of
 // its log: a gateway that was away for longer than --keep-mb of it asks the one on the other
 // machine. For that each has a --give-port, and --other is the one of the other gateway.
+// --store is the one of `safe`. With memory nothing is promised about a power cut, and the drive is not asked to
+// empty its cache, which would hold up the exchange. What is damaged after one is seen by its checksum.
 // kill -HUP makes it read the setup again. Everything is on 127.0.0.1.
 #include <sched.h>
 #include <sys/wait.h>
@@ -358,7 +360,7 @@ void live(const Args& args, nasdaq::Disk& disk, int alive, bool again) {
 
 int main(int argc, char** argv) try {
   Args args(argc, argv, {{"dir", ""}, {"exchange", "7101"}, {"setup", ""}, {"port", "7131"}, {"ask-port", "7132"}, {"feed-port-a", "7133"}, {"feed-port-b", "7134"},
-                         {"give-port", "0"}, {"other", ""}, {"save-ms", "1000"}, {"die-at", ""}, {"die-on", "0"},
+                         {"give-port", "0"}, {"other", ""}, {"store", "disk"}, {"save-ms", "1000"}, {"die-at", ""}, {"die-on", "0"},
                          {"beat-ms", "250"}, {"give-up-ms", "1000"}, {"linger-ms", "10000"}, {"spin", "no"}});
   stop_on_signals();
   signal(SIGHUP, [](int) { read_again = true; });
@@ -367,6 +369,8 @@ int main(int argc, char** argv) try {
   const std::string dir = args.str("dir"), streams = dir + "/streams";
   if (dir.empty() || args.str("setup").empty()) throw std::runtime_error("--dir and --setup are needed");
   std::filesystem::create_directories(streams);
+  if (args.str("store") != "memory" && args.str("store") != "disk") throw std::runtime_error("--store is disk or memory");
+  forced = args.str("store") == "disk";
   // Two locks. The first says that a gateway is alive. The last one can have been killed while a copy of it was
   // saving, and that one has only the second. It is waited for, as long as the disk may take.
   const auto lock = [&](const char* name, int most) {
