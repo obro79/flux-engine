@@ -1,6 +1,4 @@
-Written by tests/run_bugs.py safe: 76 of 76 bugs tried, 76 noticed, and by what.
-Two more were added on December 27 and tried by safe_bugs.py: what was not forced, and the drive's cache.
-Four more on the same day, for memory and for a full disk. They are at the end.
+Written by tests/run_bugs.py safe: 101 of 101 bugs tried, 101 noticed, and by what.
 
 tells what is not released yet
     safe, an old leader goes on talking, run 1: a released record was replaced
@@ -152,6 +150,33 @@ a snapshot counts before it is on the disk
     shelf: a snapshot is on the disk before it has its name, and then the name
 a new part of the journal begins before the old one is on the disk
     shelf: the end of a part of the journal is on the disk before the next one begins
+nobody does what a killed program left in the tail of its journal
+    shelf: ... is missing or empty. Use --new yes for a new pair, --rejoin yes for a replaced disk
+an old tail comes back over what was synced since
+    shelf: a journal that is synced has no tail
+the old tail is still there when the new one needs its room
+    shelf: a start needs room for what is only in the tail, and not for a second tail
+a second program takes the journal of a machine that runs
+    safe.py second: AssertionError: it does not say why it stopped: pair: the released log R was wrong: record 10444 is not the one in the journal. Wrote it again from the journal. The old files are in /var/folders/h7/167fj8nd2fvbc0bqtztgnw400000gn/T/flux-safe-sa2jv878/0/R.old-1
+    pair: another recorder owns this log
+the journal has no lock but those of its parts
+    shelf: a second program is refused although somebody has deleted the journal of the first
+an older program does not see that a new part of the journal is in use
+    shelf: an older program sees that the journal is in use, in each part
+does what is left in the tail while an older program has the journal
+    shelf: and one that runs is seen before anything is changed
+a tail without its journal stops every start
+    shelf: without its journal it does not start, says the same each time, and leaves the tail alone
+throws away a tail that still has all of the journal
+    shelf: ... is missing or empty. Use --new yes for a new pair, --rejoin yes for a replaced disk
+half a tail stays
+    shelf: half a tail does not stay
+an old part of the journal goes while a start still needs it
+    shelf: ... is missing or empty. Use --new yes for a new pair, --rejoin yes for a replaced disk
+the tail takes more than it can hold
+    shelf: ... is missing or empty. Use --new yes for a new pair, --rejoin yes for a replaced disk
+the journal waits for the disk although nothing is synced
+    safe.py stuck: AssertionError: trading stood still for [1202, 1203, 1201] ms while the disk did
 the name of a new part of the journal is not synced
     shelf: then the next part, and its name before anything is promised
 deletes a snapshot that the pair has not heard of
@@ -185,8 +210,6 @@ the program does not say what it had released
     closely.py lied_safe: AssertionError: it follows a leader that has other records in the place of those it had released
 a snapshot may replace what was released
     closely.py by_snapshot: AssertionError: it follows a leader that has other records in the place of those it had released
-lets in one trader for each round
-    feed: feed.cpp:1177: rounds < 200 (seed 1)
 remembers a number for each order for ever
     safe.py steady: AssertionError: a machine takes too much: {'records': (2009740, 4063170, 6116600, 8038960, 10005010), 'waiting': (13514, 13549, 13614, 13398, 13488), 'memory_mb': (187, 219, 314, 342, 500)}
 keeps every report
@@ -195,3 +218,5 @@ puts a snapshot together in memory
     snapshot_files: snapshot_files.cpp:476: most > 0 && most < 3 * snapshot::kPiece (seed 1)
 goes on when its journal can not be written
     safe.py disk_full: AssertionError: timed out waiting for the disk to be full: pair 0: term 0 starts
+lets in one trader for each round
+    feed: feed.cpp:1177: rounds < 200 (seed 1)
