@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
-        part: [checks, programs, pair, two machines]
+        part: [checks, programs, pair, two machines, gateway]
     name: ${{ matrix.part }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -70,6 +70,51 @@ jobs:
       - name: A made-up trading day with faults, its verdict and its page
         if: (success() || failure()) && matrix.part == 'two machines'
         run: python3 tests/day_stage.py --short
+      - name: Made-up days in Nasdaq's formats, with faults, judged with the logs and from outside
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_day.py
+      - name: Every message of OUCH, asked one by one, and the table that says what we do with it
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_rules.py
+      - name: Clients written from Nasdaq's documents trade through breaks, losses and kills
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_trade.py
+      - name: A death at every point of a short story, two programs with one login, one who never reads
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_deaths.py
+      - name: Hostile bytes, and random orders against a second reading of the documents
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_attack.py
+      - name: The log forgets, gateways are away for too long and disks are lost, and message 1 is still the same
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_forgets.py
+      - name: Every byte of a day with kills, held against the documents
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_bytes.py
+      - name: What was once found, like a record that stopped both gateways for good
+        if: (success() || failure()) && matrix.part == 'two machines'
+        run: python3 tests/nasdaq_found.py
+      - name: What must not happen with two machines, seen from close by, and on Linux with syncs held back
+        if: (success() || failure()) && matrix.part == 'gateway'
+        run: make closely CXX=clang++
+      - name: Lies about a Nasdaq day that fit together
+        if: (success() || failure()) && matrix.part == 'gateway'
+        run: python3 tests/nasdaq_judge_breaks.py
+      - name: Where the gateway and an exchange that forgets are joined, one promise at a time
+        if: (success() || failure()) && matrix.part == 'gateway'
+        run: python3 tests/nasdaq_joined.py
+      - name: Gateways that were away for too long, and machines that come back with nothing
+        if: (success() || failure()) && matrix.part == 'gateway'
+        run: python3 tests/nasdaq_away.py
+      - name: Power lost everywhere, a slow copy, a frozen gateway, deaths at each step of saving
+        if: (success() || failure()) && matrix.part == 'gateway'
+        run: python3 tests/nasdaq_breaks.py dark dark_kill dark_later slow_copy beside frozen one_chaos busy_disk
+      - name: A longer day in Nasdaq's formats, with snapshots on the way
+        if: (success() || failure()) && matrix.part == 'gateway'
+        run: python3 tests/nasdaq_long_day.py
+      - name: A real disk that fills up, breaks and loses its power
+        if: (success() || failure()) && matrix.part == 'gateway' && runner.os == 'Linux'
+        run: sudo env "PATH=$PATH" "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" make real-disk CXX=clang++
 
   fuzz:
     name: any bytes at all

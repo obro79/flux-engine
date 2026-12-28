@@ -35,14 +35,15 @@
 namespace flux {
 inline Command command_in(const Rec& r, const char* payload) {
   Command c;
-  if (r.len != sizeof c) throw std::runtime_error("this log does not hold exchange commands");
+  if (r.len < sizeof c) throw std::runtime_error("this log does not hold exchange commands");
   memcpy(&c, payload, sizeof c);
-  return known(c);
+  if (!good_tails(known(c), {payload + sizeof c, r.len - sizeof c})) throw std::runtime_error("this log does not hold exchange commands");
+  return c;
 }
 }  // namespace flux
 
 namespace flux::snapshot {
-inline constexpr u64 kMagic = 0x33305356584c4600;  // Change it when anything in a snapshot changes, or what the exchange does with a command.
+inline constexpr u64 kMagic = 0x34305356584c4600;  // Change it when anything in a snapshot changes, or what the exchange does with a command.
 
 // The two ways through carry(). Only types without hidden gaps go in, so the same
 // state always gives the same bytes. The tests compare states that way.
@@ -59,6 +60,7 @@ struct Writer {
     (*this)(u64(all.size()));
     for (auto& x : all) (*this)(x);
   }
+  void text(const std::string& s) { (*this)(u64(s.size())), out += s; }
 };
 struct Reader {
   static constexpr bool kReads = true;
@@ -66,6 +68,8 @@ struct Reader {
   template <class T>
   void operator()(T& x) {
     if (in.size() < sizeof x) throw std::runtime_error("a snapshot is shorter than it should be");
+    if constexpr (std::is_same_v<T, bool>)
+      if (u8(in[0]) > 1) throw std::runtime_error("a snapshot with something between yes and no");
     memcpy(&x, in.data(), sizeof x);
     in.remove_prefix(sizeof x);
   }
@@ -76,6 +80,12 @@ struct Reader {
       typename List::value_type x;
       (*this)(x), all.insert(all.end(), x);
     }
+  }
+  void text(std::string& s) {
+    u64 n;
+    (*this)(n);
+    if (in.size() < n) throw std::runtime_error("a snapshot is shorter than it should be");
+    s = in.substr(0, n), in.remove_prefix(n);
   }
 };
 template <class N>
@@ -204,11 +214,23 @@ inline std::shared_ptr<const Saved> newest(const std::string& dir, char name, u6
   return nullptr;
 }
 
+// Deletes log files before this one, oldest first. The last `keep` bytes of them stay for programs
+// that read the log from outside, such as nasdaq_gate. One that died can not fill the disk.
+inline void delete_logs(const std::string& dir, char name, u64 before, u64 keep, const std::function<void(const std::string& path)>& remove) {
+  std::vector<std::pair<u64, u64>> old;
+  u64 bytes = 0;
+  for (u64 file : log_files(dir, name))
+    if (file < before) old.push_back({file, std::filesystem::file_size(log_path(dir, name, file))}), bytes += old.back().second;
+  for (auto [file, size] : old) {
+    if (bytes <= keep) return;
+    remove(log_path(dir, name, file)), bytes -= size;
+  }
+}
 // Steps 4 and 5. `kept` are the places of the last two, older first. An older one
 // that does not exist is the start of the log, and then no log file can go. Nor can
 // one that somebody still reads: our repair service is in file `read` now, and
 // other programs hold the lock that the whole folder has.
-inline void delete_old(const std::string& dir, char name, const std::array<Place, 2>& kept, u64 read, bool logs, const Step& step) {
+inline void delete_old(const std::string& dir, char name, const std::array<Place, 2>& kept, u64 read, bool logs, u64 keep, const Step& step) {
   std::unique_ptr<Lock> alone;
   try {
     alone = std::make_unique<Lock>(dir, "", "somebody reads the old files");
@@ -217,9 +239,7 @@ inline void delete_old(const std::string& dir, char name, const std::array<Place
   }
   for (u64 seq : all(dir, name))
     if (seq != kept[0].seq && seq != kept[1].seq) std::filesystem::remove(path_of(dir, name, seq)), step("snapshot-deleted");
-  if (!logs) return;
-  for (u64 file : log_files(dir, name))
-    if (file < std::min(kept[0].file, read)) std::filesystem::remove(log_path(dir, name, file)), step("log-deleted");
+  if (logs) delete_logs(dir, name, std::min(kept[0].file, read), keep, [&](const std::string& path) { std::filesystem::remove(path), step("log-deleted"); });
 }
 
 struct Choice {
@@ -228,6 +248,7 @@ struct Choice {
   i64 every;       // No two snapshots begin within this many ns. 0: one for each log file, for tests.
   bool delete_logs;
   u32 orders = kMaxOrders;  // Room in the book. The tests need less.
+  u64 keep_bytes = 0;       // Of the log files that could go.
   // On two machines the pair decides when an old one may go, and so it has to know of each new
   // one. Then nothing is deleted here.
   std::function<void(const Written&)> hand_over = {};
@@ -262,17 +283,18 @@ class Taker {
     return in_a_hurry() ? grown / 8 >= choice_.log_most : grown >= std::min(weight_, choice_.log_most);
   }
   bool in_a_hurry() const { return choice_.hurry && *choice_.hurry; }
-  // Of all up to `end`, which is the last record that the nodes have seen.
-  void take(const Place& end, u64 repair_reads) try {
+  // Of all up to `end`, which is the last record that the nodes have seen. `surely`: also if it is not worth it.
+  void take(const Place& end, u64 repair_reads, bool surely) try {
+    if (!surely && !worth_it(end)) return;  // That looks at the log file, and somebody may have deleted it.
     // Perhaps we could not delete last time: somebody was reading, or we were killed. On
     // a full disk there is no room for a new snapshot before the old files are gone.
-    if (older_.seq) delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, step_);
+    if (older_.seq) delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, choice_.keep_bytes, step_);
     const i64 began = now_ns();
     due_ = soonest_ = began + choice_.every;
     const Written w = save(dir_, name_, {end, state_of(venue_), state_of(repair_), {}}, step_);
     older_ = std::exchange(saved_, end), weight_ = w.size;
     if (choice_.hand_over) choice_.hand_over(w), older_ = {};
-    else delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, step_);
+    else delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, choice_.keep_bytes, step_);
     // Then reads on for as long as that took. If saving takes longer than filling a file,
     // and we did it after each one, we would fall behind for ever.
     const i64 now = now_ns();
@@ -298,11 +320,11 @@ class Taker {
     Rec r;
     const char* p;
     if (!log_.next(r, p)) {
-      if (in_a_hurry() && before.seq > saved_.seq && now_ns() >= soonest_) take(before, repair_reads);
+      if (in_a_hurry() && before.seq > saved_.seq && now_ns() >= soonest_) take(before, repair_reads, true);
       return false;
     }
     // Is this the first record of another file? The nodes have not seen it yet.
-    if (log_.place().file != before.file && before.seq > saved_.seq && now_ns() >= due_ && worth_it(before)) take(before, repair_reads);
+    if (log_.place().file != before.file && before.seq > saved_.seq && now_ns() >= due_) take(before, repair_reads, false);
     const Command c = command_in(r, p);
     venue_.restore(c), repair_.follow(c, true);
     return true;

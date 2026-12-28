@@ -53,7 +53,7 @@ struct Report {
   i64 t;        // When the exchange took the command that caused this.
   u64 order;    // The trader's id for the order. Welcome and Refused: the last command id taken.
   u64 request;  // The command this answers, or 0. Welcome: the last report number there is.
-  i64 program;  // The program that sent that command, or 0.
+  i64 program;  // The program that sent that command, or 0. The Welcome of a nasdaq_gate: when the exchange last surely led.
   u64 qty;      // Welcome and Refused: how many of the oldest reports are no longer kept.
   i64 session;  // The session this was first said in. With `number` it names one report and no other.
   i64 previous;  // The session of the report numbered one less, or 0. A chain that a stale report can not join.
@@ -158,8 +158,44 @@ inline bool from_version_1(const Command& c) { return c.magic == 0x3144 && c.sto
 // A command out of a log. An old one would mean something else here, so nobody may go on with it.
 inline const Command& known(const Command& c) {
   if (from_version_1(c)) throw std::runtime_error("this log is from before there were stocks. Only the version that wrote it can read it");
-  if (c.magic != kCommandMagic) throw std::runtime_error("this log does not hold exchange commands");
+  if (!is_command(c)) throw std::runtime_error("this log does not hold exchange commands");
   return c;
+}
+inline bool is_session_mark(const Command& c) { return c.trader == 0 && !from_outside(c); }
+inline bool is_order(const Command& c) { return c.trader != 0 && c.act != Act::Login && !from_outside(c); }
+// A command from outside and its text, as they travel and as the log keeps them: the
+// command, then Tails with a length in two bytes, the text, and zeros.
+inline std::string with_text(Command c, std::string_view text) {
+  Wish w = wish(c);
+  std::string all{char(text.size()), char(text.size() >> 8)};
+  all += text;
+  w.more = u8((all.size() + sizeof(Tail::text) - 1) / sizeof(Tail::text));
+  if (text.size() > 0xffff || (all.size() + sizeof(Tail::text) - 1) / sizeof(Tail::text) != w.more) throw std::length_error("too long a text for one command");
+  set_wish(c, w);
+  std::string out(bytes(c));
+  for (size_t at = 0; at < all.size(); at += sizeof(Tail::text)) {
+    Tail t{{}, kTailMagic};
+    memcpy(t.text, all.data() + at, std::min(all.size() - at, sizeof t.text));
+    out += bytes(t);
+  }
+  return out;
+}
+// How long the command at the front is, with all that belongs to it.
+inline size_t whole_size(const Command& c) { return sizeof c + (from_outside(c) ? wish(c).more * sizeof(Tail) : 0); }
+// Whether these are the Tails that this command says it has.
+inline bool good_tails(const Command& c, std::string_view tails) {
+  if (sizeof c + tails.size() != whole_size(c)) return false;
+  for (Tail t; !tails.empty(); tails.remove_prefix(sizeof t))
+    if (memcpy(&t, tails.data(), sizeof t); t.magic != kTailMagic) return false;
+  return true;
+}
+// The text of a command, out of its good Tails. Empty if it has none, or not all.
+inline std::string text_of(std::string_view tails) {
+  std::string all;
+  for (; tails.size() >= sizeof(Tail); tails.remove_prefix(sizeof(Tail))) all.append(tails.data(), sizeof(Tail::text));
+  if (all.size() < 2) return "";
+  const size_t n = size_t(u8(all[0])) | size_t(u8(all[1])) << 8;
+  return n <= all.size() - 2 ? all.substr(2, n) : "";
 }
 inline Md md_at(std::string_view body, u32 i) {
   Md m;

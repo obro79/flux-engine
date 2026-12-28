@@ -1,13 +1,12 @@
-// FAILS, and is meant to until src/pair.hpp is changed. Found by build/fuzz_pair on December 27, 2026:
+// A snapshot message says who led since record 1 (its Reigns). Pair::given() once took one that says nothing of
+// that. It threw away its own log, stored a journal without that list, and started again. That start refused the
+// journal, as one "from an older version", so this machine could never start again without a new disk.
+// No honest machine sends such a message, and no other version gets past the first word of a
+// connection. But other messages of that kind are passed over, and this one is now too:
+// a snapshot of records up to `seq` > 0 needs at least one Reign, or it is not taken.
+// Found by build/fuzz_pair on December 27, 2026:
 //
 //   base64 -d <<< AQUqAAEAAAAAAAA40tLS0tLS0tLS0tIDAANvbmUCDQMBAXgAFAsDAPwp > x && build/fuzz_pair x
-//
-// A snapshot message says who led since record 1 (its Reigns). Pair::given() takes one that says nothing of
-// that. It throws away its own log, stores a journal without that list, and starts again. That start refuses the
-// journal, as one "from an older version", so this machine can never start again without a new disk.
-// No honest machine sends such a message, and no other version gets past the first word of a
-// connection. But other messages of that kind are passed over, and this one should be too:
-// a snapshot of records up to `seq` > 0 needs at least one Reign, or it is not taken.
 //
 //   make build/snapshot_without_leaders && build/snapshot_without_leaders
 #include <map>

@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import types
+import urllib.request
 import zlib
 from pathlib import Path
 
@@ -307,27 +308,34 @@ def stuck():
 
 def slow():
     """More orders at once than the exchange can take. It may take as long as it needs, also after the last one was
-    due, and then the runner says how fast the day really went and which program was busy. It used to break off."""
-    healed = runs.HEALED
+    due, and then the runner says how fast the day really went and which program was busy. It used to break off.
+    That shows only if the day goes on for longer after its last order was due than the runner is patient. How long
+    that takes depends on the computer, so a day that was over too soon is played again with more orders."""
+    healed, length, asked, patience = runs.HEALED, 600, 1000, 1  # A scenario can not ask for more than 1000.
     try:
-        runs.HEALED = 0  # So the second of patience that is left is less than this day takes.
+        runs.HEALED = 0  # So a second of patience is left.
         with tempfile.TemporaryDirectory() as folder:
-            # Ten minutes in 0.6 s. The day of one stock has 0.9 million orders then, and that was too little once the
-            # exchange took a million in a second. This one has 2.3 million.
-            many = busy_open.busy_open(Path(folder) / "many", 3, to=600, stocks=300, standing=6000, scale=0.2)
-            result, said = play("", head=HEAD.replace("made-up, seed 3, 14 s", f"file {many.path}").replace("speed 1", "speed 1000"))
+            # Ten minutes in 0.6 s, with 2.3 million orders, and then with more.
+            for scale in (0.2, 0.4, 0.8):
+                many = busy_open.busy_open(Path(folder) / f"many-{scale}", 3, to=length, stocks=300, standing=6000, scale=scale)
+                result, said = play("", head=HEAD.replace("made-up, seed 3, 14 s", f"file {many.path}").replace("speed 1", f"speed {asked}"))
+                speed, used, enough = result["speed"], result["used"], length / asked + patience
+                # The runner may have more to say, such as that its own player was late with some orders. That is no reason to
+                # stop here: the day was then still too short to show anything.
+                assert "still waits" not in " ".join(result["why"]) and result["answered"] == result["judge"]["lines"], result["why"]
+                assert result["lost"] == 0 and result["judge"]["word"] in (runs.KEPT, runs.STOPPED), result["judge"]
+                if speed["seconds"] > enough:
+                    break
     finally:
         runs.HEALED = healed
-    speed, used = result["speed"], result["used"]
-    assert "still waits" not in " ".join(result["why"]) and result["answered"] == result["judge"]["lines"], result["why"]
-    assert result["lost"] == 0 and result["judge"]["word"] in (runs.KEPT, runs.STOPPED), result["judge"]
-    assert speed["asked"] == 1000 and speed["seconds"] > 1.6 and speed["reached"] < 1000 * 0.6 / 1.6, speed
+    assert speed["asked"] == asked and speed["seconds"] > enough, (length, speed, result["why"])
+    assert abs(speed["reached"] - length / speed["seconds"]) < 0.1 * speed["reached"], speed  # It says how fast the day really went.
     need = float(said.split("may need ")[1].split()[0]) * 1000
     assert "reached" in said and need / 4 < used["disk_mb"] < need, f"{used['disk_mb']} MB, and {need} were worked out"
     busiest = max((p["busy_most"] or 0, name) for name, p in used["programs"].items())
     if sys.platform in ("darwin", "linux"):
         assert busiest[0] > 0.05 and all(p["memory_mb"] for n, p in used["programs"].items() if n.startswith("copy")), used
-    return {"reached": speed["reached"], "busiest": busiest[1]}
+    return {"reached": speed["reached"], "of_a_day_of_s": length, "busiest": busiest[1]}
 
 
 def bug():
@@ -384,6 +392,24 @@ def processes():
     """Each as "pid group command"."""
     out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,pgid=,command="], capture_output=True, text=True, check=True)
     return out.stdout.splitlines()
+
+
+def starts():
+    """The page as `make day` starts it: it says where it is, answers there, and ends when asked to."""
+    command = [sys.executable, ENGINE / "day/stage.py", "--port", "0", "--build", BUILD]
+    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        said = p.stdout.readline()
+        assert said.startswith("open http://127.0.0.1:"), said + p.stdout.read()
+        with urllib.request.urlopen(said.split()[1], timeout=10) as page:
+            assert page.status == 200 and b"<html" in page.read()
+        p.send_signal(signal.SIGINT)
+        assert p.wait(30) == 0, p.stdout.read()
+    finally:
+        p.kill()
+        p.wait()
+        p.stdout.close()
+    return {}
 
 
 def leaves():
@@ -519,7 +545,9 @@ def page():
         gone = [s for s in away if (s["silent_ms"] or 0) < 100 and s["checked"]["upto"] > s["faults"][0]["clock"]]
         assert gone and all("logs" in s["checked"]["behind"] for s in gone), "both logs, it says, while one copy was dead"
         part = [s for s in away if s["checked"]["sure"] == "part"]
-        assert part and all(s["checked"]["behind"].get("logs", "~") < s["checked"]["upto"] for s in part[1:]), "it does not say how far the logs were compared"
+        # Shown are whole seconds. So at first both can be the same one, and it must show once the copy is away for longer.
+        reach = [(s["checked"]["behind"].get("logs", "~"), s["checked"]["upto"], s["faults"][0]["clock"][:8]) for s in part]
+        assert part and all(logs <= min(upto, died) for logs, upto, died in reach[1:]) and reach[-1][0] < reach[-1][1], f"it does not say how far the logs were compared: {reach}"
         dark = [s for s in turned if "dead" in s["parts"] and (s["silent_ms"] or 0) > 150]
         assert dark and all(s["lost"]["sure"] != "good" for s in dark), "green while nobody was answered"
         end = v.wait("the end", lambda s: s["phase"] in ("over", "failed"), 90)
@@ -649,8 +677,8 @@ def looked_twice():
         assert bool(look.broken) == shown, said
 
 
-TESTS = {t.__name__: t for t in (words, tells, day, crowded, misfit, wide, twice, mixed, nothing, asleep, stopped, stuck, slow, bug, disk, leaves, page, fails, nobody)}
-SHORT = ("words", "tells", "day", "crowded", "misfit", "wide", "nothing", "slow", "bug", "twice", "mixed", "page", "fails")
+TESTS = {t.__name__: t for t in (words, tells, day, crowded, misfit, wide, twice, mixed, nothing, asleep, stopped, stuck, slow, bug, disk, starts, leaves, page, fails, nobody)}
+SHORT = ("words", "tells", "day", "crowded", "misfit", "wide", "nothing", "slow", "bug", "starts", "twice", "mixed", "page", "fails")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

@@ -3,9 +3,11 @@
     python3 day/scenario.py day/scenarios/two-kills.txt       prints it with "random" written out
 
     tape     made-up, seed 7                # a made-up day of 90 s. Another length: made-up, seed 7, 180 s
+                                            # Many stocks, from 9:30 to 16:00: made-up, seed 7, 300 stocks
                                             # Or one from a file: file /path/of/a.tape
     setup    two copies, memory             # or disk. Then, if wanted: silence 100 ms
     speed    1                              # market time runs this many times as fast
+    speak    flux                           # our own format. Or nasdaq: OUCH 5.0 and ITCH 5.0, through nasdaq_gate
     allow    trading stops for 1 s
 
     09:30:15      kill the leader, back after 3 s
@@ -19,6 +21,9 @@ a takeover does not get faster when the day does.
 
 "later" counts from the start of the line above it, and belongs to that line. Every other
 fault waits until both copies hold the same log.
+
+In a day that speaks nasdaq there is one more to kill: "kill the leader's gateway, back after 500 ms".
+By chance only if it is asked for: "random 5 faults, seed 42, between 10:00 and 15:00, only kill double gateway".
 
 "random" becomes ordinary lines before anything runs, and those lines are what is played
 and kept. The same seed always gives the same lines. Any word that is not known here
@@ -34,8 +39,10 @@ from pathlib import Path
 
 LEADER, FOLLOWER, WITNESS = "the leader", "the follower", "the witness"
 WHOM = (LEADER, FOLLOWER, WITNESS, "the leader and the witness")
+GATEWAY = "the leader's gateway"
+SPEAK = ("flux", "nasdaq")
 LINES = {"line A": "A", "line B": "B", "both lines": "AB"}
-KINDS = ("kill", "freeze", "lose", "double")
+KINDS = ("kill", "freeze", "lose", "double")  # What random takes by itself. "gateway" has to be asked for: "only kill gateway".
 TICK = 1_000_000  # Everything here is written in whole milliseconds, and kept in nanoseconds.
 MOST = 1000  # Lines. More is a mistake.
 
@@ -70,20 +77,23 @@ class Fault:
 class Scenario:
     seed: int | None = 7  # Of the made-up day, or None if a file is played.
     seconds: int = 90
+    stocks: int = 1  # More than one: the other kind of made-up day, a whole one with everything that Nasdaq's file has.
     tape: str = ""
     store: str = "memory"
     silence: int | None = None  # How long a copy hears nothing before it wants to lead. None: as the exchange has it.
     speed: float = 1
+    speak: str = "flux"
     allow: int = 1_000_000_000
     faults: tuple = ()
 
     def text(self):
         silence = f", silence {length(self.silence)}" if self.silence else ""
-        day = f"made-up, seed {self.seed}" + (f", {self.seconds} s" if self.seconds != 90 else "")
+        day = f"made-up, seed {self.seed}" + (f", {self.stocks} stocks" if self.stocks > 1 else f", {self.seconds} s" if self.seconds != 90 else "")
         head = [
             f"tape     {day if self.seed is not None else f'file {self.tape}'}",
             f"setup    two copies, {self.store}{silence}",
             f"speed    {self.speed:g}",
+            *([f"speak    {self.speak}"] if self.speak != "flux" else []),
             f"allow    trading stops for {length(self.allow)}",
         ]
         return "\n".join([*head, "", *(f.text() for f in self.faults)]).rstrip() + "\n"
@@ -147,6 +157,8 @@ def fault(text):
         return found
     else:
         raise Wrong(f'"{text}" is not a fault I know')
+    if found.to == GATEWAY and found.what == "kill" and found.lasts:
+        return found  # It has to come back, or nobody could trade until the end.
     if found.to not in WHOM:
         raise Wrong(f'I can {found.what} {", ".join(WHOM[:3])} or {WHOM[3]}, not "{found.to}"')
     return found
@@ -174,8 +186,8 @@ def written_out(text):
     count, seed, first, last = int(m[1]), int(m[2]), when(m[3]), when(m[4])
     kinds = tuple(m[5].split()) if m[5] else KINDS
     for kind in kinds:
-        if kind not in KINDS:
-            raise Wrong(f'random knows {", ".join(KINDS)}, not "{kind}"')
+        if kind not in (*KINDS, "gateway"):
+            raise Wrong(f'random knows {", ".join(KINDS)} and gateway, not "{kind}"')
     if first >= last or not count:
         raise Wrong("random needs at least one fault, and a time that ends after it begins")
     rnd = random.Random(seed)
@@ -192,6 +204,8 @@ def written_out(text):
             out.append([Fault("kill", pick(WHOM[:3]), at, lasts=(1000 + int(rnd.random() * 2000)) * TICK)])
         elif kind == "freeze":
             out.append([Fault("freeze", pick(WHOM[:3]), at, lasts=(50 + int(rnd.random() * 950)) * TICK)])
+        elif kind == "gateway":
+            out.append([Fault("kill", GATEWAY, at, lasts=(100 + int(rnd.random() * 900)) * TICK)])
         elif kind == "lose":
             lost = 5 + int(rnd.random() * 45)
             out.append([Fault("lose", pick(tuple(LINES)), at, percent=lost, lasts=(1 + int(rnd.random() * 3)) * 10**9)])
@@ -211,6 +225,10 @@ def head(scenario, word, rest):
             if not 12 <= int(m[2] or 90) <= 3600:
                 raise Wrong("a made-up day has 12 to 3600 seconds")
             return replace(scenario, seed=int(m[1]), seconds=int(m[2] or 90), tape="")
+        if m := re.fullmatch(r"made-up, seed (\d{1,9}), (\d{1,4}) stocks", rest):
+            if not 4 <= int(m[2]) <= 5000:
+                raise Wrong("a made-up day of many stocks has 4 to 5000")
+            return replace(scenario, seed=int(m[1]), stocks=int(m[2]), tape="")
         if m := re.fullmatch(r"file (\S.*)", rest):
             return replace(scenario, seed=None, tape=m[1])
         raise Wrong(f'the tape is "made-up, seed 7" or "file" and its path, not "{rest}"')
@@ -223,6 +241,10 @@ def head(scenario, word, rest):
         if not re.fullmatch(r"\d{1,4}(\.\d{1,3})?", rest) or not 0.1 <= float(rest) <= 1000:
             raise Wrong(f'the speed is a number from 0.1 to 1000, not "{rest}"')
         return replace(scenario, speed=float(rest))
+    if word == "speak":
+        if rest not in SPEAK:
+            raise Wrong(f'a day speaks {" or ".join(SPEAK)}, not "{rest}"')
+        return replace(scenario, speak=rest)
     m = re.fullmatch(r"trading stops for (.+)", rest)
     if not m:
         raise Wrong(f'what I can allow is "trading stops for 1 s", not "{rest}"')
@@ -240,7 +262,7 @@ def parse(text):
             continue
         word, _, rest = line.partition(" ")
         try:
-            if word in ("tape", "setup", "speed", "allow"):
+            if word in ("tape", "setup", "speed", "speak", "allow"):
                 if word in said:
                     raise Wrong(f"{word} is there twice")
                 said.add(word)
@@ -261,7 +283,13 @@ def parse(text):
             raise Wrong(f"line {number}: {why}") from None
     if missing := {"tape", "setup"} - said:
         raise Wrong(f"it does not say which {' and which '.join(sorted(missing))}")
-    return replace(found, faults=in_order(together))
+    return speaking(replace(found, faults=in_order(together)), found.speak)
+
+
+def speaking(plan, speak):
+    if speak != "nasdaq" and any(f.to == GATEWAY for f in plan.faults):
+        raise Wrong(f"only a day that speaks nasdaq has a gateway to kill: {GATEWAY}")
+    return replace(plan, speak=speak)
 
 
 def read(path):

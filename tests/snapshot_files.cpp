@@ -418,7 +418,7 @@ void no_heavier_than_the_log(bool restart, u64 most) {
   LogWriter log(m.dir, 'V', 64 << 10);
   add(m, log, 60 * kFile + 1);
   std::vector<u64> weights, places;
-  const snapshot::Choice choice{10, 10, 1, false, 100'000, [&](const snapshot::Written& w) { weights.push_back(w.size), places.push_back(w.at.file); }, most * (64 << 10)};
+  const snapshot::Choice choice{10, 10, 1, false, 100'000, 0, [&](const snapshot::Written& w) { weights.push_back(w.size), places.push_back(w.at.file); }, most * (64 << 10)};
   std::optional<snapshot::Taker> taker(std::in_place, m.dir, 'V', nullptr, choice, quiet);
   i64 before = now_ns();
   for (size_t known = 0; taker->next(99); before = now_ns())
@@ -450,6 +450,18 @@ void another_version() {
   write_file(path, text.replace(0, size, bytes(sum)));
   CHECK(!snapshot::newest(m.dir, 'V'));
 }
+// The size of a snapshot is held against the log file that is full now. If somebody has deleted just that one by hand,
+// this ended the exchange.
+void file_is_gone() {
+  Machine m;
+  LogWriter log(m.dir, 'V', 64 << 10);
+  add(m, log, 3 * kFile);
+  snapshot::Taker taker(m.dir, 'V', nullptr, {10, 10, 1, false, kRoom}, quiet);
+  for (u32 n = 0; n < kFile; n++) CHECK(taker.next(99));
+  fs::remove(log_path(m.dir, 'V', 1));
+  for (u32 n = kFile; n < 3 * kFile; n++) CHECK(taker.next(99));
+  CHECK(!taker.next(99) && snapshot::newest(m.dir, 'V')->at.seq == 2 * kFile);  // After the next file it has one.
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -460,7 +472,7 @@ int main(int argc, char** argv) {
     another_log(), another_version();
     lost_page(5, 5, 5 * kFile + 500), lost_page(3, 2, 2 * kFile + 85);
     leftovers(false), leftovers(true);
-    failed_snapshot();
+    failed_snapshot(), file_is_gone();
     hurry(), hurry_on_the_way();
     pause_between(1, 100'000, 0, 6), pause_between(3'600'000'000'000, 0, 10'000, 1);
     for (bool restart : {false, true})

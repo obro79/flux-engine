@@ -177,9 +177,15 @@ inline void mend_released_log(const std::string& dir, const Pair& node, u64 file
   const std::string wrong = check_released_log(dir, node, from), made = dir + "/R.new";
   if (wrong.empty()) return;
   std::filesystem::remove_all(made);  // From a start that was killed here.
+  // What R has before that record leads to it if R has it too, at its place. Then it stays: whoever reads from outside
+  // may not be further. After a power cut that made a hole on both machines there was no gateway any more that could go on.
+  bool leads = false;
   if (from.seq) {
+    std::string front(from.offset, 0);
+    if (Map m = map_log(log_path(dir, 'R', from.file)); m && m.size() >= from.offset + last.size() && std::string_view(m.data() + from.offset, last.size()) == last)
+      leads = true, front.assign(m.data(), from.offset);
     std::filesystem::create_directory(made);
-    make_file(log_path(made, 'R', from.file), std::max<u64>(file_bytes & ~u64(7), from.offset + last.size() + 8), std::string(from.offset, 0).append(last));
+    make_file(log_path(made, 'R', from.file), std::max<u64>(file_bytes & ~u64(7), from.offset + last.size() + 8), front.append(last));
   }
   {
     LogWriter log(made, 'R', file_bytes, from);
@@ -194,7 +200,7 @@ inline void mend_released_log(const std::string& dir, const Pair& node, u64 file
   for (u64 file : log_files(dir, 'R')) std::filesystem::create_hard_link(log_path(dir, 'R', file), log_path(old, 'R', file));
   for (u64 file : log_files(made, 'R')) std::filesystem::rename(log_path(made, 'R', file), log_path(dir, 'R', file));
   for (u64 file : log_files(old, 'R'))
-    if (std::filesystem::equivalent(log_path(old, 'R', file), log_path(dir, 'R', file))) std::filesystem::remove(log_path(dir, 'R', file));
+    if (!(leads && file < from.file) && std::filesystem::equivalent(log_path(old, 'R', file), log_path(dir, 'R', file))) std::filesystem::remove(log_path(dir, 'R', file));
   std::filesystem::remove_all(made);
   // With snapshots this can happen again and again, so of the old ones only the first and the last stay.
   if (!before.empty()) before.erase(before.begin());

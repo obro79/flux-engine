@@ -25,65 +25,13 @@
 #include "player.hpp"
 
 #include <atomic>
-#include <memory>
-#include <thread>
 
 #include "../venue_net.hpp"
+#include "play_files.hpp"
 using namespace flux;
 using namespace flux::day;
 
 namespace {
-// A file of rows that grows, with its space really set aside. The first write to a page of it can wait
-// for the disk, and while the exchange writes a lot that can be long. Meanwhile we would send nothing and
-// hear nothing. So a thread does that first write, a little ahead of us.
-template <class T>
-class Rows {
-  std::string path_;
-  std::unique_ptr<File> file_;
-  Map map_;
-  size_t room_ = 0, used_ = 0;
-  std::atomic<size_t> reached_{0};
-  std::atomic<bool> over_{false};
-  std::thread ahead_;
-
-  void walk_ahead(const Map& own) const {
-    for (size_t done = 0; !over_; usleep(1000))
-      for (const size_t end = std::min(own.size() & ~size_t(7), reached_ * sizeof(T) + (32 << 20)); done < end && !over_; done += 4096)
-        __atomic_fetch_or(reinterpret_cast<volatile u64*>(own.data() + done), 0, __ATOMIC_RELAXED);  // Changes nothing.
-  }
-  void stop() {
-    over_ = true;
-    if (ahead_.joinable()) ahead_.join();
-  }
-
- public:
-  Rows(const std::string& path, size_t room) : path_(path), file_(std::make_unique<File>(path, O_RDWR | O_CREAT | O_EXCL)) {
-    grow(room);
-    // It has a view of its own, because ours is replaced when the file grows. Then it has nothing more to do.
-    ahead_ = std::thread([this, own = Map(dup(file_->fd), room * sizeof(T), true)] { walk_ahead(own); });
-  }
-  ~Rows() { stop(); }
-  T* at(size_t i) {
-    if (i > reached_.load(std::memory_order_relaxed)) reached_.store(i, std::memory_order_relaxed);
-    return reinterpret_cast<T*>(map_.data()) + i;
-  }
-  size_t used() const { return used_; }
-  void grow(size_t room) {
-    reserve(file_->fd, room_ * sizeof(T), room * sizeof(T));
-    map_ = Map(dup(file_->fd), room * sizeof(T), true);
-    room_ = room;
-  }
-  T* next() {
-    if (used_ == room_) grow(room_ + std::max<size_t>(room_ / 2, 1024));
-    return at(used_++);
-  }
-  // Gives back what was not needed.
-  void end(size_t rows) {
-    stop();
-    map_ = Map();
-    if (ftruncate(file_->fd, off_t(rows * sizeof(T)))) fail("shorten " + path_);
-  }
-};
 struct Heard {
   i64 when;
   char report[sizeof(Report)];
@@ -91,32 +39,13 @@ struct Heard {
 static_assert(sizeof(Heard) == 96);
 
 struct Notes {
-  Rows<i64> ready, sent;
-  Rows<Heard> heard;
+  NoteRows<i64> ready, sent;
+  NoteRows<Heard> heard;
   Notes(const std::string& dir, size_t lines) : ready(dir + "/ready", lines), sent(dir + "/sent", lines), heard(dir + "/heard", 1024 + lines * 5 / 2) {}
   void hear(std::string_view m, i64 now) {
     Heard* row = heard.next();
     memcpy(row->report, m.data(), sizeof row->report);
     __atomic_store_n(&row->when, now, __ATOMIC_RELEASE);  // Last: now it counts.
-  }
-};
-
-struct Tape {
-  Map map;
-  TapeHead head;
-  std::span<const TapeLine> lines;
-  explicit Tape(const std::string& path) {
-    const File file(path, O_RDONLY);
-    struct stat s;
-    if (fstat(file.fd, &s)) fail("look at " + path);
-    if (size_t(s.st_size) < sizeof head) errno = 0, fail(path + " is not a tape");
-    map = Map(dup(file.fd), size_t(s.st_size), false);
-    memcpy(&head, map.data(), sizeof head);
-    const size_t body = map.size() - sizeof head;
-    if (head.magic != kTapeMagic || head.lines > body / sizeof(TapeLine) || head.trades > body / sizeof(TapeTrade) || body != head.lines * sizeof(TapeLine) + head.trades * sizeof(TapeTrade))
-      errno = 0, fail(path + " is not a tape, or not all of it");
-    if (crc32(map.data() + sizeof head, body) != head.crc) errno = 0, fail(path + " is damaged");
-    lines = {reinterpret_cast<const TapeLine*>(map.data() + sizeof head), head.lines};
   }
 };
 

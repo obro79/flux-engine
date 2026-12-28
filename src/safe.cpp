@@ -168,6 +168,7 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
     if (venue.take_lost_lead()) world.door.hang_up();
     mine = venue.mine();  // Before the log below has its mark.
     while (log.seq() < venue.applied()) pair::add_released(log, venue.pair());
+    venue.tell_gate(world);
     log.tidy();
     world.door.flush();
     world.shelf.reads = helper.file();

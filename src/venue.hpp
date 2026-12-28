@@ -48,21 +48,21 @@ inline void add_market_data(const std::vector<Event>& events, i64 t, std::vector
   }
   if (out.size() > before) out.back().last = 1;
 }
-// The log holds three kinds of record. Orders, which are for the book. The first
+// The log holds four kinds of record. Orders, which are for the book. The first
 // login of each program, which only says who may trade. And a mark that the
 // exchange writes each time it starts. That is the only one from trader 0, and
 // nobody else can send one: receive() lets no message from trader 0 in, whatever
 // it says. A login changes no prices, so RepairNode need not tell it from an order.
+// The fourth kind is what the program nasdaq_gate put into words for us. It is the only
+// one that is longer than a Command. See Wish.
 inline Command session_mark(i64 now) { return {now, 0, 0, 0, 0, 0, 0, Act::Begin, 0, 0, kCommandMagic}; }
-inline bool is_session_mark(const Command& c) { return c.trader == 0; }
-inline bool is_order(const Command& c) { return c.trader != 0 && c.act != Act::Login; }
 
 template <class F>
 void each_command(std::string_view stored, F&& f) {
   for (; stored.size() >= sizeof(Command); stored.remove_prefix(sizeof(Command))) {
     Command c;
     memcpy(&c, stored.data(), sizeof c);
-    f(c);
+    if (c.magic != kTailMagic) f(c);
   }
 }
 
@@ -120,6 +120,9 @@ class VenueNode : public Node {
   Session session_;
   i64 beat_ = 0;
   i64 newest_t_ = 0;  // The highest time on any command.
+  bool gate_waits_ = false;  // Something has happened, and nasdaq_gate was not told.
+  NodeId gate_ = 0;   // The connection of nasdaq_gate, or 0,
+  u64 gate_name_ = 0;  // and which one it is. A later one has a higher name.
   std::string packet_;
 
   // Does our log hold the last report this trader has? If report 58 from session
@@ -133,12 +136,12 @@ class VenueNode : public Node {
   void apply(const Command& c, bool live) {
     newest_t_ = std::max(newest_t_, c.t);
     if (is_session_mark(c)) return new_session(c);
-    if (!is_order(c)) return new_program(c);
+    if (c.act == Act::Login) return new_program(c);
     events_.clear();
     book_.apply(c, events_);
-    trader_[c.trader].taken = c.id;
+    if (is_order(c)) trader_[c.trader].taken = c.id;
     for (auto& e : events_) {
-      if (e.what == What::LevelSet) continue;
+      if (e.what == What::LevelSet || book_.is_outside(e.trader)) continue;  // Those get their answers from nasdaq_gate, which reads our log.
       Trader& to = trader_[e.trader];
       const u64 said = to.reports.size();
       to.reports.add({said + 1, c.t, e.order, e.request, e.request ? c.program : 0, e.qty, session_.name, to.reports.session_of(said), e.price, e.open, e.trader,
@@ -151,6 +154,7 @@ class VenueNode : public Node {
   void new_session(const Command& mark) {
     // Only with a pair can a login be left over here: it was dropped with the lead.
     for (auto& t : trader_) t.asks = 0;
+    gate_ = 0;
     session_.begin(mark.t, changes() + 1);
   }
   void new_program(const Command& login) {
@@ -159,6 +163,21 @@ class VenueNode : public Node {
     if (login.program == t.program || t.replaced.contains(login.program)) return;
     t.replaced.insert(t.program);
     t.program = login.program;
+  }
+  // What nasdaq_gate says. It has turned messages of its clients into commands, and they are
+  // logged as they are. Whatever they say, the core can take it. The order in which they come
+  // has a meaning. So if one does not get into the log, none that is behind it may.
+  void from_gate(World& w, NodeId from, Command c, std::string_view message) {
+    if (c.act == Act::Gate) {
+      if (c.id < gate_name_) return tell(w, from, 0, What::Refused, Why::TakenOver);
+      gate_ = from, gate_name_ = c.id;
+      return tell(w, from, 0, What::Welcome, Why::None, sure_at(w));
+    }
+    if (from != gate_ || c.trader >= kTraders || !good_tails(c, message.substr(sizeof c))) return tell(w, from, 0, What::Refused, Why::NotLoggedIn);
+    c.t = next_time(w);
+    std::string whole(message);
+    memcpy(whole.data(), &c, sizeof c);
+    if (!put_forward(w, c, whole)) gate_ = 0, tell(w, from, 0, What::Refused, Why::NotLoggedIn);
   }
   void wants_reports(u16 who) {
     Trader& t = trader_[who];
@@ -171,12 +190,14 @@ class VenueNode : public Node {
   // Nobody is logged in any more. Whoever owns the connections closes them.
   void forget_connections() {
     for (auto& t : trader_) t.at = 0;
+    gate_ = 0;
   }
   // The four things that differ when the log is a pair of machines (safe.hpp).
   // Puts a command at the end of the log. It has not happened before happened()
-  // is called. Our own log has it at once. False: there is no room for it.
-  virtual bool put_forward(World& w, const Command& c) {
-    w.append(bytes(c));
+  // is called. Our own log has it at once. `whole` is the command with its Tails, if it has
+  // any. False: there is no room for it.
+  virtual bool put_forward(World& w, const Command& c, std::string_view whole = {}) {
+    w.append(whole.empty() ? bytes(c) : whole);
     happened(w, c);
     return true;
   }
@@ -188,6 +209,7 @@ class VenueNode : public Node {
   // A command is in the log for good, so now it happens. Results leave in wake().
   void happened(World& w, const Command& c) {
     apply(c, true);
+    gate_waits_ = true;
     Trader& t = trader_[c.trader];
     if (t.asks && c.t == t.login) VenueNode::receive(w, std::exchange(t.asks, 0), bytes(c));  // Its login can be answered now.
     w.wake_at(0);  // At once. To ask what time it is for each order was a twentieth of all the work.
@@ -204,10 +226,10 @@ class VenueNode : public Node {
     const i64 now = w.now(), least = std::max(newest_t_, after) + 1;
     return newest_t_ = now >= least ? now : least + now % 1'000'000'000;
   }
-  void tell(World& w, NodeId to, u16 who, What what, Why why) {
+  void tell(World& w, NodeId to, u16 who, What what, Why why, i64 sure = 0) {
     const Trader& t = trader_[who];
     const u64 gone = t.reports.forgotten();
-    w.send(to, bytes(Report{0, w.now(), t.taken, t.reports.size(), 0, gone, session_.name, t.reports.session_of(gone), 0, book_.waiting(who), who, 0, what, why, 0, 0, kReportMagic, {}}));
+    w.send(to, bytes(Report{0, w.now(), t.taken, t.reports.size(), sure, gone, session_.name, t.reports.session_of(gone), 0, book_.waiting(who), who, 0, what, why, 0, 0, kReportMagic, {}}));
   }
 
  public:
@@ -231,6 +253,7 @@ class VenueNode : public Node {
   }
   // May the sender of this message trade?
   bool logged_in(NodeId from, const Command& c) const {
+    if (from_outside(c)) return from == gate_;
     return c.trader < kTraders && trader_[c.trader].at == from && trader_[c.trader].program == c.program;
   }
   // Whether to keep a connection: its trader is in, or the login is on its way into the log.
@@ -242,9 +265,11 @@ class VenueNode : public Node {
   }
   void receive(World& w, NodeId from, std::string_view message) override {
     Command c;
-    if (message.size() != sizeof c) return;
+    if (message.size() < sizeof c) return;
     memcpy(&c, message.data(), sizeof c);
-    if (c.magic != kCommandMagic || c.trader == 0 || c.trader >= kTraders) return;
+    if (from_outside(c)) return from_gate(w, from, c, message);
+    if (message.size() != sizeof c || c.magic != kCommandMagic || c.trader == 0 || c.trader >= kTraders) return;
+    if (book_.is_outside(c.trader)) return tell(w, from, c.trader, What::Refused, Why::BadCommand);
     Trader& t = trader_[c.trader];
     if (t.replaced.contains(c.program)) return tell(w, from, c.trader, What::Refused, Why::TakenOver);
     if (c.act == Act::Login) {
@@ -311,6 +336,11 @@ class VenueNode : public Node {
       beat_ = now + kBeat;
     }
     w.wake_at(left ? now : beat_);
+  }
+  // For whoever writes the log that nasdaq_gate reads, once all that has happened is in there. Then it need
+  // not look again and again. It is what a Gate command gets too, so to miss one does no harm.
+  void tell_gate(World& w) {
+    if (std::exchange(gate_waits_, false) && gate_) tell(w, gate_, 0, What::Welcome, Why::None, sure_at(w));
   }
   i64 session() const { return session_.name; }
   u64 changes() const { return md_first_ - 1 + md_.size(); }

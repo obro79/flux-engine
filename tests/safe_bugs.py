@@ -62,7 +62,7 @@ FORGETS = [
     ("a follower calls the books good before they have caught up", FEED, "newest_ = std::max(newest_, h.first);  // The books", "// The books"),
     ("forgets what has not happened here yet", PAIR, "u64 end = seals_.back().seq;", "u64 end = last();"),
 ]  # fmt: skip
-PROGRAM, DOOR, SHELF = "safe.cpp", "venue_net.hpp", "safe_files.hpp"
+PROGRAM, DOOR, SHELF, SNAP = "safe.cpp", "venue_net.hpp", "safe_files.hpp", "venue_snapshot.hpp"
 
 # One more is not here, because no test finds it: a file of the released log is deleted while the repair service
 # of the same program still reads it (`world.shelf.reads = ~u64(0)`). It is never that far behind in a test.
@@ -74,7 +74,7 @@ ONE = [
     ("uses prices with a wrong checksum", "venue_proto.hpp", " && crc32(body.data(), body.size()) == h.crc;", ";", "altered messages"),
     ("waits for as many prices as a wrong count says", "venue_proto.hpp", " && crc32(&h, offsetof(Packet, head)) == h.head;", ";", "altered messages"),
     ("keeps what only a later part of a snapshot had, though the log lost it", FEED, " && last_part_ < h.since;", ";", "a lost machine"),
-    ("goes on when a command could not be stored", VENUE, "    w.append(bytes(c));\n", "    try {\n      w.append(bytes(c));\n    } catch (const std::runtime_error&) {\n    }\n", "a full disk"),
+    ("goes on when a command could not be stored", VENUE, "    w.append(whole.empty() ? bytes(c) : whole);\n", "    try {\n      w.append(whole.empty() ? bytes(c) : whole);\n    } catch (const std::runtime_error&) {\n    }\n", "a full disk"),
 ]  # fmt: skip
 REAL = [
     ("answers before the disk has it", PROGRAM, "blank_ok, !memory);", "blank_ok, false);", "power"),
@@ -90,12 +90,12 @@ REAL = [
     ("counts what was not forced as synced", PROGRAM, "    sync_all(dir);", "", "synced"),
     ("asks the drive to empty its cache without need", PROGRAM, "  forced = !memory;\n", "", "synced"),
     ("a second start changes the folder before it is refused", PROGRAM, "  const Lock only(dir,", "  if (false) Lock(dir,", "synced"),
-    ("a new leader can not begin when the log is full", SAFE, "stored(c), is_session_mark(c));", "stored(c));", "full"),
+    ("a new leader can not begin when the log is full", SAFE, "stored(c, whole), is_session_mark(c));", "stored(c, whole));", "full"),
     ("does not mind the journal of another machine", PAIR, "if (state_.whose != me_) throw", "if (false) throw", "other_folder"),
     ("no snapshot counts", PROGRAM, "    for (auto& w : finished.take()) offered.push_back(w);", "", "forget"),
     ("the journal goes on in one file for ever", PROGRAM, "config.part_bytes = size_t(args.num(\"file-mb\")) << 20;", "", "parts"),
-    ("deletes nothing of the released log", SHELF, "if (bytes <= most_) return;", "return;", "shelf"),
-    ("deletes what the older snapshot needs of the released log", SHELF, "n < std::min(file, reads)", "n < std::max(file, reads)", "shelf"),
+    ("deletes nothing of the released log", SNAP, "if (bytes <= keep) return;", "return;", "shelf"),
+    ("deletes what the older snapshot needs of the released log", SHELF, "std::min(file, reads), most_", "std::max(file, reads), most_", "shelf"),
     ("reads the snapshot that was under that name before", SHELF, "if (open_ != seq || !from)", "if (open_ != seq)", "shelf"),
     ("half a snapshot stays", SHELF, "for (auto& h : halves) std::filesystem::remove(h);", "", "shelf"),
     ("every old released log stays", "pair_files.hpp", "for (u64 k : before) std::filesystem::remove_all", "for (u64 k : before) if (false) std::filesystem::remove_all", "shelf"),
@@ -103,8 +103,8 @@ REAL = [
     ("a snapshot counts before it is on the disk", SHELF, "      sync_disk(f.fd);\n", "", "shelf"),
     ("a new part of the journal begins before the old one is on the disk", "pair_files.hpp", "  void add_part(std::string_view first) {\n    flush();", "  void add_part(std::string_view first) {\n    write_out();", "shelf"),
     ("the name of a new part of the journal is not synced", "pair_files.hpp", "    if (std::exchange(unnamed_, false)) sync_folder();\n", "", "shelf"),
-    ("deletes a snapshot that the pair has not heard of", SHELF, "if (seq < newest) bin_.take(", "bin_.take(", "shelf"),
-    ("after a snapshot, the released log begins with nothing before it", "pair_files.hpp", "  if (from.seq) {\n    std::filesystem::create_directory(made);", "  if (false) {\n    std::filesystem::create_directory(made);", "forget"),
+    ("deletes a snapshot that the pair has not heard of", SHELF, "if (seq < newest) bin_.take", "bin_.take", "shelf"),
+    ("after a snapshot, the released log begins with nothing before it", "pair_files.hpp", "  if (from.seq) {\n    std::string front(", "  if (false) {\n    std::string front(", "forget"),
     ("the repair service does not begin with the snapshot", PROGRAM, "return c.t == mine; }, saved, changes);", "return c.t == mine; }, nullptr, changes);", "forget"),
     ("starts again as a machine with a new disk", PROGRAM, "blank_ok = false, config.blank = 0)", ")", "forget"),
     ("a new session is ahead of the clock", VENUE, "now >= least ? now : least +", "now >= least && now == w.now() ? now : std::max(now, least) +", "feed"),

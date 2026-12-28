@@ -113,6 +113,14 @@ class Run:
             self.going()
             time.sleep(0.01)
 
+    def still_due(self, seconds=0.5):
+        """Orders are due from now on for so long at least. A fault after the last one hits nobody, and shows nothing."""
+        self.going()
+        start = int(self.said().split("due at ")[1].split()[0])
+        first = next(x[0] for x in self.tape if x[0])
+        left = (start + (self.tape[-1][0] - first) / self.speed - now()) / SECOND
+        assert left > seconds, f"this test wants to break something when the day has only {left:.1f} s left. The day has to be longer"
+
     def result(self, wait=120):
         out, _ = self.p.communicate(timeout=wait)
         assert self.p.returncode == 0, f"the player gave up: {self.said()}"
@@ -210,6 +218,7 @@ def play(rig, rnd, ports, trouble, *options, lines=60_000, seconds=15, speed=2.5
     """Plays a day while trouble(run) does its worst."""
     tape = tape or made_up(rig.dir / "tape", rnd, lines, seconds)
     run = Run(rig, tape, ports, "--speed", speed, *options)
+    run.speed = speed
     try:
         run.begun()
         trouble(run)
@@ -217,7 +226,6 @@ def play(rig, rnd, ports, trouble, *options, lines=60_000, seconds=15, speed=2.5
     finally:
         run.close()
     assert result["finished"] and result["answered"] == len(tape)
-    run.speed = speed
     return run, result
 
 

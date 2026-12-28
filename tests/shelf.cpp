@@ -200,6 +200,43 @@ int main() try {
   for (auto& e : std::filesystem::directory_iterator(old.dir)) stay += e.path().filename().string().starts_with("R.old-");
   expect(stay == 2 && std::filesystem::exists(old.dir + "/R.old-1"), "of the old released logs only the first and the last stay");
 
+  // The power went, and a page behind the snapshot never reached the disk. nasdaq_gate saved its state before that
+  // snapshot, and all it still needs is in R and good. So it has to be there after R was written again.
+  Folder p;
+  std::vector<i64> records;
+  for (i64 n = 1; n <= 60; n++) records.push_back(n * 1000);
+  const Started long_one(records);
+  {
+    LogWriter log(p.dir, 'R', 1 << 11);
+    while (log.seq() < 60) pair::add_released(log, long_one.node);
+  }
+  std::vector<Place> places{{}};
+  Rec r;
+  const char* data;
+  for (LogReader all(p.dir, 'R'); places.size() <= 60 && all.next(r, data);) places.push_back(all.place());
+  const Place saved = places.at(20), snapshot = places.at(40), lost = places.at(50);
+  std::string last;
+  {
+    const Map m = map_log(log_path(p.dir, 'R', snapshot.file));
+    if (!good_head(m, snapshot.offset, r)) fail("find the record of the snapshot");
+    last.assign(m.data() + snapshot.offset, record_size(r.len));
+    const File hole(log_path(p.dir, 'R', lost.file), O_RDWR);
+    if (pwrite(hole.fd, std::string(sizeof(Rec), 0).data(), sizeof(Rec), off_t(lost.offset)) != sizeof(Rec)) fail("make a hole");
+  }
+  pair::mend_released_log(p.dir, long_one.node, 1 << 11, snapshot, last);
+  auto reads_from = [&](const Place& from) {
+    try {
+      LogReader reader(p.dir, 'R', from);
+      while (reader.next(r, data)) {}
+      return reader.seq();
+    } catch (const std::exception& e) {
+      return printf("     %s\n", e.what()), u64(0);
+    }
+  };
+  expect(saved.file < snapshot.file, "the state is in an older file of the log than the snapshot");
+  expect(reads_from(snapshot) == 60, "a released log with a hole is whole again from the snapshot on");
+  expect(reads_from(saved) == 60, "and a reader that was behind the snapshot can go on too");
+
   // The end of a part was on the disk before the next part had a name. So a bad place in it is damage,
   // although no mark in the next one says so yet.
   Folder j;
@@ -239,7 +276,8 @@ int main() try {
     pair::Journal w(k.dir + "/journal", true, true);
     synced.clear();
     w.add("the end of a part"), w.add_part("next");
-    expect(in_order({{"journal", 17}}) && synced.size() == 1, "the end of a part of the journal is on the disk before the next one begins");
+    const std::vector<Synced> end_of_part{{"journal", 17}};  // Has a name because gcc 15 thinks a list without one is used after its end.
+    expect(in_order(end_of_part) && synced.size() == 1, "the end of a part of the journal is on the disk before the next one begins");
     w.flush();
     expect(in_order({{"journal", 17}, {"journal-2", 4}, {"folder", 0}}), "then the next part, and its name before anything is promised");
   }

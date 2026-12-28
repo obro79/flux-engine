@@ -1,0 +1,7 @@
+# The whole of it
+
+stock 1 AAPL
+  stock 16383	BRK.A # the last
+account MEMBR1 secret 7 FRMA
+account u2 x 255 F2
+end-of-day

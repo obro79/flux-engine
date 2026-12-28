@@ -1,0 +1,19 @@
+# A whole made-up day, 300 stocks from 9:30 to 16:00, in Nasdaq's published formats: orders in OUCH, prices in
+# ITCH, through nasdaq_gate. Machines are killed in both ways: alone, and while the other one stands still.
+# Twice only the gateway dies. The prices of one line are lost for a while. Each fault comes while people trade: this
+# day is quiet from 9:58 to 10:21, 10:58 to 11:07 and 12:58 to 13:31, and a stop counts from the last answer before it.
+tape     made-up, seed 7, 300 stocks
+setup    two copies, memory
+speed    260                                # 90 seconds
+speak    nasdaq
+allow    trading stops for 1 s
+
+10:30:00      kill the leader, back after 3 s
+11:15:00      lose 20% of prices on line A, for 5 s
+11:40:00      kill the leader's gateway, back after 300 ms
+12:30:00      freeze the follower, for 300 ms
+50 ms later   kill the leader, back after 3 s
+13:45:00      kill the leader, back after 2 s
+14:20:00      freeze the leader, for 700 ms
+14:45:00      lose 30% of prices on both lines, for 5 s
+15:20:00      kill the leader's gateway, back after 300 ms

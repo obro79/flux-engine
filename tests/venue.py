@@ -12,6 +12,7 @@ each trader sent, what each was told, and what each price follower saw.
 import argparse
 import collections
 import concurrent.futures
+import fcntl
 import json
 import os
 import random
@@ -131,14 +132,28 @@ def answers(s, n):
         data = data[whole:]
 
 
+claims = None
+given = collections.deque(maxlen=3000)
+
+
 def free_ports(n):
-    """Not the ones the system hands out: a connection to somebody else could take one meanwhile."""
+    """Not the ones the system hands out: a connection to somebody else could take one meanwhile. Nor those of
+    another test that runs now: its program can be dead for a moment, and wants its port back. So each port has
+    a byte in a file, and who has the lock on that has the port until he ends. That does not keep a program from its own
+    lock. A day in Nasdaq's formats asks twice, and now and then two of its programs had the same port. Hence `given`."""
+    global claims
+    claims = claims or open(f"/tmp/flux-ports-{os.getuid()}", "a+b")  # Closing it would give all of them back.
     held = []
     while len(held) < n:
         s = socket.socket()
         try:
-            s.bind(("127.0.0.1", random.SystemRandom().randint(20_000, 32_000)))
+            port = random.SystemRandom().randint(20_000, 32_000)
+            if port in given:
+                raise OSError
+            fcntl.lockf(claims, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, port)
+            s.bind(("127.0.0.1", port))
             held.append(s)
+            given.append(port)
         except OSError:
             s.close()
     ports = [s.getsockname()[1] for s in held]
@@ -486,7 +501,7 @@ def snapshot(rig, rnd):
     rig.kill()
     shutil.rmtree(rig.dir / "log", ignore_errors=True)
     keep = 20_000
-    rig.options = ("--snapshot-ms", 0, "--delete-logs", "yes", "--keep-reports", keep, "--keep-changes", 50_000)
+    rig.options = ("--snapshot-ms", 0, "--delete-logs", "yes", "--keep-mb", 0, "--keep-reports", keep, "--keep-changes", 50_000)
     rig.start()
     rig.keep_deleted()
     rig.ready()
@@ -1089,7 +1104,7 @@ def power(rig, rnd):
     log, copy = rig.dir / "log", rig.dir / "disk"
     copy.mkdir()
     environment = {**os.environ, "DISK_COPY": str(copy)}
-    rig.options = ("--snapshot-ms", 0, "--delete-logs", "yes", "--keep-reports", 10_000, "--keep-changes", 10_000)
+    rig.options = ("--snapshot-ms", 0, "--delete-logs", "yes", "--keep-mb", 0, "--keep-reports", 10_000, "--keep-changes", 10_000)
     rig.keep_deleted()
 
     def start():

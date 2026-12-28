@@ -300,7 +300,8 @@ class LogOf {
  public:
   LogOf(const std::vector<View>& files, std::string who, int promise) : files_(files), who_(std::move(who)), promise_(promise) {}
   u64 seq() const { return seq_; }
-  bool next(Logged& c) {
+  // `more`: what follows the command in its record. Only orders in Nasdaq's formats have that (nasdaq_judge.cpp).
+  bool next(Logged& c, View* more = nullptr) {
     if (over_) return false;
     while (word(file_, at_) == ~u64(0)) {
       file_++, at_ = 0;
@@ -311,9 +312,10 @@ class LogOf {
     RecordHead h;
     if (!good_head(f, at_, h) || crc(f.substr(at_ + sizeof h, h.len), kLogSeed) != h.crc) wrong("is damaged");
     if (h.seq != seq_ + 1) wrong("jumps to record " + text(h.seq));
-    if (h.len != sizeof c) wrong("holds something that is not a command");
+    if (more ? h.len < sizeof c : h.len != sizeof c) wrong("holds something that is not a command");
     memcpy(&c, f.data() + at_ + sizeof h, sizeof c);
-    seq_++, at_ += sizeof h + sizeof c;
+    if (more) *more = f.substr(at_ + sizeof h + sizeof c, h.len - sizeof c);
+    seq_++, at_ += sizeof h + ((h.len + 7) & ~7u);
     return true;
   }
 };
@@ -325,6 +327,7 @@ class LogOf {
 // only what was worked out and not heard yet has to be kept, not the whole day.
 template <class Books = PlainBook>
 class Judge {
+ protected:  // nasdaq_judge.cpp has the same notes of what was sent, and the same stops and faults.
   struct Expected {  // A report that the log gives.
     Told told;
     u32 line;        // The line it answers, or 0.
@@ -475,21 +478,21 @@ class Judge {
       f.met = true, not_met_.erase(not_met_.begin() + i64(i));
     }
   }
-  void read_notes() {
+  // Lines of one row had to be sent in the tape's order. row(n) is below 65536.
+  void read_sent(auto&& row) {
     if (!notes_.sent || !notes_.heard) throw CannotJudge{"the player's notes are missing"};
     if (notes_.sent->size() != head_.lines * 8) throw CannotJudge{"the notes of what was sent are not for this tape"};
     if (notes_.ready && notes_.ready->size() != head_.lines * 8) throw CannotJudge{"the notes of when the player came to each line are not for this tape"};
-    for (u32 n = 1, before = 0; n <= head_.lines; n++) {
+    std::vector<u32> last(65536);
+    for (u32 n = 1; n <= head_.lines; n++) {
       if (!sent(n)) continue;
+      u32& before = last[row(n)];
       if (notes_.ready && (ready(n) <= 0 || ready(n) > sent(n))) throw CannotJudge{"line " + text(n) + " was sent before the player came to it"};
       if (sent(n) < 0) throw CannotJudge{"line " + text(n) + " was sent before time began"};
       if (!notes_.many && before && sent(n) < sent(before)) throw CannotJudge{"the notes say that line " + text(n) + " was sent before line " + text(before)};
       before = n;
       if (!last_answer_ || sent(n) < last_answer_) last_answer_ = sent(n);  // A stop can begin with the day.
     }
-    const View h = *notes_.heard;
-    heard_rows_ = h.size() / sizeof(Heard);
-    if (h.size() % sizeof(Heard) && !all_zero(h.substr(heard_rows_ * sizeof(Heard)))) throw CannotJudge{"the notes of what was heard end in the middle of a row"};
     // The player is never early. So the line that it came to, or sent, soonest after it was due tells when all
     // the others were due. This errs in favour of the exchange, by the least lateness of the player.
     if (notes_.speed && !(*notes_.speed >= 0)) throw CannotJudge{"the speed can not be less than 0"};
@@ -500,6 +503,12 @@ class Judge {
     if (!notes_.speed) unknown("nobody said the speed. So a stop in which the player could not send either would not be seen");
     if (!notes_.allowed) unknown("nobody said for how long trading may stop");
     if (notes_.logs.size() == 1 && notes_.of_a_pair) unknown("this is the log of one of two copies, and the other one is missing");
+  }
+  void read_notes() {
+    read_sent([](u32) { return 0; });
+    const View h = *notes_.heard;
+    heard_rows_ = h.size() / sizeof(Heard);
+    if (h.size() % sizeof(Heard) && !all_zero(h.substr(heard_rows_ * sizeof(Heard)))) throw CannotJudge{"the notes of what was heard end in the middle of a row"};
     if (!notes_.seen) return unknown("the notes of the price followers are missing. Say none if there were none");
     for (View f : *notes_.seen) {
       followers_.push_back({f, f.size() / sizeof(Seen)});
@@ -883,7 +892,12 @@ class Judge {
     if (silent) stopped(8, text(silent) + " lines were sent and are not in the log, and nobody was told that they are. The first is line " + text(first));
     if (unheard) stopped(8, text(unheard) + " reports were never heard");
     else if (!v_.skipped) close_accounts();
-
+    print_books(!silent && !not_sent && !unheard);
+    if (notes_.many && !v_.ordered_pairs) unknown("no order was sent after another, so their order was not checked");
+    end_of_day();
+  }
+  // `whole`: every line was sent, is in the log and was answered.
+  void print_books(bool whole) {
     books_->each_level([&](u16 stock, u8 side, u32 price, u64, const std::list<Order>& orders) {
       for (const Order& o : orders)
         for (u64 x : {u64(side), u64(price), u64(o.line), u64(o.open)}) print_[stock] = mix(print_[stock], x);
@@ -891,11 +905,13 @@ class Judge {
     for (u32 s = 0; s < print_.size(); s++)
       if (print_[s]) v_.stocks.push_back({u16(s), print_[s]}), v_.fingerprint += mix(print_[s], s);
     // Half a run has other books than a whole one. That is no broken promise, and it is said above.
-    if (notes_.same_as && !notes_.many && !silent && !not_sent && !unheard) {
+    if (notes_.same_as && !notes_.many && whole) {
       v_.compared_fingerprint = true;
       if (*notes_.same_as != v_.fingerprint) throw Broken{4, 0, "the trades and books are not those of the other run"};
     }
     if (notes_.same_as && notes_.many) unknown("with many connections the order differs from run to run, so two fingerprints can not be compared");
+  }
+  void end_of_day() {
     count_stops();
     if (notes_.allowed && v_.longest > *notes_.allowed && v_.surely <= *notes_.allowed)
       unknown("no answer came for " + text(v_.longest / kMs) + " ms, and " + text(*notes_.allowed / kMs) + " are allowed. But the player itself came late to its orders then, so only " + text(v_.surely / kMs) + " ms are surely the exchange's");
@@ -906,7 +922,6 @@ class Judge {
     if (!v_.in_log) unknown("there is no order in the log");
     if (!v_.reports) unknown("no trader heard anything");
     if (!v_.trades) unknown("nothing was traded");
-    if (notes_.many && !v_.ordered_pairs) unknown("no order was sent after another, so their order was not checked");
     // Packets are also lost while nobody trades. Then it is enough that the day had begun, and was not over.
     if (v_.stopped.empty())
       for (const Fault* f : not_met_)
@@ -1056,11 +1071,14 @@ inline std::vector<View> open_log(const std::string& dir, bool& of_a_pair) {
 }
 }  // namespace flux::day
 
-#ifndef JUDGE_WITHOUT_MAIN
-int main(int argc, char** argv) try {
-  using namespace flux::day;
+namespace flux::day {
+struct Options {
   Notes notes;
   std::string json;
+};
+inline Options read_options(int argc, char** argv) {
+  Options o;
+  Notes& notes = o.notes;
   std::vector<View> seen;
   bool no_seen = false;
   std::vector<std::string> dirs;
@@ -1088,17 +1106,28 @@ int main(int argc, char** argv) try {
     else if (what == "--speed") notes.speed = std::stod(x);
     else if (what == "--allow-ms") notes.allowed = std::stoll(x) * kMs;
     else if (what == "--same-as") notes.same_as = std::stoull(x, nullptr, 16);
-    else if (what == "--json") json = x;
+    else if (what == "--json") o.json = x;
     else throw std::runtime_error("unknown: " + what + " " + x);
   }
   if (no_seen || !seen.empty()) notes.seen = seen;
-  const Verdict v = Judge(notes).run();
-  fputs(in_words(v, notes).c_str(), stdout);
+  return o;
+}
+inline int say(const Verdict& v, const std::string& words, const std::string& json) {
+  fputs(words.c_str(), stdout);
   if (!json.empty()) {
     FILE* f = fopen(json.c_str(), "wb");
     if (!f || fputs(as_json(v).c_str(), f) < 0 || fclose(f)) throw std::runtime_error("can not write " + json);
   }
   return int(std::array{0, 2, 1, 3}[size_t(v.word)]);
+}
+}  // namespace flux::day
+
+#ifndef JUDGE_WITHOUT_MAIN
+int main(int argc, char** argv) try {
+  using namespace flux::day;
+  const Options o = read_options(argc, argv);
+  const Verdict v = Judge(o.notes).run();
+  return say(v, in_words(v, o.notes), o.json);
 } catch (const std::exception& e) {
   fprintf(stderr, "judge: %s\n", e.what());
   return 4;

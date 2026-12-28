@@ -135,9 +135,13 @@ struct Program : Node {
 // there than it knows to be released.
 struct Released {
   u64 begin = 0;
-  std::vector<Command> all;
+  std::deque<std::string> all;  // Each command, and what follows it if it came from outside.
   u64 last() const { return begin + all.size(); }
-  const Command& at(u64 seq) const { return all.at(seq - begin - 1); }
+  const std::string& whole(u64 seq) const { return all.at(seq - begin - 1); }
+  Command at(u64 seq) const {
+    Command c;
+    return memcpy(&c, whole(seq).data(), sizeof c), c;
+  }
 };
 // One machine: the thread that takes orders, the one that answers for missing changes, and the
 // one that takes snapshots. Those two read the released log a little later.
@@ -170,22 +174,32 @@ struct Machine : Program {
       *refuses = true;
       throw StartAgain();
     }
-    if (const auto s = venue.take_saved()) {
+    const auto s = venue.take_saved();
+    if (s) {
       snapshot::put_into(repair, s->repair), snapshot::put_into(taker.repair, s->repair), snapshot::put_into(taker.venue, s->venue);
       read = taker.read = taker.taken = venue.applied();
     }
-    // As pair::mend_released_log does: R has all up to the newest record that the journal has too.
-    u64 end = std::min(log.last(), venue.pair().last());
-    while (end > std::max(venue.applied(), log.begin) && !same(log.at(end), venue.command(end))) end--;
-    log = {venue.applied(), {}};
-    while (log.last() < end) log.all.push_back(venue.command(log.last() + 1));
+    mend_log(s ? s->last : "");
     venue.known_released(log.last());
+  }
+  // As pair::mend_released_log does. Where R is right it stays as it is, with what is older than the snapshot:
+  // a gateway may still read there. Else it begins again behind the snapshot, and has all up to the newest
+  // record that the journal has too.
+  void mend_log(const std::string& last) {
+    const u64 from = venue.applied(), in_journal = venue.pair().last();
+    bool right = log.begin <= from && log.last() >= from && log.last() <= in_journal && (log.begin == from || log.whole(from) == last);
+    for (u64 n = from + 1; right && n <= log.last(); n++) right = log.whole(n) == record_of(n);
+    if (right) return;
+    u64 end = std::min(log.last(), in_journal);
+    while (end > std::max(from, log.begin) && log.whole(end) != record_of(end)) end--;
+    log = {from, {}};
+    while (log.last() < end) log.all.push_back(record_of(log.last() + 1));
   }
   // What it says once must stay true, because the repair service and everybody who reads it take it from there.
   bool log_is_right() const {
     const u64 end = venue.pair().last();
     for (u64 n = std::max(log.begin, venue.pair().begin()) + 1; n <= std::min(log.last(), end); n++)
-      if (!same(log.at(n), venue.command(n))) return false;
+      if (log.whole(n) != record_of(n)) return false;
     return log.last() <= end;
   }
   void wake(World& w) override {
@@ -206,10 +220,10 @@ struct Machine : Program {
     const u64 next = taker.taken + every;
     if (!every || offered.seq || log.last() < next + mix(luck, next) % 20) return;
     while (taker.read < next) {
-      const Command& c = log.at(++taker.read);
+      const Command c = log.at(++taker.read);
       taker.venue.restore(c), taker.repair.follow(c, true);
     }
-    const std::string all = snapshot::pack({{1, 0, next, 0}, snapshot::state_of(taker.venue), snapshot::state_of(taker.repair), {}});
+    const std::string all = snapshot::pack({{1, 0, next, 0}, snapshot::state_of(taker.venue), snapshot::state_of(taker.repair), log.whole(next)});
     out.to(w).keep(taker.taken = next, all);
     offered = {next, all.size(), crc32(all.data(), all.size())};
     if (venue.have_snapshot(out.to(w), offered.seq, offered.size, offered.sum)) offered = {};
@@ -221,12 +235,13 @@ struct Machine : Program {
     write_log();
     follow_to(venue.applied());
   }
+  std::string record_of(u64 seq) const { return venue.pair().entry(seq).data.substr(sizeof(Rec)); }
   void write_log() {
-    while (log.last() < venue.applied()) log.all.push_back(venue.command(log.last() + 1));
+    while (log.last() < venue.applied()) log.all.push_back(record_of(log.last() + 1));
   }
   void follow_to(u64 end) {
     while (read < end) {
-      const Command& c = log.at(++read);
+      const Command c = log.at(++read);
       repair.follow(c, c.t != venue.mine());
     }
   }
@@ -472,7 +487,7 @@ bool can_go_on(Sim& sim) {
     }
   return false;
 }
-void finish(Sim& sim, Truth& truth, bool lost_one) {
+[[maybe_unused]] void finish(Sim& sim, Truth& truth, bool lost_one) {
   for (NodeId i = 0; i < 3; i++) lost_one |= !sim.node(kExchange + i);
   if (lost_one && !can_go_on(sim)) return void(stopped++);
   for (NodeId i : {0u, 1u})
@@ -493,7 +508,7 @@ void finish(Sim& sim, Truth& truth, bool lost_one) {
 }
 // A disk that forgot has decided an election, so some of what was told may be gone. But
 // nobody may go on with something that is wrong. Whoever leads now is the measure.
-void nobody_is_deceived(Sim& sim) {
+[[maybe_unused]] void nobody_is_deceived(Sim& sim) {
   const Machine* m[2];
   for (NodeId i : {0u, 1u}) m[i] = sim.node<Machine>(kExchange + i);
   auto well = [](const Machine* x) { return x && !x->stopped && !x->venue.pair().blank(); };
@@ -543,7 +558,7 @@ void nobody_is_deceived(Sim& sim) {
   sim.check(at.empty(), "the follower's book lacks a price, and it does not know");
 }
 // While the old leader is still cut off: has everybody found the new one?
-void all_have_moved(Sim& sim, const Truth& truth) {
+[[maybe_unused]] void all_have_moved(Sim& sim, const Truth& truth) {
   for (NodeId i = 0; i < 4; i++)
     if (auto* c = sim.node<Clicker>(kTrade + i); c->program && !c->over)
       sim.check(c->ready() && sim.node<Machine>(c->machine())->venue.session() == truth.session, "a trader is held by a machine that no longer leads");

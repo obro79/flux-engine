@@ -67,7 +67,7 @@ PLANTS = [
     (JUDGE, "a hole just before the end", "h.seq > seq_) wrong", "h.seq > seq_ + 2) wrong"),
     (JUDGE, "the checksum of a record", " || crc(f.substr(at_ + sizeof h, h.len), kLogSeed) != h.crc", ""),
     (JUDGE, "a number that is left out", "if (h.seq != seq_ + 1)", "if (false)"),
-    (JUDGE, "the length of a record", "if (h.len != sizeof c)", "if (false)"),
+    (JUDGE, "the length of a record", "if (more ? h.len < sizeof c : h.len != sizeof c)", "if (more && h.len < sizeof c)"),
     # Promise 1, and 2 in its place.
     (JUDGE, "times in the log", "if (c.t <= last_time_)", "if (false)"),
     (JUDGE, "two formats", "if (!books_ && c.magic == kBeforeStocks)", "if (c.magic == kBeforeStocks)"),
@@ -120,7 +120,7 @@ PLANTS = [
     (JUDGE, "a made-up day that trades otherwise", "if (head_.from == From::MadeUp && !notes_.many) throw", "if (false) throw"),
     (JUDGE, "the fingerprint of another run", "if (*notes_.same_as != v_.fingerprint) throw", "if (false) throw"),
     (JUDGE, "a fingerprint with many connections", "if (notes_.same_as && notes_.many) unknown", "if (false) unknown"),
-    (JUDGE, "a run that stopped is not another run", "&& !silent && !not_sent && !unheard) {", ") {"),
+    (JUDGE, "a run that stopped is not another run", "print_books(!silent && !not_sent && !unheard);", "print_books(true);"),
     (JUDGE, "a price in the fingerprint", "for (u64 x : {u64(s.line), u64(n), s.qty, u64(s.price)})", "for (u64 x : {u64(s.line), u64(n), s.qty})"),
     (JUDGE, "the books in the fingerprint", "print_[stock] = mix(print_[stock], x);", "(void)x;"),
     (JUDGE, "lines without a trade count as good ones", "v_.with_trades += count || l.wants;", "v_.with_trades++;"),

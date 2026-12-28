@@ -51,7 +51,7 @@ constexpr u64 kOpen = 34'200'000'000'000;  // 9:30:00 in nanoseconds since midni
 std::vector<std::pair<std::string, Inbound>> inbound() {
   using namespace ouch;
   Options many;
-  many.set<Tag::Firm>("NSDQ"), many.set<Tag::PegOffset>(-100), many.set<Tag::UserRefIdx>(3), many.set<Tag::DiscretionPrice>(1'502'500);
+  many.set<Tag::FirmName>("NSDQ"), many.set<Tag::PegOffset>(-100), many.set<Tag::UserRefIdx>(3), many.set<Tag::DiscretionPrice>(1'502'500);
   Options group;
   group.set<Tag::Side>(Side::SellShort), group.set<Tag::GroupId>(258);
   Options located;
@@ -146,7 +146,7 @@ int options_by_hand() {
   const std::type_identity<Restated> restated;
   const std::type_identity<MassCancelRequest> mass;
   CHECK(check.operator()<Tag::SecondaryOrdRefNum>(restated, "09 01 0000000000000102", 258));
-  CHECK(check.operator()<Tag::Firm>(enter, "05 02 'AB  '", "AB"));
+  CHECK(check.operator()<Tag::FirmName>(enter, "05 02 'AB  '", "AB"));
   CHECK(check.operator()<Tag::MinQty>(enter, "05 03 00000064", 100));
   CHECK(check.operator()<Tag::CustomerType>(enter, "02 04 'R'", CustomerType::Retail));
   CHECK(check.operator()<Tag::MaxFloor>(enter, "05 05 000000C8", 200));
@@ -176,7 +176,7 @@ int options_by_hand() {
 
   // What it means to leave one out.
   const Options none;
-  CHECK(none.value<Tag::Firm>() == Firm("    ") && none.value<Tag::MinQty>() == 0 && none.value<Tag::CustomerType>() == CustomerType(' ') && none.value<Tag::MaxFloor>() == 0);
+  CHECK(none.value<Tag::FirmName>() == Firm("    ") && none.value<Tag::MinQty>() == 0 && none.value<Tag::CustomerType>() == CustomerType(' ') && none.value<Tag::MaxFloor>() == 0);
   CHECK(none.value<Tag::PriceType>() == PriceType('L') && none.value<Tag::PegOffset>() == 0 && none.value<Tag::DiscretionPrice>() == 0 && none.value<Tag::DiscretionPriceType>() == PriceType('L'));
   CHECK(none.value<Tag::DiscretionPegOffset>() == 0 && none.value<Tag::PostOnly>() == PostOnly('N') && none.value<Tag::RandomReserves>() == 0 && none.value<Tag::ExpireTime>() == 0);
   CHECK(none.value<Tag::TradeNow>() == YesNo(' ') && none.value<Tag::HandleInst>() == HandleInst(' ') && none.value<Tag::BboWeight>() == BboWeight(' ') && none.value<Tag::GroupId>() == 0);
@@ -318,7 +318,7 @@ int codes() {
   CHECK(!unlisted(o) && !inconsistent(o));
   CHECK(unlisted(but([](auto& m) { m.user_ref_num = 0; })) && unlisted(but([](auto& m) { m.quantity = 1'000'000; })) && unlisted(but([](auto& m) { m.quantity = 0; })));
   CHECK(unlisted(but([](auto& m) { m.price = kMaxPrice + 1; })) && !unlisted(but([](auto& m) { m.price = kMarketPrice; })) && unlisted(but([](auto& m) { m.symbol = " AAPL"; })));
-  CHECK(unlisted(but([](auto& m) { m.options.template set<Tag::Firm>("nsdq"); })) && unlisted(but([](auto& m) { m.options.template set<Tag::ExpireTime>(86'400); })));
+  CHECK(unlisted(but([](auto& m) { m.options.template set<Tag::FirmName>("nsdq"); })) && unlisted(but([](auto& m) { m.options.template set<Tag::ExpireTime>(86'400); })));
   CHECK(inconsistent(but([](auto& m) { m.time_in_force = TimeInForce::Gtt; })) && inconsistent(but([](auto& m) { m.time_in_force = TimeInForce::Gtt, m.options.template set<Tag::ExpireTime>(0); })));
   CHECK(!inconsistent(but([](auto& m) { m.time_in_force = TimeInForce::Gtt, m.options.template set<Tag::ExpireTime>(60); })));
   for (char h : std::string_view(" IOTQBD"))

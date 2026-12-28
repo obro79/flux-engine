@@ -149,6 +149,22 @@ void a_full_log_forgets() {
   t.trade(1000), t.go(500);
   expect(!t.m[0].pair->alone() && t.m[1].pair->released() == t.made, "and the other one gets a snapshot and the rest");
 }
+// Alone, and the log fills up before anybody has a snapshot. Then orders are refused. The first one after it is there is taken.
+void a_snapshot_makes_room_at_once() {
+  auto c = small();
+  c.max_bytes = 40'000, c.keep_bytes = 1 << 30;
+  Town t(c);
+  t.kill(1);
+  t.go(500);
+  int tries = 0;
+  while (t.put(100) && tries++ < 2000) t.step();
+  t.go(50);
+  const std::string why = t.m[0].pair->take_refusal();
+  const size_t all = t.m[0].pair->uncovered();
+  expect(why.find("covers " + std::to_string(all) + " of the " + std::to_string(all) + " bytes") != why.npos, "a full log says that no snapshot covers what is in it");
+  t.snapshot(0, 100);
+  expect(t.put(100), "and once there is a snapshot it takes the very next order");
+}
 // How many records are held for a copy that is away, before some that it lacks are let go.
 u64 held_for_it(const pair::Config& c) {
   Town t(c);
@@ -321,6 +337,7 @@ void leaders_nobody_heard_of() {
 int main() try {
   leaders_nobody_heard_of();
   a_full_log_forgets();
+  a_snapshot_makes_room_at_once();
   a_full_log_holds_much();
   half_a_snapshot_is_let_go();
   a_bad_snapshot_is_not_sent_for_ever();

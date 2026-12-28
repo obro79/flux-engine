@@ -51,6 +51,7 @@ class PriceLines {
   PriceLines(int port_a, int port_b) : fd_{multicast_sender(0, port_a), multicast_sender(1, port_b)} {}
   PriceLines(const PriceLines&) = delete;
   ~PriceLines() { close(fd_[0]), close(fd_[1]); }
+  int socket(int line) const { return fd_[line]; }
   // A full buffer loses the packet, exactly as a network would. Repair covers it.
   void send(int line, std::string_view m) {
     if (::send(fd_[line], m.data(), m.size(), 0) < 0) unsent++;

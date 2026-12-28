@@ -63,6 +63,7 @@ struct Order {
 };
 
 class PlainBook {
+ protected:  // plain_ouch.hpp has the rules of OUCH, on the same books.
   struct Line {
     std::uint64_t qty = 0;
     std::list<Order> orders;

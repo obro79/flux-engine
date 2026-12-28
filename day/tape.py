@@ -15,9 +15,14 @@ import collections
 import math
 import random
 import struct
+import subprocess
+import sys
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(1, str(Path(__file__).resolve().parent.parent / "tests"))
+import make_itch_day  # noqa: E402
 
 HEAD = struct.Struct("<QQQQqqIIII")  # magic lines trades standing first last from ticks crc zero
 LINE = struct.Struct("<qIIIIHHHBB")  # due target price qty want wants stock trader act side
@@ -72,6 +77,24 @@ class Tape:
                 most = max(most, now + acts.count(CANCEL))
                 traders |= set(zip(data[28 :: LINE.size], data[29 :: LINE.size], strict=True))
         return most, len(traders)
+
+
+# When there is trading in the day of make_itch_day. In between it is quiet, and a fault there would show nothing.
+BUSY = (("09:32", "09:58"), ("10:21", "10:58"), ("11:07", "12:58"), ("13:31", "15:48"))
+
+
+def many_stocks(path, build, seed, stocks):
+    """A made-up day in Nasdaq's own file format, and build/day cuts 9:30 to 16:00 out of it. It has everything
+    that such a file has: orders that wait at the start, cancels in part, replaces, halts."""
+    day, _ = make_itch_day.make(seed, stocks, 200_000, rare=False)
+    file = Path(path).with_suffix(".itch")
+    file.write_bytes(day.out)
+    command = [build / "day", "cut", "--file", file, "--out", path, "--from", "09:30", "--minutes", 390, "--made-up", "yes"]
+    cut = subprocess.run([str(x) for x in command], capture_output=True, text=True)
+    file.unlink()
+    if cut.returncode:
+        raise BadTape(f"build/day could not cut the made-up day: {cut.stderr.strip()}")
+    return read(path)
 
 
 def read(path):

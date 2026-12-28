@@ -138,8 +138,11 @@ class Pair : public Node {
   bool put_forward(World& w, NodeId client, u64 n, std::string_view data, bool even_if_full = false) {
     if (role_ != Leader || n != newest_from(client) + 1) return false;
     const char* why = data.size() > kMaxRecord ? "is too big" : !even_if_full && log_.bytes() + data.size() > config_.max_bytes ? "does not fit in memory" : nullptr;
-    if (why) refused_ = "record " + std::to_string(n) + " of client " + std::to_string(client) + ", " + std::to_string(data.size()) + " bytes, " + why;
-    if (why) return false;
+    if (why) {
+      refused_ = "record " + std::to_string(n) + " of client " + std::to_string(client) + ", " + std::to_string(data.size()) + " bytes, " + why;
+      if (data.size() <= kMaxRecord) refused_ += ". No snapshot covers " + std::to_string(uncovered()) + " of the " + std::to_string(log_.bytes()) + " bytes there yet";
+      return false;
+    }
     put(w, {state_.term, n, client, u32(data.size())}, data);
     schedule(w);
     return true;
@@ -154,6 +157,7 @@ class Pair : public Node {
     store(w, stored_form(kSeal, bytes_of(seals_.back())));
     flush(w);
     drop_parts(w);
+    tidy(w);  // A full log has room again now, and not only after the next message.
     schedule(w);
   }
 

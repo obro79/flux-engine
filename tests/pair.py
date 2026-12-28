@@ -35,25 +35,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import reference
+from venue import free_ports
 
 BUILD = Path(__file__).parent.parent / "build"
 KILL, STOP, CONT = signal.SIGKILL, signal.SIGSTOP, signal.SIGCONT
-
-
-def free_ports(n):
-    """Not the ones the system hands out: a connection to somebody else could take one meanwhile."""
-    held = []
-    while len(held) < n:
-        s = socket.socket()
-        try:
-            s.bind(("127.0.0.1", random.SystemRandom().randint(20_000, 32_000)))
-            held.append(s)
-        except OSError:
-            s.close()
-    ports = [s.getsockname()[1] for s in held]
-    for s in held:
-        s.close()
-    return ports
 
 
 def framed(message):
