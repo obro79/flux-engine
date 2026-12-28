@@ -304,7 +304,6 @@ void released_log_behind_the_disk() {
   const u64 one = record_size(r.len), in_file = (kFile - 8) / one;
   // Writes that many records while the disk is as `hold` says. How many it had written when it could not go on, and all it wrote.
   const auto held = [&](const std::string& dir, u64 behind, u64 count, std::atomic<bool>& hold, u64 least) {
-    forced = false;
     std::atomic<u64> wrote{0};
     LogWriter log(dir, 'R', kFile, {}, behind);
     const size_t files = log_files(dir, 'R').size() + (behind ? kSpare : 3) - 1;
@@ -319,7 +318,6 @@ void released_log_behind_the_disk() {
     const u64 then = wrote;
     hold = false;
     trades.join();
-    forced = true;
     return enough ? then : 0;
   };
   const auto read_all = [&](const std::string& dir) {
@@ -330,6 +328,7 @@ void released_log_behind_the_disk() {
     return all.seq();
   };
   const u64 count = 40 * in_file;
+  forced = false;
   {
     Folder d;
     const u64 n = held(d.dir, kBehind, count, stuck, kBehind / one);
@@ -355,6 +354,7 @@ void released_log_behind_the_disk() {
     const u64 n = held(d.dir, 0, count, saves_none, in_file);
     expect(n >= in_file && n <= 2 * in_file, "a log that is not told so never has more than the last two files that are not on the disk");
   }
+  forced = true;
 }
 }  // namespace
 

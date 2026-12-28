@@ -264,6 +264,8 @@ class Archive(threading.Thread):
         self.join()
         self.scan()
         for name, copies in self.files.items():
+            if not copies:  # Spare files that nobody used. Both machines have fewer now, so all of that name went.
+                continue
             best = max(copies, key=self.used)
             if self.used(best):
                 (folder / name).symlink_to(best)
