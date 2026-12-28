@@ -204,9 +204,9 @@ int run_cut(const Args& args) {
   day->makers = u8(traders * 5 / 6), day->takers = u8(traders - day->makers);
   u32 stocks = 0;
   std::set<std::string, std::less<>> missing = every ? decltype(wanted){} : wanted;
-  day->choose = [&](u16 locate, std::string_view name) {
-    if (auto it = missing.find(name); it != missing.end()) missing.erase(it);
-    const bool yes = (every || wanted.contains(name)) && locate % parts == part - 1;
+  day->choose = [&](u16 locate, std::string_view stock) {
+    if (auto it = missing.find(stock); it != missing.end()) missing.erase(it);
+    const bool yes = (every || wanted.contains(stock)) && locate % parts == part - 1;
     stocks += yes;
     return yes;
   };
