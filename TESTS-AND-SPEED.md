@@ -47,8 +47,9 @@ Each script has more tests than are listed here.
 | 20 more days like no market: any order may trade at any moment, bids meet asks, stocks halt, many things have one time | Each of 82,000 messages is in the box where a slow, simple book in Python puts it, and each difference has the same reason | `day.py` |
 | The core takes the newest order first | `day check` says itself that the fault is ours, and does not call it Nasdaq's. `day cut` writes no tape | `day.py` |
 | A message has the number of one stock and the name of another, or a stock that nobody listed | The file is refused, and no order gets into another book | `build/day_rules` |
-| 35 bugs are put into the matching core, the translator and the program, one at a time | Each one is noticed | `day.py bugs`, by hand |
+| 37 bugs are put into the matching core, the translator and the program, one at a time | Each one is noticed | `day.py bugs`, by hand |
 | Minutes are cut out as a tape, whole or in parts, and played by the rules in Python | The same trades, and the same book at the end | `day.py` |
+| A day is cut into several tapes, one after another, for a disk that is too small for all of it | Each begins with exactly the book that the one before it left, also in halted stocks. Together they have every order and every trade of the whole day | `day.py` |
 | **The exchange's decisions, in the simulator** | | |
 | Sixteen kinds of fault, from a seed ([below](#every-kind-of-fault)) | No promise is broken that can be kept. A failure is cut down to a short list of faults | `make sim` |
 
@@ -94,6 +95,7 @@ One command that trades with 1,000 orders takes longer: half are done in 28 µs,
 | Full speed, all traders together | 885,000 commands a second with one exchange, 704,000 with two copies in memory, 57,000 with two on disk | Two traders with 512 commands on their way each. Many commands in this mix are refused, which is quick. On disk the number depends on how many wait: 122,000 with 16,384 |
 | Open of 8,000 made-up stocks at 10 times its speed, two copies in memory | half in about 0.1 ms, the longest wait 0.57 to 0.86 s | December 27, five runs, load 4 to 12, all kept. About 5 million orders a second are asked for in the first tenth of a second of the run, far more than two copies can take, so a queue forms |
 | The same, as fast as it goes | 911,000 to 938,000 orders a second | December 27, five runs, load 3 to 5, files on a memory disk. The leader's one main thread is the limit: it matches, asks the system for messages and sends the prices |
+| A whole made-up day of 8,000 stocks, two copies in memory, the leader killed 8 times | nothing lost. Longest stop 0.54 s. Half of the answers in 0.12 ms, 99% in 411 ms | December 27, one run, Apple M4, load 3.8 to 4.4 on 10 cores. 9:29:50 to 16:00:10 in 47 seconds: 6.8 million orders, on average 145,000 a second, and 200,000 that wait at the start. Answers came again 260 to 288 ms after a kill, and 463 to 486 ms after a kill with the follower frozen first. Delays count from when an order was due, so the stops are in them. The day has 3 orders for every 100 of a busy real one, so its first second is far easier. All files of both copies were on one disk, and when that disk is slow the stops get longer than this |
 | Market data replay | 2.6 million messages a second | One core, one log, so one copy of the 48 books. 844,707 real messages from a 14 minute recording, an answer after each. Median of 3 runs |
 | Live, 2,000 messages a second | half in 39 µs, 99% in 76 µs. With `--spin yes` 5.6 and 38 | From when a message was due to be sent until its answer can be read. Fake exchange, one run each, audit file and checkpoints off. Without spinning, the script measures both TCP and Unix sockets, and which one 39 and 76 came from is not written down. An idle worker sleeps 50 µs between looks. Spinning takes a whole core for each thread |
 | Live, 100,000 messages a second | half in 11 µs, 99% in 23 µs. With `--spin yes` 4.0 and 9.7 | The same, over Unix sockets. So busy that the engine hardly ever sleeps. The recording had about 1,000 a second, so the row above is closer to a real feed |
@@ -111,6 +113,8 @@ python3 tests/safe.py speed --rounds 7        # one exchange against two copies
 python3 tests/safe.py kill --kills 40         # the takeover. Its checker ran out of memory on a Linux machine with 15 GB
 python3 day/busy_open.py build/busy.tape      # the open of 8,000 stocks, 250 MB. Then the next line, needs 8 GB of disk
 python3 day/run.py day/scenarios/busy-open.txt
+python3 day/busy_open.py build/whole.tape --to 23420 --scale 0.03 --standing 200000   # the whole day, 230 MB. Then the next line, 8 GB
+python3 day/run.py day/scenarios/whole-day.txt
 python3 tests/nasdaq_cost.py                  # Nasdaq's formats against our own, as a ratio. 7 minutes
 python3 tests/speed.py delay                  # market data, live
 python3 tests/speed.py recovery               # the engine's restart, needs 4 GB of disk
