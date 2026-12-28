@@ -108,6 +108,11 @@ REAL = [
     ("cuts a journal that was spoiled in the middle", "pair_files.hpp", " || (ends.size() > 1 && whole(stored) < ends[ends.size() - 2])", "", "shelf"),
     ("a snapshot counts before it is on the disk", SHELF, "      sync_disk(f.fd);\n", "", "shelf"),
     ("a new part of the journal begins before the old one is on the disk", "pair_files.hpp", "  void add_part(std::string_view first) {\n    flush();", "  void add_part(std::string_view first) {\n    write_out();", "shelf"),
+    ("nobody does what a killed program left in the tail of its journal", "pair_files.hpp", "if (!journal_parts(path).empty()) Tail::finish(path);", "", "shelf"),
+    ("an old tail comes back over what was synced since", "pair_files.hpp", "const bool gone = !tail && Tail::remove(path);", "const bool gone = false;", "shelf"),
+    ("an old part of the journal goes while a start still needs it", "pair_tail.hpp", "old_.push_back({head().end, path});", "std::filesystem::remove(path);", "shelf"),
+    ("the tail takes more than it can hold", "pair_tail.hpp", "std::min<u64>(text.size(), room_ - (end - load(filed_)));", "std::min<u64>(text.size(), room_);", "shelf"),
+    ("the journal waits for the disk although nothing is synced", PROGRAM, "memory ? u64(args.num(\"file-mb\")) << 20 : 0);", "0);", "stuck"),
     ("the name of a new part of the journal is not synced", "pair_files.hpp", "    if (std::exchange(unnamed_, false)) sync_folder();\n", "", "shelf"),
     ("deletes a snapshot that the pair has not heard of", SHELF, "if (seq < newest) bin_.take", "bin_.take", "shelf"),
     ("after a snapshot, the released log begins with nothing before it", "pair_files.hpp", "  if (from.seq) {\n    std::string front(", "  if (false) {\n    std::string front(", "forget"),
@@ -122,7 +127,7 @@ REAL = [
     ("remembers a number for each order for ever", VENUE, "    if (is_order(c)) trader_[c.trader].taken = c.id;", "    static thread_local std::vector<u64> all;\n    all.push_back(c.id);\n    if (is_order(c)) trader_[c.trader].taken = c.id;", "steady"),
     ("keeps every report", VENUE, "    for (; kept_.size() > keep; forgotten_++) kept_.pop_front();", "", "steady"),
     ("puts a snapshot together in memory", SNAP, "    if (file >= 0 && out.size() >= kPiece) write_out();\n", "", "snapshot_files"),
-    ("goes on when its journal can not be written", "pair_files.hpp", "  void write_out() { write_all(fd_, waiting_, \"journal\"), waiting_.clear(); }", "  void write_out() {\n    try {\n      write_all(fd_, waiting_, \"journal\");\n    } catch (const std::exception&) {\n    }\n    waiting_.clear();\n  }", "disk_full"),
+    ("goes on when its journal can not be written", "pair_files.hpp", "  void write_out() { tail_ ? tail_->add(waiting_) : write_all(fd_, waiting_, \"journal\"), waiting_.clear(); }", "  void write_out() {\n    try {\n      write_all(fd_, waiting_, \"journal\");\n    } catch (const std::exception&) {\n    }\n    waiting_.clear();\n  }", "disk_full"),
     ("lets in one trader for each round", DOOR, "n < kAtOnce && (fd =", "n < 1 && (fd =", "feed"),
 ]  # fmt: skip
 

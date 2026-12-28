@@ -414,6 +414,38 @@ def synced(rig, rnd):
     return rig.finish()
 
 
+def stuck(rig, rnd, times=3):
+    """Without syncs, and the disk under both machines takes nothing for more than a second. Nobody is promised anything
+    about the disk then, so trading goes on, and nobody takes over. And if both programs are killed in the middle of that,
+    all that was told is still there. See stuck_disk.h."""
+    rig.trade(rnd)
+    flag, answered = rig.dir / "stuck", lambda: sum(t.answered for t in rig.crowd)
+    pauses = []
+    for n in range(times):
+        rig.whole()
+        rig.rest(rnd.uniform(0.5, 1))
+        flag.touch()
+        leader, began, last, count, longest = rig.leader(), time.monotonic(), time.monotonic(), answered(), 0
+        while time.monotonic() < began + 1.2:
+            time.sleep(0.005)
+            if (more := answered()) > count or time.monotonic() > began + 1.2:
+                longest, last, count = max(longest, time.monotonic() - last), time.monotonic(), more
+        pauses.append(round(longest * 1000))
+        assert rig.leader() == leader, f"machine {leader} lost the lead because the disk was slow, after pauses of {pauses} ms"
+        if n + 1 == times:
+            for i in range(2):
+                rig.signal(i, KILL)
+        flag.unlink()
+        rig.look()
+    before = now()
+    for i in range(2):
+        rig.start(i)
+    first_answer(rig, before)
+    # Without the tail of the journal each of them is as long as the disk was stuck.
+    assert max(pauses) < 500, f"trading stood still for {pauses} ms while the disk did"
+    return {"longest_pauses_ms": pauses, **rig.finish()}
+
+
 def swapped(rig, rnd):
     """Somebody mixes up the two folders. The machines refuse, and do not go on with the older log."""
     rig.trade(rnd)
@@ -847,11 +879,11 @@ def rewritten(rig, rnd):
     return {"it_said": said, "commands": len(logs[1]) // venue.COMMAND.size}
 
 
-ALL = (kill, stocks, version_1, crowd, freeze, slow_back, cut, witness, together, chaos, forget, steady, half_way, rewritten, power, no_power, synced, full, swapped)
+ALL = (kill, stocks, version_1, crowd, freeze, slow_back, cut, witness, together, chaos, forget, steady, half_way, rewritten, power, no_power, synced, stuck, full, swapped)
 ALL += (narrow, disk_full, wild, lied)
 TESTS = {test.__name__: test for test in ALL}
 # The others are run either way. A kill of all three at once is the harder test without syncs.
-STORE = dict(power="disk", swapped="disk", rewritten="disk", together="memory", no_power="memory", synced="memory", full="memory", steady="memory")
+STORE = dict(power="disk", swapped="disk", rewritten="disk", together="memory", no_power="memory", synced="memory", stuck="memory", full="memory", steady="memory")
 MORE = {  # Options for both machines.
     "full": ["--max-mb", 2, "--snapshot-ms", 3_600_000],  # One snapshot, and then it stays full.
     "narrow": ["--file-mb", 64, "--max-mb", 32],
@@ -900,10 +932,9 @@ def archive_keeps_all():
         assert (top / "all" / name).read_bytes() == b"x" * 100, "the archive lost a file"
 
 
-def watched(build):
-    """The programs again, with slow_sync.h writing down what their disk syncs really saved."""
-    out, here = build / "watched-safe", Path(__file__).parent
-    watch = "slow_sync.h" if sys.platform == "darwin" else "slow_sync_linux.h"
+def watched(build, watch="slow_sync.h" if sys.platform == "darwin" else "slow_sync_linux.h"):
+    """The programs again, with slow_sync.h writing down what their disk syncs really saved. Or with another such file."""
+    out, here = build / ("stuck-safe" if "stuck" in watch else "watched-safe"), Path(__file__).parent
     out.mkdir(exist_ok=True)
     for name in ("safe", "pair"):
         command = ["c++", "-std=c++20", "-O2", "-pthread", "-march=native", "-include", here / watch]
@@ -989,7 +1020,7 @@ if __name__ == "__main__":
         if name == "power" and sys.platform != "darwin":
             print(json.dumps({"test": name, "skipped": "only macOS can tell what was synced"}), flush=True)
             continue
-        build = watched(options.build) if name in ("power", "synced") else options.build
+        build = watched(options.build) if name in ("power", "synced") else watched(options.build, "stuck_disk.h") if name == "stuck" else options.build
         rig = Rig(build, STORE.get(name, options.store), more=MORE.get(name, SMALL if options.small else ()))
         more = {"times": options.kills} if name == "kill" else {}
         try:

@@ -14,6 +14,7 @@
 
 #include "log.hpp"
 #include "pair.hpp"
+#include "pair_tail.hpp"
 
 namespace flux::pair {
 // The parts of a journal in this folder, oldest first.
@@ -28,12 +29,13 @@ inline std::vector<u64> journal_parts(const std::string& path) {
   std::sort(all.begin(), all.end());
   return all;
 }
-inline std::string journal_path(const std::string& path, u64 part) { return part == 1 ? path : path + "-" + std::to_string(part); }
 
 // This node's own memory: only ever added to, except that whole old parts of it go.
 class Journal {
  public:
-  Journal(const std::string& path, bool blank_ok, bool disk) : path_(path), disk_(disk), bin_(path + "-gone-") {
+  // `tail`: so many bytes may wait for the disk while the program goes on (pair_tail.hpp). 0: none.
+  Journal(const std::string& path, bool blank_ok, bool disk, u64 tail = 0) : path_(path), disk_(disk), bin_(path + "-gone-") {
+    if (!journal_parts(path).empty()) Tail::finish(path);
     for (u64 n : journal_parts(path)) parts_.push_back(n);
     if (parts_.empty()) parts_.push_back(1);
     open(parts_.back(), 0);  // Whoever has the newest part has all of them.
@@ -57,12 +59,16 @@ class Journal {
     // A part of which nothing is left goes. It was begun just before the power went. The pair does not know of it.
     for (; ends.size() > 1 && ends[ends.size() - 2] >= stored.size(); ends.pop_back()) std::filesystem::remove(journal_path(path, parts_.back())), parts_.pop_back(), open(parts_.back(), 0);
     if (stored.size() < ends.back() && ftruncate(fd_, off_t(stored.size() - (ends.size() > 1 ? ends[ends.size() - 2] : 0)))) fail("cut " + path);
-    if (lseek(fd_, 0, SEEK_END) < 0) fail("find the end of " + path);
+    const off_t end = lseek(fd_, 0, SEEK_END);
+    if (end < 0) fail("find the end of " + path);
     // Losing this file means forgetting votes and records. Starting blank by
     // accident could hand the lead to a machine that knows nothing.
     if (stored.empty() && !blank_ok) fail(path + " is missing or empty. Use --new yes for a new pair, --rejoin yes for a replaced disk");
     if (!stored.empty() && blank_ok) fail(path + " already holds a log. Leave out --new and --rejoin");
-    if (stored.empty()) sync_folder();  // Make the new file's name survive a power cut too.
+    // An old tail goes before anything is added. Its bytes would come again over newer ones.
+    if (tail) tail_ = std::make_unique<Tail>(path, tail, parts_.back(), u64(end), bin_);
+    const bool gone = !tail && Tail::remove(path);
+    if (stored.empty() || gone) sync_folder();  // Make the new file's name survive a power cut too.
   }
   Journal(const Journal&) = delete;
   ~Journal() { close(fd_); }
@@ -72,15 +78,20 @@ class Journal {
   void add_part(std::string_view first) {
     flush();
     parts_.push_back(parts_.back() + 1);
+    if (tail_) return add(first);  // Its thread makes the file when it gets there.
     open(parts_.back(), O_TRUNC);
     unnamed_ = true;
     add(first);
   }
   void keep_parts(size_t n) {
-    for (; parts_.size() > std::max<size_t>(n, 1); parts_.pop_front()) bin_.take(journal_path(path_, parts_.front()));
+    if (tail_) write_out();
+    for (; parts_.size() > std::max<size_t>(n, 1); parts_.pop_front()) {
+      const std::string old = journal_path(path_, parts_.front());
+      tail_ ? tail_->take(old) : bin_.take(old);
+    }
   }
   // After this the bytes survive the death of this program.
-  void write_out() { write_all(fd_, waiting_, "journal"), waiting_.clear(); }
+  void write_out() { tail_ ? tail_->add(waiting_) : write_all(fd_, waiting_, "journal"), waiting_.clear(); }
   // After this they survive a power cut. If it fails nothing may be promised, so the program ends.
   void flush() {
     write_out();
@@ -110,6 +121,7 @@ class Journal {
   std::deque<u64> parts_;
   bool unnamed_ = false;  // A power cut could still take the newest part with its name.
   std::string waiting_;
+  std::unique_ptr<Tail> tail_;  // Last, because its thread uses the bin.
 };
 
 // Record `seq` as it stands in R: what the client sent, under the pair's own number.

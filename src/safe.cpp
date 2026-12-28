@@ -98,6 +98,7 @@ bool lost_its_end(const std::string& dir, bool memory) {
     lost = text != now && !pair::journal_parts(journal).empty();
   }
   if (lost) {  // Before the new note, or a kill between the two would hide it.
+    pair::Tail::remove(journal);  // First: without the parts nothing would show that it is as old as they are.
     std::vector<std::filesystem::path> older;
     for (auto& e : std::filesystem::directory_iterator(dir))
       if (const std::string f = e.path().filename().string(); f.starts_with("journal") && f.find("-before-") != f.npos && !f.ends_with("-before-" + now)) older.push_back(e.path());
@@ -122,7 +123,8 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
   const NodeId me = NodeId(args.num("id"));
   const bool memory = args.str("store") == "memory";
   const std::string dir = args.str("dir");
-  pair::Journal journal(dir + "/journal", blank_ok, !memory);
+  // Without syncs a busy disk must not hold up trading, so the journal has a tail, as large as a file of the log.
+  pair::Journal journal(dir + "/journal", blank_ok, !memory, memory ? u64(args.num("file-mb")) << 20 : 0);
   Real world(me, journal, args);
   SafeVenue venue(me, config, kMaxOrders, 10'000, u64(args.num("keep-reports")));
   venue.start(world, journal.stored);

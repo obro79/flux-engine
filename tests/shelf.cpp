@@ -5,8 +5,11 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <csignal>
 #include <cstdio>
 #include <mutex>
 #include <set>
@@ -64,6 +67,14 @@ inline int noted_msync(void* at, size_t size, int how) {
   return msync(at, size, how);
 }
 #define msync noted_msync
+
+// A disk that takes nothing for as long as this says so.
+inline std::atomic<bool> stuck{false};
+inline ssize_t stuck_write(int fd, const void* p, size_t n) {
+  while (stuck) usleep(1000);
+  return write(fd, p, n);
+}
+#define write stuck_write
 
 #include "safe_files.hpp"
 using namespace flux;
@@ -127,6 +138,99 @@ int bad = 0;
 void expect(bool ok, const char* what) {
   printf("%s %s\n", ok ? "ok  " : "FAIL", what);
   bad += !ok;
+}
+
+// The tail of a journal that is not synced (src/pair_tail.hpp). A program of our own writes numbered records to it, begins a
+// new part now and then and drops old ones, and is killed at any moment. `told` is the last number that it called safe.
+void tail_of_the_journal() {
+  constexpr u64 kTail = 1 << 16;  // Small, so that it goes round all the time and is often full.
+  const auto told = static_cast<std::atomic<u64>*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0));
+  const auto record = [](u64 n) { return pair::stored_form(n, std::string(pair::bytes_of(pair::EntryHead{1, n, 9, 0})) + std::string(n * 37 % 300, 'r')); };
+  const auto part = [](u64 n) {
+    pair::Part p{};
+    p.seq = n;
+    return pair::stored_form(pair::kPart, pair::bytes_of(p));
+  };
+  // The numbers in it, which must have no hole. A part repeats the last one before it.
+  const auto last_in = [](const std::string& stored) {
+    u64 last = 0;
+    const size_t good = pair::each_stored(stored, [&](u64 what, std::string_view body) {
+      const u64 n = what == pair::kPart ? pair::take<pair::Part>(body).seq : what;
+      if (last && n != last + (what != pair::kPart)) last = ~u64(0) / 2;
+      else last = n;
+    });
+    return good == stored.size() ? last : 0;
+  };
+  Folder d;
+  const std::string path = d.dir + "/journal";
+  // Runs `f` in a program that ends with kill -9, by itself or by us after so many microseconds.
+  const auto killed = [](auto f, useconds_t after = 0) {
+    const pid_t child = fork();
+    if (!child) f(), kill(getpid(), SIGKILL);
+    if (after) usleep(after), kill(child, SIGKILL);
+    int how = 0;
+    waitpid(child, &how, 0);
+    return WIFSIGNALED(how) && WTERMSIG(how) == SIGKILL;
+  };
+
+  // The disk takes nothing at all. What was added is safe at once all the same, and there after a kill.
+  *told = 0;
+  const bool ended = killed([&] {
+    pair::Journal j(path, true, false, kTail);
+    j.add(record(1)), j.flush();
+    stuck = true;
+    const i64 began = now_ns();
+    for (u64 n = 2; n <= 100; n++) j.add(record(n)), j.write_out();
+    j.add_part(part(100)), j.add(record(101)), j.flush(), j.keep_parts(1);
+    if (now_ns() - began < 500'000'000) *told = 101;
+    kill(getpid(), SIGKILL);  // Now, because an ordinary end waits for the disk.
+  });
+  expect(ended && *told == 101, "nobody waits for a disk that takes nothing");
+  {
+    const pair::Journal j(path, false, false, kTail);
+    expect(last_in(j.stored) == 101, "what waited for the disk is there after a kill");
+    expect(std::filesystem::exists(path + "-2"), "and the new part has begun");
+  }
+
+  // Killed at any moment, also in a start that does what the one before did not get to.
+  u64 last = 101;
+  int holes = 0, lost = 0;
+  for (int i = 0; i < 60; i++) {
+    *told = last;
+    killed([&] {
+      pair::Journal j(path, false, false, kTail);
+      for (u64 n = last + 1;; n++) {
+        j.add(record(n));
+        if (n % 7 == 0) j.flush(), *told = n;
+        if (n % 1000 == 0) j.add_part(part(n)), j.flush(), j.keep_parts(2);
+      }
+    }, useconds_t(3000 + i * 1103 % 40'000));
+    if (i % 3 == 0) killed([&] { pair::Journal(path, false, false, kTail).flush(); }, useconds_t(300 + i * 211 % 5000));
+    const pair::Journal j(path, false, false, kTail);
+    const u64 now = last_in(j.stored);
+    lost += now < *told, holes += now > ~u64(0) / 4, last = now;
+  }
+  expect(last > 50'000, "the program that is killed got something done");
+  expect(!holes && !lost, "what it had called safe is there after each kill, in order and once");
+  expect(pair::journal_parts(path).size() < 6, "old parts go");
+
+  // With syncs there is no tail, and an old one must not come back later.
+  {
+    pair::Journal j(path, false, true);
+    expect(!std::filesystem::exists(path + "-tail") && last_in(j.stored) == last, "a journal that is synced has no tail");
+  }
+
+  // A tail that is full waits for the disk, so it never takes more than its size.
+  const bool full = killed([&] {
+    pair::Journal j(path, false, false, kTail);
+    stuck = true;
+    *told = 0;
+    std::thread other([&] { usleep(100'000), *told = 1, stuck = false; });
+    for (u64 n = last + 1; n <= last + 2000; n++) j.add(record(n)), j.flush();
+    *told += 1;
+    other.join();
+  });
+  expect(full && *told == 2 && last_in(pair::Journal(path, false, false, kTail).stored) == last + 2000, "more than the tail holds waits for the disk, and nothing is lost");
 }
 }  // namespace
 
@@ -331,6 +435,7 @@ int main() try {
   for (auto& e : std::filesystem::directory_iterator(m.dir))
     if (e.file_size() && std::none_of(synced.begin(), synced.end(), [&](auto& s) { return s.full && s.name == e.path().filename() && s.size == (long long)e.file_size(); })) left_out.insert(e.path().filename());
   expect(log_files(m.dir, 'R').size() > 3 && left_out.empty() && synced.back().name == "folder" && synced.back().full, "then all of it is forced, and the names last");
+  tail_of_the_journal();
   return bad != 0;
 } catch (const std::exception& e) {
   return printf("FAIL %s\n", e.what()), 1;

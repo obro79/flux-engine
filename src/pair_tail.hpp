@@ -1,0 +1,188 @@
+// The newest bytes of a journal, for a machine that promises only what outlives its program (--store memory).
+//
+// A write() waits when the disk is busy, also one that nobody syncs: with a large snapshot under way it took up to
+// 0.3 seconds, in both copies at once, and all trading stood still. So the thread that trades copies its bytes into a
+// mapped file of a fixed size, the tail. The system owns those pages, so a kill does not take them, just as it does
+// not take what write() was given. Another thread moves them on into the parts of the journal.
+//
+// After a kill the next start does what that thread did not get to. To do some of it twice does no harm: the same
+// bytes go to the same places. After a power cut the tail is as worthless as the journal, and goes with it (safe.cpp).
+//
+// If the disk is behind by more than the tail holds, the trading thread waits for it, as it always did.
+#pragma once
+#include <atomic>
+#include <cstring>
+#include <deque>
+#include <exception>
+
+#include "log.hpp"
+#include "pair_msg.hpp"
+
+namespace flux::pair {
+inline std::string journal_path(const std::string& path, u64 part) { return part == 1 ? path : path + "-" + std::to_string(part); }
+
+class Tail {
+  // How far the bytes are in the files: up to byte `filed`, counted since this tail was made. That one is in part
+  // `part`, after `size` bytes of it, and `left` more belong to the same piece.
+  struct Spot {
+    u64 filed = 0, part = 1, size = 0, left = 0;
+  };
+  struct Head {
+    u64 magic;
+    u64 end;    // All bytes before this one are here for good.
+    u64 which;  // The spot that counts. The other one may be half written.
+    Spot spot[2];
+  };
+  static constexpr u64 kMagic = 0x314c494154584c46;  // "FLXTAIL1"
+  static constexpr size_t kFront = 4096;             // Then the bytes, round and round.
+  static_assert(sizeof(Head) <= kFront);
+
+  const std::string path_;
+  Map map_;
+  const u64 room_;
+  Spot spot_;
+  std::unique_ptr<File> file_;  // That part.
+
+  static std::string name(const std::string& path) { return path + "-tail"; }
+  Head& head() const { return *reinterpret_cast<Head*>(map_.data()); }
+  static u64 load(const u64& x) { return __atomic_load_n(&x, __ATOMIC_ACQUIRE); }
+  static void store(u64& x, u64 v) { __atomic_store_n(&x, v, __ATOMIC_RELEASE); }
+
+  // f(where, how many) for the one or two stretches in which these bytes lie.
+  template <class F>
+  void stretches(u64 from, u64 size, F&& f) const {
+    const u64 at = from % room_, first = std::min(size, room_ - at);
+    f(map_.data() + kFront + at, first);
+    if (size > first) f(map_.data() + kFront, size - first);
+  }
+  StoredHead piece_at(u64 from) const {
+    StoredHead h;
+    char* to = reinterpret_cast<char*>(&h);
+    stretches(from, sizeof h, [&](const char* p, u64 n) { memcpy(to, p, n), to += n; });
+    return h;
+  }
+  void open_part(int how) {
+    file_ = std::make_unique<File>(journal_path(path_, spot_.part), O_RDWR | how);
+    const off_t size = lseek(file_->fd, 0, SEEK_END);
+    if (size < off_t(spot_.size)) fail(journal_path(path_, spot_.part) + " is shorter than it was");
+    if (lseek(file_->fd, off_t(spot_.size), SEEK_SET) < 0) fail("find a place in the journal");
+  }
+  // Moves all up to `end` into the files. Each part begins with a piece that says so.
+  void file_away(u64 end) {
+    while (spot_.filed < end) {
+      Spot s = spot_;
+      u64 to = s.filed;
+      do {  // Until the part ends, or what there is.
+        if (!s.left) {
+          if (end - to < sizeof(StoredHead)) break;
+          const StoredHead h = piece_at(to);
+          if (h.what == kPart) {
+            if (to != s.filed) break;
+            s.part++, s.size = 0;
+          }
+          s.left = sizeof h + h.size;
+        }
+        const u64 some = std::min(s.left, end - to);
+        to += some, s.left -= some;
+      } while (to < end);
+      if (to == s.filed) return;
+      if (s.part != spot_.part) spot_.part = s.part, spot_.size = 0, open_part(O_CREAT | O_TRUNC);
+      stretches(s.filed, to - s.filed, [&](const char* p, u64 n) { write_all(file_->fd, {p, n}, "journal"); });
+      s.size += to - s.filed, s.filed = to;
+      // Not in one step, so not in the place that counts.
+      const u64 other = 1 - head().which;
+      head().spot[other] = spot_ = s;
+      store(head().which, other);
+      store(filed_, s.filed);
+    }
+  }
+
+  // ---- The other thread.
+  u64 filed_ = 0;  // For the trading thread: so far there is room again.
+  std::atomic<bool> over_{false}, failed_{false};
+  std::exception_ptr why_;
+  std::mutex m_;
+  std::deque<std::pair<u64, std::string>> old_;  // Files that go once all before that byte is filed.
+  std::thread thread_;
+
+  void run(Bin& bin) try {
+    for (bool last = false; !last;) {
+      last = over_;  // Asked first, so that nothing stays behind.
+      file_away(load(head().end));
+      for (;;) {
+        std::unique_lock l(m_);
+        if (old_.empty() || old_.front().first > spot_.filed) break;
+        const std::string path = std::move(old_.front().second);
+        old_.pop_front();
+        l.unlock();
+        bin.take(path);
+      }
+      // It looks by itself, because to wake it would cost the trading thread more than all the rest here.
+      if (!last) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  } catch (...) {
+    why_ = std::current_exception();
+    failed_ = true;
+  }
+  // Nothing may be promised any more once the journal cannot be written, so the program ends.
+  void look() const {
+    if (failed_) std::rethrow_exception(why_);
+  }
+
+  explicit Tail(const std::string& path) : path_(path), map_(map_log(name(path), true)), room_(map_.size() - kFront) {
+    if (map_.size() <= kFront || head().magic != kMagic || head().which > 1) fail(name(path) + " is not the end of a journal");
+    spot_ = head().spot[head().which];
+  }
+
+ public:
+  // Does what a program that was killed did not get to.
+  static void finish(const std::string& path) {
+    if (!std::filesystem::exists(name(path))) return;
+    Tail t(path);
+    if (t.spot_.filed == t.head().end) return;
+    t.open_part(0);
+    t.file_away(t.head().end);
+  }
+  static bool remove(const std::string& path) { return std::filesystem::remove(name(path)); }  // Was there one?
+
+  // For a journal whose last part has that number and size.
+  Tail(const std::string& path, u64 bytes, u64 part, u64 size, Bin& bin) : path_(path), room_(std::max<u64>(bytes, 1 << 16)) {
+    spot_.part = part, spot_.size = size;
+    const std::string unnamed = name(path) + ".new";
+    {
+      const File f(unnamed, O_RDWR | O_CREAT | O_TRUNC);
+      reserve(f.fd, 0, kFront + room_);
+      map_ = Map(dup(f.fd), kFront + room_, true);
+    }
+    memset(map_.data(), 0, map_.size());  // So that each page is there before trading begins.
+    head().magic = kMagic, head().spot[0] = spot_;
+    // It takes the place of the one before, of which everything is in the files. Not forced: nothing here counts after a power cut.
+    if (rename(unnamed.c_str(), name(path).c_str())) fail("rename " + unnamed);
+    open_part(0);
+    thread_ = std::thread([this, &bin] { run(bin); });
+  }
+  Tail(const Tail&) = delete;
+  ~Tail() {
+    over_ = true;
+    if (thread_.joinable()) thread_.join();
+  }
+  // After this the bytes survive the death of this program.
+  void add(std::string_view text) {
+    look();
+    for (u64 end = head().end; !text.empty();) {
+      const u64 some = std::min<u64>(text.size(), room_ - (end - load(filed_)));
+      if (!some) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1)), look();
+        continue;
+      }
+      stretches(end, some, [&](char* p, u64 n) { memcpy(p, text.data(), n), text.remove_prefix(n); });
+      store(head().end, end += some);
+    }
+  }
+  // Deletes a file, but not before all that was added so far is in the files. Until then a start could need it.
+  void take(const std::string& path) {
+    const std::lock_guard l(m_);
+    old_.push_back({head().end, path});
+  }
+};
+}  // namespace flux::pair
