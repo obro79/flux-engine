@@ -1,0 +1,7 @@
+# The first minute of 8,000 stocks in Nasdaq's published formats, at ten times its speed. The file is made with
+#     python3 day/busy_open.py build/minute.tape --to 70
+tape     file build/minute.tape
+setup    two copies, memory
+speak    nasdaq
+speed    10
+allow    trading stops for 1 s
