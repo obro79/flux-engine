@@ -84,9 +84,10 @@ inline void put_in_place(const std::string& from, const std::string& to) {
   sync_disk(File(to.substr(0, to.rfind('/')), O_RDONLY).fd);
 }
 
-// Deletes files on a thread of its own. Giving back the space of ten large ones takes long, and an
-// exchange that is silent for long loses the lead. The name is free at once: the file first
-// gets another one, that begins with `prefix`. What a program that was killed left of those goes at the start.
+// Deletes files on a thread of its own, so that no slow disk holds up the exchange here: one that is silent for
+// long loses the lead. That is caution. Five runs in turns with a plain unlink instead showed no clear difference.
+// The name is free at once: the file first gets another one, that begins with `prefix`. What a program that was
+// killed left of those goes at the start.
 class Bin {
   const std::string prefix_;
   u64 count_ = 0;
