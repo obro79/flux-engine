@@ -633,8 +633,9 @@ def may_take(waiting):
     The 40 are too few by themselves. An order has about 64 bytes in a snapshot, 32 for each of the two books in it,
     and it is in memory once: while it comes, and again while a start reads it. (Before its two halves were left where
     they are in the file, it was 128 for a moment.) The 648 in all are enough all the same, because 152 is for an order
-    with a price and a page of its own. Of the orders here one costs about 60 in each copy, so about 300 with the
-    snapshot. What came on top of that was what malloc kept of snapshots that were gone. See tests/takeovers.cpp."""
+    with a price and a page of its own. Most orders here share both, and cost about 60 in each copy. A machine with
+    570,000 orders took 299 MB, and this allows 552. What once went over it was what malloc kept of
+    snapshots that were gone. See tests/takeovers.cpp."""
     return 200 + waiting * (4 * 152 + 40) / (1 << 20)
 
 
