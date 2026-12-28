@@ -47,15 +47,16 @@ int noted_fcntl(int fd, int what, Rest... rest) {
 #include <optional>
 
 #include "snapshot_world.hpp"
-// The largest piece of memory that anybody asked for.
+// The largest piece of memory that anybody asked for. Never inlined: gcc would see free() for what came from new, and
+// takes that for a mistake.
 inline std::atomic<size_t> largest{0};
-void* operator new(size_t n) {
+[[gnu::noinline]] void* operator new(size_t n) {
   if (n > largest) largest = n;
   if (void* p = malloc(n)) return p;
   throw std::bad_alloc();
 }
-void operator delete(void* p) noexcept { free(p); }
-void operator delete(void* p, size_t) noexcept { free(p); }
+[[gnu::noinline]] void operator delete(void* p) noexcept { free(p); }
+[[gnu::noinline]] void operator delete(void* p, size_t) noexcept { free(p); }
 using namespace flux;
 namespace fs = std::filesystem;
 
