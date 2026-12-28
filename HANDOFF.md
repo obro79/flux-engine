@@ -17,7 +17,7 @@ The other project, Flux (Python), is finished: `main` = `python-first` = `a6ec1b
 | Branch | Commit | State |
 |---|---|---|
 | `main` | `609cdd7` | Old. Waits for a decision to bring `next` over |
-| `next` | `784de4f` | Everything that is done. Its tests passed on the laptop. GitHub: **14 of 19 jobs green, 5 red** for four reasons, see below: [run 52395346486](https://github.com/obro79/flux-engine/actions/runs/52395346486) |
+| `next` | `784de4f` | Everything that is done. Its tests passed on the laptop. GitHub: **13 of 18 jobs green, 5 red** for four reasons, see below: [run 52395346486](https://github.com/obro79/flux-engine/actions/runs/52395346486) |
 | `handoff` | this one | `next`, plus the disk fix (not finished), plus the fix for gcc |
 
 Every other branch on GitHub is from an earlier step. Seven have commits that are not in `next` as they are, and nobody checked for this note whether their content came in another way: `core-review`, `every-order`, `fees`, `linux-checks`, `live-fixes`, `snapshots-linux`, `snapshots-review`.
@@ -28,7 +28,7 @@ Every other branch on GitHub is from an earlier step. Seven have commits that ar
 - **any bytes at all.** `build/fuzz_itch` ended with a failed `MUST` in `many_messages` (`tests/fuzz_itch.cpp`, called from line 96) after some seconds. Cause unknown: the reader of ITCH, or the simple model in the test. This job was green on `8566ada`, but it tries random bytes, so the fault may be older. The run keeps no artifact with the input. To find it again: Linux, or `brew install llvm`, then `make fuzz`. Keep the bytes as a new file in `tests/fuzz_seeds/itch`.
 
 - **two machines (both Linux jobs; the Mac passed).** `tests/nasdaq_day.py bytes` changes one byte at a time in what a client heard, and the judge must notice. One of 984 changes got NOT KNOWN from the judge that looks from outside, where BROKEN was expected: `heard Q byte 3`. In ITCH that is the first byte of the tracking number of a cross. Both jobs name the same byte with different seeds, so it is probably not chance. Not looked into.
-- **gateway (ubuntu-latest).** `tests/nasdaq_breaks.py full` (part of `make real-disk`, Linux only). With the disk full, a gateway ended by itself with `write messages: No space left on device`, and the test stopped, because at that point it accepts only a gateway that it killed (`was_killed` in `tests/nasdaq_trade.py`). To find out: may a gateway end there? The messages are written by a thread of their own since `c053c12`, which may have changed when it ends. Not looked into.
+- **gateway (ubuntu-latest).** `tests/nasdaq_breaks.py full` (part of `make real-disk`, Linux only). With the disk full, a gateway ended by itself with `write messages: No space left on device`, and the test stopped, because at that point it accepts only a gateway that it killed (`was_killed` in `tests/nasdaq_trade.py`). To find out: may a gateway end there? The messages are written by a thread of their own since `9b73b8a` (changed in `c053c12`), which may have changed when it ends. Not looked into.
 
 Pushes to `handoff` start no checks. Only `next`, `main` and pull requests do.
 
