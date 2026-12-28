@@ -3,6 +3,7 @@
 //     gzip -dc FILE.gz | build/day check
 //     gzip -dc FILE.gz | build/day cut --from 09:30 --minutes 5 --out DAY.tape
 //     gzip -dc FILE.gz | build/day cut --from 09:29:50 --to 09:35 --out DAY.tape
+//     gzip -dc FILE.gz | build/day cut --from 04:00 --to end --most 16000000 --out DAY.tape
 //
 // "check" sends the whole day straight through our matching core, without a network
 // or a log, and says how many executions came out as at Nasdaq, how many did not and
@@ -15,6 +16,10 @@
 // three parts of them, for several exchanges side by side: a stock is in the same part
 // of three all day long. --traders is 2, one who only waits and one who only takes, or up
 // to 240. "check --stocks FILE" lists all stocks, the busiest first, to choose from.
+//
+// A day can be too long for the disk. With --most LINES it becomes several tapes, DAY.tape.1 and
+// so on, and with --split 09:28,16:00 a new one begins at these times too. Each begins
+// with the orders that waited when the one before it ended, so together they are the day.
 //
 // What comes out of a real file is Nasdaq's data too. It does not belong in this repository.
 #include <cinttypes>
@@ -161,7 +166,7 @@ int run_check(const Args& args) {
 
 int run_cut(const Args& args) {
   const std::string& until = args.str("to");
-  const i64 from = clock_time(args.str("from")), to = until.empty() ? from + args.num("minutes") * kMinute : clock_time(until);
+  const i64 from = clock_time(args.str("from")), to = until == "end" ? INT64_MAX : until.empty() ? from + args.num("minutes") * kMinute : clock_time(until);
   if (to <= from) throw std::runtime_error("--minutes is at least 1, and --to is later than --from");
   u32 part = 0, parts = 0;
   int n = 0;
@@ -173,9 +178,23 @@ int run_cut(const Args& args) {
   const bool every = wanted == std::set<std::string, std::less<>>{"all"};
   if (args.str("out").empty() || wanted.empty()) throw std::runtime_error("cut needs --out FILE, and at least one stock");
 
+  const i64 most = args.num("most");
+  if (most < 0 || most > UINT32_MAX) throw std::runtime_error("--most is a number of lines, and 0 is no limit");
+  std::vector<i64> splits;
+  std::stringstream times(args.str("split"));
+  for (std::string t; std::getline(times, t, ',');) splits.push_back(clock_time(t));
+  if (!std::is_sorted(splits.begin(), splits.end())) throw std::runtime_error("the times of --split come one after another");
+  const bool several = most || !splits.empty();
+  u32 tapes = 0;
+  std::string name;
+  auto new_tape = [&] {
+    name = args.str("out") + (several ? "." + std::to_string(++tapes) : "");
+    return std::make_unique<TapeWriter>(name, args.yes("made-up") ? From::MadeUp : From::Nasdaq, kTicks);
+  };
+
   Input in(args.str("file"));
-  TapeWriter tape(args.str("out"), args.yes("made-up") ? From::MadeUp : From::Nasdaq, kTicks);
-  auto day = std::make_unique<Translator>(&tape);
+  auto tape = new_tape();
+  auto day = std::make_unique<Translator>(tape.get());
   const i64 traders = args.num("traders");
   if (traders < 2 || traders > 240) throw std::runtime_error("--traders is from 2 to 240");
   day->makers = u8(traders * 5 / 6), day->takers = u8(traders - day->makers);
@@ -194,24 +213,46 @@ int run_cut(const Args& args) {
   bool playing = false;
   u32 standing = 0;
   auto begin = [&] { day->start(), playing = true, standing = day->lines(); };
+  // Ends a tape. The books have to be the same here, or the next part would begin with something else than this one left.
+  auto finish = [&] {
+    if (std::string wrong = day->compare(); !wrong.empty()) throw std::runtime_error(wrong);
+    if (day->count(Ours) || day->count(MovedWrong) || day->not_done) throw std::runtime_error("our core broke its own rule. Try day check");
+    if (!day->lines()) throw std::runtime_error(std::to_string(stocks) + " stocks are in this part, and they give no orders in these minutes");
+    const TapeHead head = tape->finish();
+    return name + ": " + std::to_string(stocks) + " stocks, " + std::to_string(standing) + " orders wait at the start, " + std::to_string(head.lines - standing) + " lines after that, " + std::to_string(head.trades) + " expected trades";
+  };
+  size_t split = 0;
   std::string_view m;
   while (true) {
-    if (std::string end = in.next(m); !end.empty()) throw std::runtime_error("the file is over before " + clock_text(to) + ": " + end);
+    if (std::string end = in.next(m); !end.empty()) {
+      if (until == "end" && end == "the end") break;
+      throw std::runtime_error("the file is over before " + (until == "end" ? "its end" : clock_text(to)) + ": " + end);
+    }
     if (m.size() < sizeof(itch::Head)) throw std::runtime_error("a message is too short");
     itch::Head head;
     memcpy(&head, m.data(), sizeof head);
     const i64 t = i64(u64(head.time));
     if (!playing && t >= from) begin();
     if (t >= to) break;
+    // Never between two messages of one time. They may be one order that came in.
+    const bool time_for_it = split < splits.size() && t >= splits[split];
+    if (playing && t > day->time() && (time_for_it || (most && day->lines() >= most))) {
+      while (split < splits.size() && t >= splits[split]) split++;
+      day->flush();
+      if (day->lines() > standing) {
+        printf("%s\n", finish().c_str());
+        fflush(stdout);  // Who plays the parts one by one waits for this.
+        tape = new_tape();
+        day->go_on(tape.get()), standing = day->lines();
+        if (most && standing >= most) throw std::runtime_error("more orders wait than --most allows for a whole part");
+      }
+    }
     day->take(m);
   }
-  if (std::string wrong = day->compare(); !wrong.empty()) throw std::runtime_error(wrong);
   if (!missing.empty()) throw std::runtime_error("no stock is called " + *missing.begin());
-  if (day->count(Ours) || day->count(MovedWrong) || day->not_done) throw std::runtime_error("our core broke its own rule. Try day check");
-  if (!day->lines()) throw std::runtime_error(std::to_string(stocks) + " stocks are in this part, and they give no orders in these minutes");
-  const TapeHead head = tape.finish();
+  const std::string last = finish();
   print_boxes(*day);
-  printf("%s: %u stocks, %u orders wait at the start, %" PRIu64 " lines after that, %" PRIu64 " expected trades\n", args.str("out").c_str(), stocks, standing, head.lines - standing, head.trades);
+  printf("%s\n", last.c_str());
   return 0;
 }
 }  // namespace
@@ -220,7 +261,7 @@ int main(int argc, char** argv) try {
   const std::string what = argc > 1 ? argv[1] : "";
   if (what == "check") return run_check(Args(argc - 1, argv + 1, {{"file", "-"}, {"show", "20"}, {"differences", ""}, {"stocks", ""}, {"compare-every", "30"}}));
   if (what == "cut")
-    return run_cut(Args(argc - 1, argv + 1, {{"file", "-"}, {"out", ""}, {"from", "09:30"}, {"minutes", "5"}, {"to", ""}, {"stocks", "all"}, {"part", "1/1"}, {"traders", "2"}, {"show", "20"}, {"made-up", "no"}}));
+    return run_cut(Args(argc - 1, argv + 1, {{"file", "-"}, {"out", ""}, {"from", "09:30"}, {"minutes", "5"}, {"to", ""}, {"most", "0"}, {"split", ""}, {"stocks", "all"}, {"part", "1/1"}, {"traders", "2"}, {"show", "20"}, {"made-up", "no"}}));
   fprintf(stderr, "day: check or cut. The top of src/day/day.cpp says more\n");
   return 2;
 } catch (const std::exception& e) {

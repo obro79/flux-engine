@@ -392,6 +392,41 @@ def play(lines, trades):
     return exchange, other
 
 
+def parts(program, folder, path, lines, trades, whole):
+    """The same day as several tapes, one after another. Each begins with the book that the one before it left, and all together trade as the whole one."""
+    waits = lambda exchange: {where: [(o.trader, o.open) for o in line] for where, line in exchange.waiting.items() if line}  # noqa: E731
+    did = lambda lines, trades: [(*l[0:1], l[2], l[3], *l[6:10], *(q for _, q in trades[l[4] : l[4] + l[5]])) for l in lines if l[8] == rules.IOC]  # noqa: E731
+    code, said, err = run(program, "cut", "--file", path, "--from", "10:00", "--to", "end", "--most", len(lines) // 5, "--split", "09:00,11:00,12:30", "--out", folder / "p.tape", "--made-up", "yes")
+    need(code == 0, err)
+    found = sorted(folder.glob("p.tape.*"), key=lambda p: int(p.suffix[1:]))
+    need(len(found) > 5 and said.count("orders wait at the start") == len(found), f"only {len(found)} tapes")
+    timed, traded, left, starts = 0, [], None, []
+    for tape in found:
+        head, part_lines, part_trades = read_tape(tape)
+        standing = head[3]
+        need(standing == sum(not l[0] for l in part_lines), "the head is wrong")
+        need(left is None or waits(play(part_lines[:standing], [])[0]) == left, f"{tape.name} begins with another book than the one before it left")
+        exchange, other = play(part_lines, part_trades)
+        need(not other, f"{tape.name} trades otherwise in Python")
+        left, timed = waits(exchange), timed + len(part_lines) - standing
+        traded += did(part_lines, part_trades)
+        starts.append(head[4] // 60_000_000_000)
+        tape.unlink()
+    for more in range(1, 40):  # Wherever a tape ends, no order that takes several is cut in two.
+        run(program, "cut", "--file", path, "--from", "10:00", "--to", "end", "--most", len(lines) // 5 + more, "--out", folder / "p.tape")
+        heads = []
+        for tape in folder.glob("p.tape.*"):
+            heads.append(read_tape(tape)[0])
+            tape.unlink()
+        need(len(heads) > 3 and sum(head[1] - head[3] for head in heads) == timed, "an order was cut in two")
+    code, _, err = run(program, "cut", "--file", path, "--from", "10:00", "--to", "end", "--most", 3, "--out", folder / "p.tape")
+    need(code == 1 and "more orders wait" in err, f"a part has no room for what waits: {code} {err}")
+    for tape in folder.glob("p.tape*"):
+        tape.unlink()
+    need(left == waits(whole) and traded == did(lines, trades) and timed == sum(bool(l[0]) for l in lines), "the tapes together are not the day")
+    need({11 * 60, 12 * 60 + 30} <= set(starts), f"no tape begins at a time that was asked for, but at the minutes {starts}")
+
+
 def tapes(program, folder, path, day, every):
     out = folder / "x.tape"
     code, said, err = run(program, "cut", "--file", path, "--from", "10:00", "--minutes", 605, "--out", out, "--made-up", "yes")
@@ -411,6 +446,8 @@ def tapes(program, folder, path, day, every):
     ours = {where: [o.open for o in line] for where, line in exchange.waiting.items() if line}
     need(ours == theirs, "the book at the end is not the day's")
 
+    parts(program, folder, path, lines, trades, exchange)
+
     # Two parts and a list. Every stock is in one part, and nothing gets lost.
     stocks, sum_of_lines = [], 0
     for part in ("1/2", "2/2"):
@@ -428,7 +465,7 @@ def tapes(program, folder, path, day, every):
 
     # Whatever can not be done leaves no tape behind.
     out.unlink()
-    for words in (["--stocks", "NOSUCHSTOCK"], ["--from", "9.30"], ["--part", "3/2"], ["--minutes", 0], ["--traders", 1], ["--from", "20:00", "--minutes", 60]):
+    for words in (["--stocks", "NOSUCHSTOCK"], ["--from", "9.30"], ["--part", "3/2"], ["--minutes", 0], ["--traders", 1], ["--most", -1], ["--split", "12:00,11:00"], ["--split", "noon"], ["--from", "20:00", "--minutes", 60]):
         code, _, err = run(program, "cut", "--file", path, "--out", out, *words)
         need(code == 1 and err and not list(folder.glob("x.tape*")), f"{words}: {code} {err}")
 
@@ -513,7 +550,7 @@ def everything(program, source=HERE.parent / "src"):
         days = [wild(program, folder, seed) for seed in range(1, 1 + WILD)]
     need(met and sweeps and wrong, "a day without the hard cases proves nothing")
     print(f"ok   8 days: {wrong} wrong executions planted, those found and no others. {sweeps} orders took many, {met} times bids met asks in a halt")
-    print("ok   tapes: the same trades by the rules in Python, the same book at the end, whole and in parts")
+    print("ok   tapes: the same trades by the rules in Python, the same book at the end, whole, in parts and one after another")
     seen = defaultdict(int)
     for day in days:
         for name, number in [*day.boxes.items(), *((f[5], 1) for f in day.found)]:
@@ -553,6 +590,8 @@ BUGS = [
     ("a trade in a cross is judged", "day/translate.hpp", "if (m.printable == 'Y') return executed", "if (true) return executed"),
     ("a tape goes back in time", "day/translate.hpp", "due_ = std::max(due_, t_);", "due_ = t_;"),
     ("a cut starts one message late", "day/day.cpp", "if (!playing && t >= from) begin();", "if (!playing && t > from) begin();"),
+    ("the next part starts without what waited in a halt", "day/translate.hpp", "if (book_[i].line && !post(i))", "if (book_[i].line && !stock_[s].held && !post(i))"),
+    ("a part begins in the middle of a time", "day/day.cpp", "if (playing && t > day->time() && (", "if (playing && ("),
     ("a cut with nothing in it is written", "day/day.cpp", "if (!day->lines()) throw", "if (false) throw"),
     ("the first sentence is always 100%", "day/day.cpp", "percent(first, judged)", "percent(judged, judged)"),
     ("the second sentence is always 100%", "day/day.cpp", "percent(same, first));", "100.0);"),

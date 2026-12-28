@@ -140,6 +140,18 @@ class Translator {
       if (stock_[s].chosen && !stock_[s].held) send_waiting(u16(s));
     due_ = t_;
   }
+  // The same day goes on, on a new tape and an exchange that begins empty. It gets first what waited at ours at
+  // this moment, so that it stands where the other one stopped. In a halted stock too: those orders were sent.
+  void go_on(TapeWriter* tape) {
+    flush();
+    core_ = std::make_unique<Matcher>(), tape_ = tape, lines_ = 0, due_ = 0;
+    for (u32 s = 1; s < stock_.size(); s++)
+      for (u8 side : {u8(0), u8(1)})
+        for (auto& [price, level] : book_.side(u16(s), side))
+          for (u32 i = level.first; i; i = book_[i].after)
+            if (book_[i].line && !post(i)) throw std::runtime_error("an order that waited can not wait in the next part");
+    due_ = t_;
+  }
   // To be called at the end, and before anything is looked at.
   void flush() {
     if (!taking_.empty()) judge();
