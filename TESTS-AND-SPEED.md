@@ -88,6 +88,8 @@ One command that trades with 1,000 orders takes longer: half are done in 28 µs,
 | Two copies, `--store disk` | half in 16 ms, 99% in 24 ms | Both have it on the disk before the answer. Rounds of 200 orders, so the 99% rests on about two orders in each |
 | Leader killed until the first of three traders hears from the other copy | half in 248 ms, at worst 283 | `--store disk`, 40 kills. Most of it is waiting: one copy asks for votes after 200 ms of silence, the other after 250 |
 | Full speed, all traders together | 885,000 commands a second with one exchange, 704,000 with two copies in memory, 57,000 with two on disk | Two traders with 512 commands on their way each. Many commands in this mix are refused, which is quick. On disk the number depends on how many wait: 122,000 with 16,384 |
+| Open of 8,000 made-up stocks at 10 times its speed, two copies in memory | half in about 0.1 ms, the longest wait 0.57 to 0.86 s | December 27, five runs, load 4 to 12, all kept. About 5 million orders a second are asked for in the first tenth of a second of the run, far more than two copies can take, so a queue forms |
+| The same, as fast as it goes | 911,000 to 938,000 orders a second | December 27, five runs, load 3 to 5, files on a memory disk. The leader's one main thread is the limit: it matches, asks the system for messages and sends the prices |
 | Market data replay | 2.6 million messages a second | One core, one log, so one copy of the 48 books. 844,707 real messages from a 14 minute recording, an answer after each. Median of 3 runs |
 | Live, 2,000 messages a second | half in 39 µs, 99% in 76 µs. With `--spin yes` 5.6 and 38 | From when a message was due to be sent until its answer can be read. Fake exchange, one run each, audit file and checkpoints off. Without spinning, the script measures both TCP and Unix sockets, and which one 39 and 76 came from is not written down. An idle worker sleeps 50 µs between looks. Spinning takes a whole core for each thread |
 | Live, 100,000 messages a second | half in 11 µs, 99% in 23 µs. With `--spin yes` 4.0 and 9.7 | The same, over Unix sockets. So busy that the engine hardly ever sleeps. The recording had about 1,000 a second, so the row above is closer to a real feed |
@@ -103,6 +105,8 @@ To measure again:
 build/match speed                             # the matching core
 python3 tests/safe.py speed --rounds 7        # one exchange against two copies
 python3 tests/safe.py kill --kills 40         # the takeover. Its checker ran out of memory on a Linux machine with 15 GB
+python3 day/busy_open.py build/busy.tape      # the open of 8,000 stocks, 250 MB. Then the next line, needs 8 GB of disk
+python3 day/run.py day/scenarios/busy-open.txt
 python3 tests/speed.py delay                  # market data, live
 python3 tests/speed.py recovery               # the engine's restart, needs 4 GB of disk
 build/tool bench --dir DIR                    # the replay, on any recorder's folder: see "answer_every_message":true
