@@ -53,7 +53,15 @@ inline int noted_fsync(int fd) {
   return fsync(fd);
 }
 #define fsync noted_fsync
+// A small disk: so many bytes fit in one folder. Negative: as many as you like.
+inline std::atomic<long long> disk_size{-1};
+inline bool fits(int fd, long long more) {
+  if (disk_size < 0) return true;
+  for (auto& e : std::filesystem::directory_iterator(std::filesystem::path(path_of(fd)).parent_path())) more += (long long)e.file_size();
+  return more <= disk_size || (errno = ENOSPC, false);
+}
 #if defined(__APPLE__)
+inline int noted_fcntl(int fd, int what, fstore_t* want) { return fits(fd, want->fst_length) ? fcntl(fd, what, want) : -1; }
 template <class... Rest>
 int noted_fcntl(int fd, int what, Rest... rest) {
   if (what == F_FULLFSYNC) note_sync(fd);
@@ -63,6 +71,8 @@ int noted_fcntl(int fd, int what, Rest... rest) {
 #else
 inline int noted_fdatasync(int fd) { return note_sync(fd), fdatasync(fd); }
 #define fdatasync noted_fdatasync
+inline int small_fallocate(int fd, off_t at, off_t size) { return fits(fd, size) ? posix_fallocate(fd, at, size) : ENOSPC; }
+#define posix_fallocate small_fallocate
 #endif
 
 // And how many bytes each save of a mapped file was.
@@ -79,6 +89,8 @@ inline int noted_msync(void* at, size_t size, int how) {
 inline std::atomic<bool> stuck{false};
 inline ssize_t stuck_write(int fd, const void* p, size_t n) {
   while (stuck) usleep(1000);
+  struct stat s;
+  if (disk_size >= 0 && (fstat(fd, &s) || !fits(fd, std::max<long long>(0, lseek(fd, 0, SEEK_CUR) + (long long)n - s.st_size)))) return -1;
   return write(fd, p, n);
 }
 #define write stuck_write
@@ -385,6 +397,61 @@ void only_one_has_the_journal() {
   expect(starts(left, false) == 200, "after it, what was only in the tail is there");
 }
 
+// What is left of a tail when a program starts: too much for the disk, without its journal, or only half made.
+void tail_that_is_left() {
+  const auto bytes = [](const std::string& dir) {
+    long long all = 0;
+    for (auto& e : std::filesystem::directory_iterator(dir)) all += (long long)e.file_size();
+    return all;
+  };
+  long long behind = 0;
+  for (u64 n = 101; n <= 200; n++) behind += (long long)record(n).size();
+  Folder d;
+  const std::string path = d.dir + "/journal";
+  bool died = dies_behind(path);
+  disk_size = bytes(d.dir) + behind - 1;
+  expect(died && starts(path, false) == kNo && why.find(path + "-tail") != why.npos && why.find(std::to_string(behind) + " bytes") != why.npos, "without room for what is only in the tail, it says what needs how much");
+  disk_size = bytes(d.dir) + behind;  // More is not needed. What it had written is still there, and is written over.
+  expect(starts(path, false) == 200, "a start needs room for what is only in the tail, and not for a second tail");
+  disk_size = -1;
+
+  // Somebody deleted the journal and not its tail.
+  Folder g;
+  const std::string gone = g.dir + "/journal";
+  died = dies_behind(gone);
+  std::filesystem::remove(gone);
+  const auto before = all_in(g.dir);
+  bool same = starts(gone, false) == kNo;
+  const std::string first = why;
+  same &= starts(gone, false) == kNo && why == first && first.find("missing or empty") != first.npos;
+  expect(died && same && all_in(g.dir) == before, "without its journal it does not start, says the same each time, and leaves the tail alone");
+  expect(starts(gone, true) == 0 && starts(gone, true) == 0, "but it does as a machine with a new disk, although a tail was left");
+  died = dies_behind(gone);
+  File(gone, O_RDWR | O_CREAT | O_TRUNC);
+  expect(died && starts(gone, false) == kNo && starts(gone, true) == 0, "the same if the journal is there and empty");
+
+  // The disk took nothing from the first moment on. Then the journal is empty too, and all of it is in the tail.
+  Folder w;
+  const std::string waits = w.dir + "/journal";
+  died = dies_behind(waits, true);
+  expect(died && std::filesystem::file_size(waits) == 0 && starts(waits, true) == kNo && starts(waits, false) == 200, "a journal of which all is still in its tail is not empty");
+
+  // As long as the journal has a byte, nothing is thrown away.
+  Folder c;
+  const std::string cut = c.dir + "/journal";
+  died = dies_behind(cut);
+  std::filesystem::resize_file(cut, std::filesystem::file_size(cut) - 1);
+  const auto shorter = all_in(c.dir);
+  expect(died && starts(cut, false) == kNo && starts(cut, true) == kNo && starts(cut, true, 0) == kNo && all_in(c.dir) == shorter, "with a journal that is too short for its tail nothing starts, and both stay as they are");
+
+  // Killed just before the new tail had its name. Then somebody starts it with syncs, and so without a tail.
+  Folder h;
+  const std::string half = h.dir + "/journal";
+  { const pair::Journal j(half, true, false, kTail); }
+  h.write(half + "-tail.new", std::string(5000, 'x'));
+  { const pair::Journal j(half, true, true); }
+  expect(!std::filesystem::exists(half + "-tail.new") && !std::filesystem::exists(half + "-tail"), "half a tail does not stay");
+}
 }  // namespace
 
 int main() try {
@@ -590,6 +657,7 @@ int main() try {
   expect(log_files(m.dir, 'R').size() > 3 && left_out.empty() && synced.back().name == "folder" && synced.back().full, "then all of it is forced, and the names last");
   tail_of_the_journal();
   only_one_has_the_journal();
+  tail_that_is_left();
   return bad != 0;
 } catch (const std::exception& e) {
   return printf("FAIL %s\n", e.what()), 1;

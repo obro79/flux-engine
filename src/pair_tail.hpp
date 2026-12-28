@@ -147,17 +147,29 @@ class Tail {
   }
 
  public:
-  // Does what a program that was killed did not get to.
+  // Does what a program that was killed did not get to. After this the journal has all of it, and the tail is of no more use.
   static void finish(const std::string& path) {
     if (!std::filesystem::exists(name(path))) return;
     Tail t(path);
-    if (t.spot_.filed == t.head().end) return;
+    const u64 end = t.head().end;
+    if (t.spot_.filed == end) return;
     t.open_part(0);
-    t.file_away(t.head().end);
+    try {
+      t.file_away(end);
+    } catch (const std::exception& e) {
+      throw std::runtime_error(std::string(e.what()) + ". The newest " + std::to_string(end - t.spot_.filed) + " bytes of the journal are only in " + name(path) + ". The disk needs room for them in " + journal_path(path, t.spot_.part) + " too. They stay until a start gets them there");
+    }
   }
-  static bool remove(const std::string& path) { return std::filesystem::remove(name(path)); }  // Was there one?
+  // Did nothing of it ever get into the files? Then a journal without a byte lacks nothing: all of it is still here.
+  static bool has_all(const std::string& path) {
+    if (!std::filesystem::exists(name(path))) return false;
+    const Tail t(path);
+    return t.spot_.part == 1 && !t.spot_.size;
+  }
+  // Was there one? What a start left that was killed before it had given the name goes too.
+  static bool remove(const std::string& path) { return std::filesystem::remove(name(path) + ".new"), std::filesystem::remove(name(path)); }
 
-  // For a journal whose last part has that number and size, and is this file.
+  // For a journal whose last part has that number and size, and is this file. There is no other tail any more.
   Tail(const std::string& path, u64 bytes, u64 part, u64 size, std::unique_ptr<File> file, Bin& bin) : path_(path), room_(std::max<u64>(bytes, 1 << 16)), file_(std::move(file)), holds_(true) {
     spot_.part = part, spot_.size = size;
     const std::string unnamed = name(path) + ".new";
@@ -168,7 +180,7 @@ class Tail {
     }
     memset(map_.data(), 0, map_.size());  // So that each page is there before trading begins.
     head().magic = kMagic, head().spot[0] = spot_;
-    // It takes the place of the one before, of which everything is in the files. Not forced: nothing here counts after a power cut.
+    // Not forced: nothing here counts after a power cut.
     if (rename(unnamed.c_str(), name(path).c_str())) fail("rename " + unnamed);
     thread_ = std::thread([this, &bin] { run(bin); });
   }

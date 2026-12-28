@@ -36,11 +36,18 @@ class Journal {
   // `tail`: so many bytes may wait for the disk while the program goes on (pair_tail.hpp). 0: none.
   Journal(const std::string& path, bool blank_ok, bool disk, u64 tail = 0) : lock_(lock_of(path)), path_(path), disk_(disk), bin_(path + "-gone-") {
     if (disk) tail = 0;
-    for (u64 n : journal_parts(path)) parts_.push_back(n);
-    const bool any = !parts_.empty();
-    if (!any) parts_.push_back(1);
+    u64 bytes = 0;
+    for (u64 n : journal_parts(path)) parts_.push_back(n), bytes += std::filesystem::file_size(journal_path(path, n));
+    // Losing this file means forgetting votes and records. Starting blank by
+    // accident could hand the lead to a machine that knows nothing.
+    auto missing = [&] { errno = 0, fail(path + " is missing or empty. Use --new yes for a new pair, --rejoin yes for a replaced disk"); };
+    // Its tail alone is no journal, unless the program was killed before anything got from there into the files.
+    const bool lost = !bytes && (parts_.empty() || !Tail::has_all(path));
+    if (lost && !blank_ok) missing();  // Before a file is made, so that the next start finds the same.
+    if (parts_.empty()) parts_.push_back(1);
     open(parts_.back(), 0);  // An older program has only the newest part.
-    if (any) Tail::finish(path);
+    if (!lost) Tail::finish(path);
+    else if (Tail::remove(path)) fprintf(stderr, "pair: %s is gone, so the end of it that was still in its tail goes too\n", path.c_str());
     for (u64 n : journal_parts(path))
       if (n > parts_.back()) parts_.push_back(n), open(n, 0);
     std::vector<size_t> ends;
@@ -65,14 +72,13 @@ class Journal {
     if (stored.size() < ends.back() && ftruncate(file_->fd, off_t(stored.size() - (ends.size() > 1 ? ends[ends.size() - 2] : 0)))) fail("cut " + path);
     const off_t end = lseek(file_->fd, 0, SEEK_END);
     if (end < 0) fail("find the end of " + path);
-    // Losing this file means forgetting votes and records. Starting blank by
-    // accident could hand the lead to a machine that knows nothing.
-    if (stored.empty() && !blank_ok) fail(path + " is missing or empty. Use --new yes for a new pair, --rejoin yes for a replaced disk");
+    if (stored.empty() && !blank_ok) missing();
     if (!stored.empty() && blank_ok) fail(path + " already holds a log. Leave out --new and --rejoin");
-    // An old tail goes before anything is added. Its bytes would come again over newer ones.
+    // An old tail goes before anything is added. Its bytes would come again over newer ones. All of them are in the files by
+    // now, and the new one may need its room.
+    const bool gone = Tail::remove(path);
     if (tail) tail_ = std::make_unique<Tail>(path, tail, parts_.back(), u64(end), std::move(file_), bin_);
-    const bool gone = !tail && Tail::remove(path);
-    if (stored.empty() || gone) sync_folder();  // Make the new file's name survive a power cut too.
+    if (stored.empty() || (gone && !tail)) sync_folder();  // Make the new file's name survive a power cut too.
   }
   Journal(const Journal&) = delete;
   std::string stored;
