@@ -65,7 +65,7 @@ sim-planted:
 # the two readings against each other: 100,000 messages. About a minute.
 nasdaq: $(OUT)/nasdaq_mirror
 	bad=0; for t in reference.py client.py "mirror.py $(OUT)/nasdaq_mirror"; do echo "== nasdaq_$$t"; python3 tests/nasdaq_$$t || bad=1; done; exit $$bad
-# Whole made-up days in those formats, with kills, freezes and lost prices, judged with the logs and without them. About five minutes.
+# Whole made-up days in those formats, with kills, freezes and lost prices, judged with the logs and without them. About eight minutes.
 nasdaq-day: all
 	python3 tests/nasdaq_day.py
 # The gateway beside an exchange that forgets: away for too long, with an empty disk, with damaged messages, in the dark. And lies
