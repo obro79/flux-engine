@@ -152,9 +152,10 @@ inline bool take_frame(std::string_view in, std::string_view& m, std::string& wr
 // results from the same records, must not be let in: the two copies would differ, and nobody would see
 // it. So the version goes up with every change to what is in this file, to what a record means, to what
 // is in a snapshot (one machine reads what the other has written), or to the rules of matching. Whoever
-// says no version, or another one, is refused. Version 2 had no snapshots. Version 3 had no `life`, and no orders
-// from outside (Wish in match.hpp), which are in the records, the snapshots and the rules.
-inline constexpr u32 kVersion = 4;
+// says no version, or another one, is refused. Version 2 had no snapshots, and version 3 no `life`.
+// Version 4 was two versions: with and without orders from outside (Wish in match.hpp), which are in the records, the
+// snapshots and the rules. Two branches had each taken the next number. After a merge of such branches it goes up once more.
+inline constexpr u32 kVersion = 5;
 struct Hello {
   u32 version;
   NodeId id;
