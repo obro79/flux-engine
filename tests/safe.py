@@ -449,6 +449,32 @@ def stuck(rig, rnd, times=3):
     return {"longest_pauses_ms": pauses, **rig.finish()}
 
 
+def second(rig, rnd):
+    """Without syncs, and somebody starts `pair` in the folder of a machine that runs. By then its journal has more than
+    one part. The second program is refused and changes nothing, also if it calls the disk a new one. The machine
+    goes on, and after a kill it still has all that it told anybody."""
+    rig.trade(rnd)
+    i = rig.led_agreed()
+    folder = rig.dir / str(i)
+    rig.wait("another part of its journal", lambda: pair.newest_journal(folder).name != "journal")
+    tail, ports = (folder / "journal-tail").stat().st_ino, venue.free_ports(3)
+    at = ["--listen", f"127.0.0.1:{ports[i]}", "--peers", ",".join(f"127.0.0.1:{p}" for p in ports)]
+    for more in ([], ["--rejoin", "yes"]):
+        try:
+            other = subprocess.run([rig.build / "pair", "--id", str(i), "--dir", folder, *at, *more], capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired as e:
+            raise AssertionError(f"two programs run in one folder: {e.stderr}") from None
+        assert other.returncode == 1 and "another program has" in other.stderr, f"it does not say why it stopped: {other.stderr}"
+    assert (folder / "journal-tail").stat().st_ino == tail, "it deleted the tail of the journal of the other program"
+    rig.rest(0.5)
+    before = now()
+    rig.signal(i, KILL)
+    first_answer(rig, before)
+    rig.start(i)
+    rig.whole()
+    return {"it_said": other.stderr.strip(), **rig.finish()}
+
+
 def swapped(rig, rnd):
     """Somebody mixes up the two folders. The machines refuse, and do not go on with the older log."""
     rig.trade(rnd)
@@ -907,11 +933,11 @@ def rewritten(rig, rnd):
     return {"it_said": said, "commands": len(logs[1]) // venue.COMMAND.size}
 
 
-ALL = (kill, stocks, version_1, crowd, freeze, slow_back, cut, witness, together, chaos, forget, steady, half_way, rewritten, power, no_power, synced, stuck, full, swapped)
+ALL = (kill, stocks, version_1, crowd, freeze, slow_back, cut, witness, together, chaos, forget, steady, half_way, rewritten, power, no_power, synced, stuck, second, full, swapped)
 ALL += (narrow, disk_full, wild, lied)
 TESTS = {test.__name__: test for test in ALL}
 # The others are run either way. A kill of all three at once is the harder test without syncs.
-STORE = dict(power="disk", swapped="disk", rewritten="disk", together="memory", no_power="memory", synced="memory", stuck="memory", full="memory", steady="memory")
+STORE = dict(power="disk", swapped="disk", rewritten="disk", together="memory", no_power="memory", synced="memory", stuck="memory", second="memory", full="memory", steady="memory")
 MORE = {  # Options for both machines.
     "full": ["--max-mb", 2, "--snapshot-ms", 3_600_000],  # One snapshot, and then it stays full.
     "narrow": ["--file-mb", 64, "--max-mb", 32],
@@ -924,7 +950,7 @@ MORE = {  # Options for both machines.
     "forget": ["--file-mb", 1, "--keep-mb", 4, "--behind-mb", 4, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 32_768],
 }
 
-MORE["rewritten"] = MORE["synced"] = MORE["forget"]
+MORE["rewritten"] = MORE["synced"] = MORE["second"] = MORE["forget"]
 # For --small: the same, but for --keep-changes. Our follower asks now and then and uses no snapshots of
 # prices. When all machines die at once it would find that what it missed is gone.
 SMALL = [x for i, x in enumerate(MORE["forget"]) if "--keep-changes" not in MORE["forget"][max(0, i - 1) : i + 1]]

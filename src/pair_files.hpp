@@ -34,11 +34,15 @@ inline std::vector<u64> journal_parts(const std::string& path) {
 class Journal {
  public:
   // `tail`: so many bytes may wait for the disk while the program goes on (pair_tail.hpp). 0: none.
-  Journal(const std::string& path, bool blank_ok, bool disk, u64 tail = 0) : path_(path), disk_(disk), bin_(path + "-gone-") {
-    if (!journal_parts(path).empty()) Tail::finish(path);
+  Journal(const std::string& path, bool blank_ok, bool disk, u64 tail = 0) : lock_(lock_of(path)), path_(path), disk_(disk), bin_(path + "-gone-") {
+    if (disk) tail = 0;
     for (u64 n : journal_parts(path)) parts_.push_back(n);
-    if (parts_.empty()) parts_.push_back(1);
-    open(parts_.back(), 0);  // Whoever has the newest part has all of them.
+    const bool any = !parts_.empty();
+    if (!any) parts_.push_back(1);
+    open(parts_.back(), 0);  // An older program has only the newest part.
+    if (any) Tail::finish(path);
+    for (u64 n : journal_parts(path))
+      if (n > parts_.back()) parts_.push_back(n), open(n, 0);
     std::vector<size_t> ends;
     for (u64 n : parts_) {
       const File part(journal_path(path, n), O_RDONLY);
@@ -58,20 +62,19 @@ class Journal {
     }
     // A part of which nothing is left goes. It was begun just before the power went. The pair does not know of it.
     for (; ends.size() > 1 && ends[ends.size() - 2] >= stored.size(); ends.pop_back()) std::filesystem::remove(journal_path(path, parts_.back())), parts_.pop_back(), open(parts_.back(), 0);
-    if (stored.size() < ends.back() && ftruncate(fd_, off_t(stored.size() - (ends.size() > 1 ? ends[ends.size() - 2] : 0)))) fail("cut " + path);
-    const off_t end = lseek(fd_, 0, SEEK_END);
+    if (stored.size() < ends.back() && ftruncate(file_->fd, off_t(stored.size() - (ends.size() > 1 ? ends[ends.size() - 2] : 0)))) fail("cut " + path);
+    const off_t end = lseek(file_->fd, 0, SEEK_END);
     if (end < 0) fail("find the end of " + path);
     // Losing this file means forgetting votes and records. Starting blank by
     // accident could hand the lead to a machine that knows nothing.
     if (stored.empty() && !blank_ok) fail(path + " is missing or empty. Use --new yes for a new pair, --rejoin yes for a replaced disk");
     if (!stored.empty() && blank_ok) fail(path + " already holds a log. Leave out --new and --rejoin");
     // An old tail goes before anything is added. Its bytes would come again over newer ones.
-    if (tail) tail_ = std::make_unique<Tail>(path, tail, parts_.back(), u64(end), bin_);
+    if (tail) tail_ = std::make_unique<Tail>(path, tail, parts_.back(), u64(end), std::move(file_), bin_);
     const bool gone = !tail && Tail::remove(path);
     if (stored.empty() || gone) sync_folder();  // Make the new file's name survive a power cut too.
   }
   Journal(const Journal&) = delete;
-  ~Journal() { close(fd_); }
   std::string stored;
   void add(std::string_view r) { waiting_ += r; }
   // The old part is safe before the new one has a name. So a bad place in the middle is damage.
@@ -91,33 +94,29 @@ class Journal {
     }
   }
   // After this the bytes survive the death of this program.
-  void write_out() { tail_ ? tail_->add(waiting_) : write_all(fd_, waiting_, "journal"), waiting_.clear(); }
+  void write_out() { tail_ ? tail_->add(waiting_) : write_all(file_->fd, waiting_, "journal"), waiting_.clear(); }
   // After this they survive a power cut. If it fails nothing may be promised, so the program ends.
   void flush() {
     write_out();
     if (!disk_) return;
 #if defined(__APPLE__)
-    if (fcntl(fd_, F_FULLFSYNC)) fail("sync journal");  // Plain fsync stops at the drive's own cache.
+    if (fcntl(file_->fd, F_FULLFSYNC)) fail("sync journal");  // Plain fsync stops at the drive's own cache.
 #else
-    if (fdatasync(fd_)) fail("sync journal");
+    if (fdatasync(file_->fd)) fail("sync journal");
 #endif
     if (std::exchange(unnamed_, false)) sync_folder();
   }
 
  private:
-  void open(u64 part, int how) {
-    if (fd_ >= 0) close(fd_);
-    const std::string path = journal_path(path_, part);
-    fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | how, 0644);
-    if (fd_ < 0 || flock(fd_, LOCK_EX | LOCK_NB)) fail("open " + path);
-  }
+  void open(u64 part, int how) { file_ = held(journal_path(path_, part), how); }
   void sync_folder() const {
     if (fsync(File(std::filesystem::path(path_).parent_path(), O_RDONLY).fd)) fail("sync directory");
   }
+  const std::unique_ptr<File> lock_;  // First, so it is there before anything is touched, and until all the rest here is over.
   const std::string path_;
   const bool disk_;
   Bin bin_;
-  int fd_ = -1;
+  std::unique_ptr<File> file_;  // The newest part. If there is a tail, that has it.
   std::deque<u64> parts_;
   bool unnamed_ = false;  // A power cut could still take the newest part with its name.
   std::string waiting_;

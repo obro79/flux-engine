@@ -20,6 +20,16 @@
 
 namespace flux::pair {
 inline std::string journal_path(const std::string& path, u64 part) { return part == 1 ? path : path + "-" + std::to_string(part); }
+// Opens a file that only one program at a time may have. The system lets go of it however that one ends.
+inline std::unique_ptr<File> held(const std::string& path, int how = 0) {
+  auto file = std::make_unique<File>(path, O_RDWR | O_CREAT | how);
+  if (!flock(file->fd, LOCK_EX | LOCK_NB)) return file;
+  if (errno != EWOULDBLOCK) fail("lock " + path);  // Only that one means that somebody has it.
+  errno = 0, fail("another program has " + path);
+}
+// Whoever has this one has the journal: all its parts, its tail, and the right to delete them. Its name stays the same while
+// parts come and go, and it is never deleted.
+inline std::unique_ptr<File> lock_of(const std::string& path) { return held(path + ".lock"); }
 
 class Tail {
   // How far the bytes are in the files: up to byte `filed`, counted since this tail was made. That one is in part
@@ -42,6 +52,7 @@ class Tail {
   const u64 room_;
   Spot spot_;
   std::unique_ptr<File> file_;  // That part.
+  const bool holds_;            // An older program looks at the lock of the newest part and at no other. So while we run we hold that too.
 
   static std::string name(const std::string& path) { return path + "-tail"; }
   Head& head() const { return *reinterpret_cast<Head*>(map_.data()); }
@@ -62,9 +73,10 @@ class Tail {
     return h;
   }
   void open_part(int how) {
-    file_ = std::make_unique<File>(journal_path(path_, spot_.part), O_RDWR | how);
+    const std::string part = journal_path(path_, spot_.part);
+    file_ = holds_ ? held(part, how) : std::make_unique<File>(part, O_RDWR | how);
     const off_t size = lseek(file_->fd, 0, SEEK_END);
-    if (size < off_t(spot_.size)) fail(journal_path(path_, spot_.part) + " is shorter than it was");
+    if (size < off_t(spot_.size)) fail(part + " is shorter than it was");
     if (lseek(file_->fd, off_t(spot_.size), SEEK_SET) < 0) fail("find a place in the journal");
   }
   // Moves all up to `end` into the files. Each part begins with a piece that says so.
@@ -129,7 +141,7 @@ class Tail {
     if (failed_) std::rethrow_exception(why_);
   }
 
-  explicit Tail(const std::string& path) : path_(path), map_(map_log(name(path), true)), room_(map_.size() - kFront) {
+  explicit Tail(const std::string& path) : path_(path), map_(map_log(name(path), true)), room_(map_.size() - kFront), holds_(false) {
     if (map_.size() <= kFront || head().magic != kMagic || head().which > 1) fail(name(path) + " is not the end of a journal");
     spot_ = head().spot[head().which];
   }
@@ -145,8 +157,8 @@ class Tail {
   }
   static bool remove(const std::string& path) { return std::filesystem::remove(name(path)); }  // Was there one?
 
-  // For a journal whose last part has that number and size.
-  Tail(const std::string& path, u64 bytes, u64 part, u64 size, Bin& bin) : path_(path), room_(std::max<u64>(bytes, 1 << 16)) {
+  // For a journal whose last part has that number and size, and is this file.
+  Tail(const std::string& path, u64 bytes, u64 part, u64 size, std::unique_ptr<File> file, Bin& bin) : path_(path), room_(std::max<u64>(bytes, 1 << 16)), file_(std::move(file)), holds_(true) {
     spot_.part = part, spot_.size = size;
     const std::string unnamed = name(path) + ".new";
     {
@@ -158,7 +170,6 @@ class Tail {
     head().magic = kMagic, head().spot[0] = spot_;
     // It takes the place of the one before, of which everything is in the files. Not forced: nothing here counts after a power cut.
     if (rename(unnamed.c_str(), name(path).c_str())) fail("rename " + unnamed);
-    open_part(0);
     thread_ = std::thread([this, &bin] { run(bin); });
   }
   Tail(const Tail&) = delete;

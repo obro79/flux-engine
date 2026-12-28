@@ -11,8 +11,10 @@
 #include <atomic>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -263,6 +265,126 @@ void tail_of_the_journal() {
   expect(full && *told == 2 && last_in(pair::Journal(path, false, false, kTail).stored) == last + 2000, "more than the tail holds waits for the disk, and nothing is lost");
 }
 
+// The last number in a journal that another program starts with, or kNo and why it does not start.
+constexpr u64 kNo = ~u64(0);
+std::string why;
+u64 starts(const std::string& path, bool blank, u64 tail = kTail) {
+  char* const says = reinterpret_cast<char*>(told + 64);
+  strcpy(says, "it crashed");
+  fflush(stdout);
+  const pid_t child = fork();
+  if (!child) {
+    try {
+      told[1] = last_in(pair::Journal(path, blank, false, tail).stored), *says = 0;
+    } catch (const std::exception& e) {
+      snprintf(says, 2048, "%s", e.what());
+    }
+    _exit(0);
+  }
+  waitpid(child, nullptr, 0);
+  why = says;
+  if (!why.empty()) printf("     %s\n", why.c_str());
+  return why.empty() ? told[1].load() : kNo;
+}
+// All files with what is in them. A lock is only a name.
+std::map<std::string, std::string> all_in(const std::string& dir) {
+  std::map<std::string, std::string> all;
+  for (auto& e : std::filesystem::directory_iterator(dir))
+    if (e.path().extension() != ".lock") {
+      std::string& data = all[e.path().filename().string()];
+      data.resize(e.file_size());
+      if (read(File(e.path().string(), O_RDONLY).fd, data.data(), data.size()) != ssize_t(data.size())) fail("read " + e.path().string());
+    }
+  return all;
+}
+// Is all that was added to the tail in the files, and written down as such? The numbers in front of a tail: what it is, how
+// much was added, which of two places counts, and those two, each with how much is in the files and three numbers more.
+bool all_filed(const std::string& path) {
+  u64 h[11]{};
+  const File tail(path + "-tail", O_RDONLY);
+  return pread(tail.fd, h, sizeof h, 0) == sizeof h && h[1] == h[3 + 4 * (h[2] & 1)];
+}
+// A program that was killed while the disk took nothing any more. Records up to 100 are in the files, and up to 200 only in the tail.
+bool dies_behind(const std::string& path, bool all_in_the_tail = false) {
+  return killed([&] {
+    stuck = all_in_the_tail;
+    pair::Journal j(path, true, false, kTail);
+    u64 n = 1;
+    for (; n <= 100; n++) j.add(record(n));
+    j.flush();
+    if (!all_in_the_tail && !comes([&] { return all_filed(path); })) _exit(1);
+    stuck = true;
+    for (; n <= 200; n++) j.add(record(n));
+    j.flush();
+    kill(getpid(), SIGKILL);
+  });
+}
+
+// One program at a time has the journal, also while its parts come and go.
+void only_one_has_the_journal() {
+  Folder d;
+  const std::string path = d.dir + "/journal";
+  *told = 0;
+  const pid_t runs = fork();
+  if (!runs) {
+    pair::Journal j(path, true, false, kTail);
+    j.add(record(1)), j.flush(), j.add_part(part(1)), j.add(record(2)), j.flush();
+    if (!comes([&] { return all_filed(path); })) _exit(1);
+    stuck = true;
+    for (u64 n = 3; n <= 100; n++) j.add(record(n));
+    j.flush(), *told = 100;
+    comes([] { return *told == 101; });  // The second one has been here.
+    for (u64 n = 101; n <= 200; n++) j.add(record(n));
+    j.flush(), *told = 200;
+    while (getppid() != 1) usleep(1000);  // Until we kill it, or are gone.
+    _exit(1);
+  }
+  const bool up = comes([] { return *told == 100; });
+  const auto before = all_in(d.dir);
+  bool refused = starts(path, false, 0) == kNo;  // As pair.cpp does it.
+  refused &= starts(path, false) == kNo && starts(path, true) == kNo;
+  expect(up && refused, "a second program is refused, also after the journal has got a new part");
+  expect(all_in(d.dir) == before, "and it changes nothing before that");
+  *told = 101;
+  const bool goes_on = comes([] { return *told == 200; });
+  kill(runs, SIGKILL), waitpid(runs, nullptr, 0);
+  expect(goes_on && starts(path, false) == 200, "so all that the first one calls safe, also after that, is there after a kill");
+
+  Folder e;
+  const std::string gone = e.dir + "/journal";
+  {
+    const pair::Journal j(gone, true, false);
+    std::filesystem::remove(gone);
+    expect(starts(gone, true, 0) == kNo && !std::filesystem::exists(gone), "a second program is refused although somebody has deleted the journal of the first");
+  }
+  expect(starts(gone, true, 0) == 0, "and not any more when that one is over");
+
+  // A program from before there was a tail looks only at the lock of the newest part.
+  const auto old_program = [](const std::string& newest) {
+    auto f = std::make_unique<File>(newest, O_RDWR);
+    if (flock(f->fd, LOCK_EX | LOCK_NB)) f.reset();
+    return f;
+  };
+  Folder o;
+  const std::string both = o.dir + "/journal";
+  {
+    pair::Journal j(both, true, false, kTail);
+    bool sees = !old_program(both);
+    j.add(record(1)), j.add_part(part(1)), j.flush();
+    sees &= comes([&] { return all_filed(both); });
+    expect(sees && !old_program(both + "-2"), "an older program sees that the journal is in use, in each part");
+  }
+  Folder n;
+  const std::string left = n.dir + "/journal";
+  const bool died = dies_behind(left);
+  {
+    const auto older = old_program(left);
+    const auto was = all_in(n.dir);
+    expect(died && older && starts(left, false) == kNo && all_in(n.dir) == was, "and one that runs is seen before anything is changed");
+  }
+  expect(starts(left, false) == 200, "after it, what was only in the tail is there");
+}
+
 }  // namespace
 
 int main() try {
@@ -467,6 +589,7 @@ int main() try {
     if (e.file_size() && std::none_of(synced.begin(), synced.end(), [&](auto& s) { return s.full && s.name == e.path().filename() && s.size == (long long)e.file_size(); })) left_out.insert(e.path().filename());
   expect(log_files(m.dir, 'R').size() > 3 && left_out.empty() && synced.back().name == "folder" && synced.back().full, "then all of it is forced, and the names last");
   tail_of_the_journal();
+  only_one_has_the_journal();
   return bad != 0;
 } catch (const std::exception& e) {
   return printf("FAIL %s\n", e.what()), 1;

@@ -217,6 +217,7 @@ int main(int argc, char** argv) try {
   const std::string dir = args.str("dir");
   std::filesystem::create_directories(dir);
   const Lock only(dir, "safe", "another program runs in " + dir);  // Before anything in there is changed.
+  auto journal = pair::lock_of(dir + "/journal");                  // `pair` has no other lock. Each life of ours takes it anew.
   refuse_old_log(dir, 'R');
   const bool lost = lost_its_end(dir, memory), rejoin = args.yes("rejoin") || lost;
   if (lost) fprintf(stderr, "safe %u: this machine was restarted, and its journal was not synced. It starts with a blank one. The old one is kept\n", me);
@@ -225,6 +226,7 @@ int main(int argc, char** argv) try {
   forced = !memory;
   std::random_device random;
   while (rejoin && !config.blank) config.blank = u64(random()) << 32 | random();
+  journal.reset();
   for (bool blank_ok = args.yes("new") || rejoin;; blank_ok = false, config.blank = 0) try {
       live(args, blank_ok, config);
       break;

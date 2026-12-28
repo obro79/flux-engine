@@ -168,7 +168,7 @@ REAL = [
     ("does not say that a message is arriving", SOCKETS, "if (peer && !l.in.empty()) send(l.id, {});", "", "slow_line"),
     ("uses a message with a wrong checksum", FORMAT, "if (crc32(m.data(), m.size()) != f.crc) return", "if (false) return", "refusals"),
     ("waits for as much as a wrong length says", FORMAT, "if (crc32(&f, 8) != f.head) return", "if (false) return", "altered"),
-    ("two programs may own one journal", FILES, "fd_ < 0 || flock(fd_, LOCK_EX | LOCK_NB)", "fd_ < 0", "refusals"),
+    ("two programs may own one journal", "pair_tail.hpp", "if (!flock(file->fd, LOCK_EX | LOCK_NB)) return file;", "return file;", "refusals"),
     ("a witness that lost its votes may vote again", PROGRAM, "if (rejoin && me == pair::kWitness)", "if (false)", "refusals"),
     ("does not say that a disk is blank", SOCKETS, "return p.blank() ? \"following with", "return false ? \"following with", "refusals"),
     ("does not say that nothing is released", SOCKETS, "return p.agreed() ? \"leading ALONE", "return true ? \"leading ALONE", "refusals"),
