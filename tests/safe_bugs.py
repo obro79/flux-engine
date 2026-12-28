@@ -78,7 +78,7 @@ ONE = [
     ("goes on when a command could not be stored", VENUE, "    w.append(whole.empty() ? bytes(c) : whole);\n", "    try {\n      w.append(whole.empty() ? bytes(c) : whole);\n    } catch (const std::runtime_error&) {\n    }\n", "a full disk"),
 ]  # fmt: skip
 REAL = [
-    ("answers before the disk has it", PROGRAM, "blank_ok, !memory);", "blank_ok, false);", "power"),
+    ("answers before the disk has it", PROGRAM, "blank_ok, !memory, memory ?", "blank_ok, false, memory ?", "power"),
     ("after a restart, uses a journal that was not synced", PROGRAM, "lost = text != now && !pair::journal_parts(journal).empty();", "", "no_power"),
     ("answers about prices for any session", PROGRAM, "return c.t == mine;", "return true;", "cut"),
     ("hangs up on a trader whose login is on its way", PROGRAM, "if (!venue.keeps(from_whom, c))", "if (!venue.logged_in(from_whom, c))", "cut"),
@@ -101,7 +101,7 @@ REAL = [
     ("no snapshot counts", PROGRAM, "    for (auto& w : finished.take()) offered.push_back(w);", "", "forget"),
     ("the journal goes on in one file for ever", PROGRAM, "config.part_bytes = size_t(args.num(\"file-mb\")) << 20;", "", "parts"),
     ("deletes nothing of the released log", SNAP, "if (bytes <= keep) return;", "return;", "shelf"),
-    ("deletes what the older snapshot needs of the released log", SHELF, "std::min(file, reads), most_", "std::max(file, reads), most_", "shelf"),
+    ("deletes what the older snapshot needs of the released log", SHELF, "std::min(file, reads.load()), most_", "std::max(file, reads.load()), most_", "shelf"),
     ("reads the snapshot that was under that name before", SHELF, "if (open_ != seq || !from)", "if (open_ != seq)", "shelf"),
     ("half a snapshot stays", SHELF, "for (auto& h : halves) std::filesystem::remove(h);", "", "shelf"),
     ("every old released log stays", "pair_files.hpp", "for (u64 k : before) std::filesystem::remove_all", "for (u64 k : before) if (false) std::filesystem::remove_all", "shelf"),
