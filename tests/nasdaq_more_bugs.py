@@ -60,10 +60,36 @@ LIVE = [
     ("saved", "a line that hangs keeps the other gateway out", MAIN, "const int fd = knocks ? accept", "const int fd = knocks && link.fd < 0 ? accept"),
     ("saved", "the end of a question is lost if it comes in two parts", "nasdaq/saved.hpp", "    in += bytes_in;", "    if (!bytes_in.empty()) in = bytes_in;"),
     ("saved", "an unfinished state from before is mixed into the next", FILES, "const File f(unnamed, O_RDWR | O_CREAT | O_TRUNC);", "const File f(unnamed, O_RDWR | O_CREAT);"),
+    ("saved", "the state is saved while the thread still owes messages", FILES, "behind_.finish(), sync_disk", "sync_disk"),
+    ("saved", "the copy that saves does not write what the thread owes", FILES, "      for (const Piece& p : waiting_) put(p.at, p.bytes);\n", ""),
+    ("saved", "what the thread owes is not read from memory", FILES, "return waits ? *waits : piece(", "return (void)waits, piece("),
+    ("saved", "of two messages for one place the older one is read", FILES, "i = waiting_.rbegin(); i != waiting_.rend()", "i = waiting_.begin(); i != waiting_.end()"),
+    ("saved", "a part of what the thread owes is read before it is there", FILES, "return finish(), nullptr;", "return nullptr;"),
+    ("saved", "a write counts as done before it is", FILES, """        try {
+          put(at, together);
+        } catch (const std::exception&) {
+          bad_ = errno ? errno : EIO;
+        }
+        if (!bad_) done_ += i - first;
+""", """        done_ += i - first;
+        try {
+          put(at, together);
+        } catch (const std::exception&) {
+          bad_ = errno ? errno : EIO;
+        }
+"""),
+    ("saved", "at the end the thread leaves what it owes", FILES, "if (todo_.empty()) return;", "if (over_) return;"),
+    ("saved", "nobody hears that the thread could not write", FILES, 'if (const int why = bad_) errno = why, fail("write messages");', ""),
+    ("saved", "more and more waits for a slow disk", FILES, "    if (size_ > kMost) finish();\n", ""),
+    ("saved", "what is written still counts as waiting", FILES, "size_ -= waiting_.front().bytes.size(), waiting_.pop_front();", "waiting_.pop_front();"),
+    ("saved", "a write goes behind the one before, wherever it belongs", FILES, "now[i]->at == at + together.size() && ", ""),
+    ("saved", "--store memory still empties the cache of the drive", MAIN, '  forced = args.str("store") == "disk";\n', ""),
+    ("saved", "whoever says nothing about --store gets memory", MAIN, '{"store", "disk"}', '{"store", "memory"}'),
+    ("saved", "rests on states that --store memory left in the cache of the drive", FILES, "    sync_disk(File(dir, O_RDONLY).fd);", "    //"),
     ("saved", "gives the state of no use again when a newer one is wanted", SAVED, "if (!q.state && h.state <= q.newer_than)", "if (!q.state && h.state < q.newer_than)"),
     ("saves", "two copies save at the same time", MAIN, "if (!saver.may(now_ns())) return;", "(void)saver.may(now_ns());"),
     ("saves", "the copy holds the lines of the clients", MAIN, "for (auto& [id, s] : clients) sockets.push_back(s.fd);", ""),
-    ("saves", "the copy holds the line to the other gateway", MAIN, "udp.fd, giver.door.fd, giver.link.fd, exchange.fd};", "udp.fd, giver.door.fd, exchange.fd};"),
+    ("saves", "the copy holds the line to the other gateway", MAIN, "prices.socket(1), giver.door.fd, giver.link.fd, exchange.fd};", "prices.socket(1), giver.door.fd, exchange.fd};"),
     ("unsaved", "forces the new log file onto the disk and not the full one", MAIN, "save(before, before.file);", "save(before, log.place().file);"),
     ("asked", "saves again and again after the other gateway asked once", MAIN, "sockets), giver.save = false;", "sockets);"),
     ("asked", "a state for the other gateway waits for the end of a log file", MAIN, "if (giver.save) save(log.place(), 0);", ""),

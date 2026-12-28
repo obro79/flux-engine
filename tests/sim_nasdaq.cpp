@@ -150,7 +150,7 @@ struct Host : Machine {
       if (to >= kGate) return to == link ? void(to_gate.append(m)) : void();
       if (to >= kExchange) w.send(to, m);  // The price lines of the exchange itself are the business of sim_safe.cpp.
     };
-    if (b.at_work || roll(2)) b.kill();
+    if (b.at_work || roll(2)) kill_gate();
     b.finder = nullptr;  // It would look at the log with our eyes.
     if (b.program) b.program->gate.exchange_lost();
     // It looks for what the setup says now. That may be more than it was told before the exchange died.
@@ -225,9 +225,11 @@ struct Host : Machine {
     }
     b.at_work = false;
   }
+  // With it goes what its thread had not written yet.
+  void kill_gate() { b.kill(), b.disk.killed(roll(2) * roll(8)); }
   void gate_dies(World& w) {
     const auto was = std::to_array(b.line);
-    b.kill();
+    kill_gate();
     for (u32 i = 0; i < 4; i++)
       if (was[i].open) w.send(kTrade + i, piece(was[i].connection, kClosed, ""));
   }

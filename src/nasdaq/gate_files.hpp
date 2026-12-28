@@ -142,7 +142,9 @@ class Folder : public Disk {
   }
 
  public:
-  Folder(const std::string& dir, snapshot::Step step) : dir_(dir), messages_(dir + "/messages", O_RDWR | O_CREAT), step_(std::move(step)) {}
+  Folder(const std::string& dir, snapshot::Step step) : dir_(dir), messages_(dir + "/messages", O_RDWR | O_CREAT), step_(std::move(step)) {
+    sync_disk(File(dir, O_RDONLY).fd);  // After --store memory the states may only be in the drive's cache. From here on we rest on them.
+  }
   std::string read(u64 at, size_t most) override {
     const std::string* waits = behind_.find(at, most);
     return waits ? *waits : piece(messages_.fd, at, most);
