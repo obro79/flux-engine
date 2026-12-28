@@ -47,6 +47,8 @@ a trader with a newer report of the same session is told that the log lost it
     safe, a new disk has forgotten that it led, run 1,573: a node threw: this trader was told things that the exchange's log no longer has
 sure while the note says either
     safe, an old leader goes on talking, run 21: the follower called old prices good
+sure while it listens after a sleep
+    safe, a leader wakes up and speaks at once, run 66: the follower called old prices good
 a machine that lost the lead goes on welcoming traders
     safe, traders leave a machine that is cut off, run 1: a trader is held by a machine that no longer leads
 forgets at a restart what it had released
@@ -109,6 +111,16 @@ counts what was not forced as synced
     safe.py synced: AssertionError: counts as synced, and never was: ['journal-10', 'journal-11', 'R-00000008.log', 'journal-14', 'journal-13', ...]
 asks the drive to empty its cache without need
     safe.py synced: AssertionError: without a promise about a power cut, the drive had to empty its cache
+the note that the journal is not synced is not forced either
+    safe.py synced: AssertionError: the note 'not-synced' was not forced through the drive's cache on machines [0, 1]
+nasdaq_gate is not told that something is in the log
+    safe.py cut: AssertionError: the gateway is not told that something is in the log: []
+what was written through a mapping is not saved
+    shelf: what was written through a mapping is saved too, all of each file
+what was not forced is forced without the names
+    shelf: then all of it is forced, and the names last
+old files stay in front of a snapshot that they do not lead to
+    shelf: old files that do not lead to the snapshot go
 a second start changes the folder before it is refused
     safe.py synced: AssertionError: timed out waiting for an answer from a new leader: wrong: record 1 is not the one in the journal. Wrote it again f
 a new leader can not begin when the log is full

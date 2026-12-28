@@ -5,8 +5,8 @@
 
 Each bug replaces one piece of text in a copy of src/. Then outside or saved must fail, or the same rules
 in Python (reference_outside.py), or sim_nasdaq within the 1,000 runs that `make sim` does. Those in
-the second table are about what a client is told, and nasdaq_attack.py has to notice them on the real programs.
-Those in the third are about what a gateway keeps, and nasdaq_forgets.py has to notice them there. No test
+the second table are about what a client is told, and nasdaq_attack.py has to notice them on the real programs. Two are about the price lines.
+Those in the last are about what a gateway keeps, and nasdaq_forgets.py has to notice them there. No test
 here cuts the power of a real disk. saved looks at the order in which the files are synced.
 """
 
@@ -132,6 +132,11 @@ KEEPS = [
     ("stops when its messages are damaged", MAIN, "    } catch (const StartAgain& s) {\n", "    } catch (const StartAgain& s) {\n      return 1;\n"),
     ("the log keeps nothing for a gateway", "safe_files.hpp", "std::min(file, reads), most_,", "std::min(file, reads), 0,"),
 ]  # fmt: skip
+# About the price lines. nasdaq_trade.py listens to both.
+LINES = [
+    ("prices on one line only", MAIN, "prices.send(line, p);", "prices.send(0, p);"),
+    ("nothing on the first line", MAIN, "for (int line = 0; line < 2; line++) prices.send(", "for (int line = 1; line < 2; line++) prices.send("),
+]
 
 
 def plant(programs, name, file, right, wrong):
@@ -162,10 +167,12 @@ def noticed(box, name):
     return next((x for x in complaints(box / "build" / name) if x not in known), None)
 
 
-def found(box):
+def found(box, lines=False):
     if (box / "build/nasdaq_gate").exists():
         tests = [["nasdaq_attack.py", "--seed", "3", "truth", "edges", "logins", "crowd"]]
-        if (box / "build/safe").exists():
+        if lines:
+            tests = [["nasdaq_trade.py", "--seconds", "8", "quiet"]]
+        elif (box / "build/safe").exists():
             tests = [["nasdaq_forgets.py", "kept", "newer", "steps", "away", "new_disk", "damaged"], ["nasdaq_joined.py", "room_two"]]
         env = {**os.environ, "TMPDIR": str(box)}  # What a failed test leaves goes with it.
         for name, *which in tests:
@@ -195,12 +202,12 @@ def found(box):
 
 def main():
     quick, live = ("sim_nasdaq", "outside", "saved"), ("venue", "nasdaq_gate")
-    tables = (quick, BUGS), (live, LIVE), ((*live, "safe", "pair", "venue_client"), KEEPS)
+    tables = (quick, BUGS), (live, LIVE), (live, LINES), ((*live, "safe", "pair", "venue_client"), KEEPS)
     bugs = [(programs, *b) for programs, table in tables for b in table if not sys.argv[1:] or any(word in b[0] for word in sys.argv[1:])]
     missed = 0
     for bug in bugs:
         box = plant(*bug)
-        said = found(box)
+        said = found(box, bug[1:] in LINES)
         shutil.rmtree(box)
         missed += not said
         print(f"{bug[1]}\n    {said or 'NOT FOUND'}", flush=True)

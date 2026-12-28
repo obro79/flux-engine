@@ -356,8 +356,40 @@ class Rig:
     roles, leader, led, alone = pair.Rig.roles, pair.Rig.leader, pair.Rig.led, pair.Rig.alone
     log, wait = pair.Rig.log, pair.Rig.wait
 
-    def whole(self):
-        self.wait("both machines to agree", lambda: not self.alone())
+    def whole(self, seconds=20):
+        """Waits until both machines agree. A copy that comes back gets so long, and what the programs say that they stood
+        still meanwhile, because then it could not work: GitHub's macOS computer takes 2 to 5 s from us now and then. At most
+        40 s more, or a copy that never catches up could hide behind that. If it fails, it says whether the copy came closer."""
+        began, before = time.monotonic(), sum(self.stalls())
+        half_way = None
+        while self.alone():
+            waited = time.monotonic() - began
+            if waited > seconds / 2 and not half_way:
+                half_way = self.far()  # Not before: it reads all of the log.
+            if waited > seconds:
+                self.spoke(6)  # It says so only once it is over.
+                still = (sum(self.stalls()) - before) / 1000
+                if self.alone() and waited > seconds + min(still, 40):
+                    raise AssertionError(f"timed out waiting for both machines to agree, after {waited:.0f} s, {still:.1f} of them stood still. The released logs were {half_way} MB long half way, and now {self.far()}. {self.log()}")
+            time.sleep(0.005)
+
+    def spoke(self, seconds):
+        """Waits until a program says that it stood still, or both machines agree."""
+        end, had = time.monotonic() + seconds, len(self.stalls())
+        while time.monotonic() < end and self.alone() and len(self.stalls()) == had:
+            time.sleep(0.05)
+
+    def far(self):
+        """How far the released log of each machine goes, in MB from the first record on."""
+        ends = []
+        for i in range(2):
+            end = 0
+            for p in (self.dir / str(i)).glob("R-*.log"):
+                with contextlib.suppress(FileNotFoundError):  # It may be deleted just then.
+                    data = p.read_bytes().rstrip(b"\0")
+                    end = max(end, bool(data) * ((int(p.stem[2:]) - 1) * p.stat().st_size + len(data)))
+            ends.append(round(end / 1e6, 1))
+        return ends
 
     def led_agreed(self):
         """Who leads, with everything on both machines. Only then does the exchange promise to survive

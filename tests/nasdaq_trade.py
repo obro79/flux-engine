@@ -112,6 +112,7 @@ class Weather(threading.Thread):
         self.ports, self.to, self.random, self.loss, self.over = ports, to, random.Random(seed), loss, False
         self.lines = [multicast(g, p) for g, p in zip(GROUPS, ports)]
         self.seen, self.lost = {}, 0
+        self.packets = [0, 0]  # What came on each line.
         self.start()
 
     def run(self):
@@ -126,6 +127,7 @@ class Weather(threading.Thread):
                     continue
                 if not packet:
                     continue  # macOS hands out an empty one now and then when a sender was killed.
+                self.packets[self.lines.index(key.fileobj)] += 1
                 # The same packet has the same fate on both lines, or nothing would ever be missing. But all
                 # heartbeats with one number look the same, and so does each "end of session". With one fate
                 # for all of them, nobody would ever hear of the end. So each of those has its own.
@@ -553,6 +555,9 @@ def run(name, two, seed, seconds, trouble=None, cut=0, loss=0.0, users=tuple(USE
         assert not exchange.listener.books.orders and exchange.listener.books.event == "C", "something is left after the day"
         for b in bots:
             assert not b.alive() and not b.session.problems, f"{b.session.username} has {b.alive()[:3]}, {b.session.problems[:3]}"
+        # A listener repairs what is missing on both lines. So if one is dead nobody else notices.
+        a, b = exchange.weather.packets
+        assert min(a, b) > max(a, b) / 2, f"{a} packets on one line and {b} on the other"
         done, breaks = sum((b.sent for b in bots), collections.Counter()), sum(b.breaks for b in bots)
         for kind in ("Order Accepted", "Order Replaced", "Order Canceled", "Order Executed", "Rejected", "Order Modified", "AIQ Canceled", "Mass Cancel Response", "Account Query Response", "System Event"):
             assert seconds < 10 or any(n == kind for b in bots for _, n, _ in b.session.messages), f"nobody ever got {kind}"

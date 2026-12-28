@@ -3,6 +3,7 @@
 // And whether it notices that its released log says something else than its journal.
 // And in which order all that reaches the disk, because no test can cut the power of a real one.
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -53,6 +54,16 @@ int noted_fcntl(int fd, int what, Rest... rest) {
 inline int noted_fdatasync(int fd) { return note_sync(fd), fdatasync(fd); }
 #define fdatasync noted_fdatasync
 #endif
+
+// And how many bytes each save of a mapped file was.
+inline std::vector<size_t> saved_maps;
+inline int noted_msync(void* at, size_t size, int how) {
+  static std::mutex one;
+  const std::lock_guard g(one);
+  saved_maps.push_back(size);
+  return msync(at, size, how);
+}
+#define msync noted_msync
 
 #include "safe_files.hpp"
 using namespace flux;
@@ -237,6 +248,20 @@ int main() try {
   expect(reads_from(snapshot) == 60, "a released log with a hole is whole again from the snapshot on");
   expect(reads_from(saved) == 60, "and a reader that was behind the snapshot can go on too");
 
+  // The same, but the old files are those of another log, which has something else at the place of the snapshot. They do not
+  // lead there. If they stayed, a reader would come to the zeros before the snapshot and take them for the end of the log.
+  Folder q;
+  {
+    std::vector<i64> others;
+    for (i64 n = 1; n <= 60; n++) others.push_back(n * 1000 + 1);
+    const Started another(others);
+    LogWriter log(q.dir, 'R', 1 << 11);
+    while (log.seq() < 60) pair::add_released(log, another.node);
+  }
+  pair::mend_released_log(q.dir, long_one.node, 1 << 11, snapshot, last);
+  const auto stayed = log_files(q.dir, 'R');
+  expect(!stayed.empty() && stayed.front() == snapshot.file, "old files that do not lead to the snapshot go");
+
   // The end of a part was on the disk before the next part had a name. So a bad place in it is damage,
   // although no mark in the next one says so yet.
   Folder j;
@@ -295,8 +320,13 @@ int main() try {
 #endif
     forced = true;
   }
-  synced.clear();
+  synced.clear(), saved_maps.clear();
   sync_all(m.dir);
+  std::vector<size_t> sizes;
+  for (auto& e : std::filesystem::directory_iterator(m.dir))
+    if (e.file_size()) sizes.push_back(e.file_size());
+  std::sort(sizes.begin(), sizes.end()), std::sort(saved_maps.begin(), saved_maps.end());
+  expect(sizes == saved_maps, "what was written through a mapping is saved too, all of each file");
   std::set<std::string> left_out;
   for (auto& e : std::filesystem::directory_iterator(m.dir))
     if (e.file_size() && std::none_of(synced.begin(), synced.end(), [&](auto& s) { return s.full && s.name == e.path().filename() && s.size == (long long)e.file_size(); })) left_out.insert(e.path().filename());
