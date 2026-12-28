@@ -19,6 +19,7 @@ The two machines are really this one computer.
 import argparse
 import concurrent.futures
 import contextlib
+import ctypes
 import json
 import random
 import re
@@ -553,7 +554,34 @@ def size_of(folder):
 
 
 def memory_of(rig, i):
-    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(rig.up[i].pid)], capture_output=True, text=True).stdout)
+    """In KB. On a Mac what the system has packed or moved to the disk counts too. Without it a program that grows
+    seems to stay small as soon as the computer runs out of memory."""
+    pid = rig.up[i].pid
+    if sys.platform == "darwin":
+        found = (ctypes.c_uint64 * 12)()  # rusage_info_v0: a name of 16 bytes, and then numbers.
+        assert not ctypes.CDLL(None).proc_pid_rusage(pid, 0, found), f"machine {i} is gone"
+        return found[2 + 7] >> 10
+    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout)
+
+
+def newest_snapshot(rig, i):
+    """How many records the newest snapshot of a machine covers, and how many orders wait in it. It begins with a
+    checksum, a magic number, its place, three sizes, the session and two numbers. Then comes how many wait."""
+    while True:
+        with contextlib.suppress(FileNotFoundError):  # It may be deleted just then.
+            path = max((rig.dir / str(i)).glob("R-*.snapshot"), key=lambda p: int(p.stem[2:]), default=None)
+            if not path:
+                return 0, 0
+            with open(path, "rb") as f:
+                return int(path.stem[2:]), struct.unpack("<IQ4Q3Q3Q2QQ", f.read(116))[-1]
+
+
+def may_take(waiting):
+    """The most MB of memory that a machine with so many orders in its books may take, with the options of MORE. Each
+    order can cost 152 bytes in each of the four copies of the books (match.hpp), and is once in a snapshot that comes
+    from the other machine, with 40. The rest is the same however long the day is: tables, reports, prices, and the
+    log since the last snapshot. A snapshot of our own is written a piece at a time, and takes nothing."""
+    return 200 + waiting * (4 * 152 + 40) / (1 << 20)
 
 
 def last_file(rig, i):
@@ -582,21 +610,13 @@ def forgets_until(rig, i, file, seconds=60):
 
 def forget(rig, rnd, times=6):
     """The machines keep little, and one is away for longer than that, with its disk or without. While
-    trading goes on it gets a snapshot and the rest, and then the other one is killed. The files and the memory
-    of a machine stop growing."""
+    trading goes on it gets a snapshot and the rest, and then the other one is killed. The files of a
+    machine stop growing, and its memory follows the orders that wait and nothing else. See also `steady`."""
     rig.trade(rnd)
     rig.rest(3)
     oldest = lambda i: min(int(p.stem[2:]) for p in (rig.dir / str(i)).glob("R-*.log"))  # noqa: E731
     newest = lambda i: max(int(p.stem[2:]) for p in (rig.dir / str(i)).glob("R-*.snapshot"))  # noqa: E731
-
-    def size(i):  # Of the largest snapshot.
-        sizes = [0]
-        for p in (rig.dir / str(i)).glob("R-*.snapshot"):
-            with contextlib.suppress(FileNotFoundError):  # It may be deleted just then.
-                sizes.append(p.stat().st_size)
-        return max(sizes)
-
-    disk, memory, books = [], [], []
+    disk, memory, waiting = [], [], []
     for n in range(times):
         old = rig.led_agreed()
         rig.signal(old, KILL)
@@ -614,7 +634,8 @@ def forget(rig, rnd, times=6):
         rig.rest(rnd.uniform(0, 0.5))
         disk.append(max(size_of(rig.dir / str(i)) for i in range(2)) >> 20)
         memory.append(max(memory_of(rig, i) for i in range(2)) >> 10)
-        books.append(max(size(i) for i in range(2)) >> 20)
+        waiting.append(max(newest_snapshot(rig, i)[1] for i in range(2)))
+        assert memory[-1] < may_take(waiting[-1]), f"a machine takes {memory} MB, and {waiting} orders wait"
     # At least 100 bytes each, see --max-mb below. A slow computer needs longer for so many.
     enough = 2 * (16 << 20) // 100
     rig.wait("more records than fit in memory", lambda: min(newest(i) for i in range(2)) > enough, 60)
@@ -622,13 +643,44 @@ def forget(rig, rnd, times=6):
     assert max(disk) < 120, f"the files of a machine take {disk} MB"
     parts = [int(pair.newest_journal(rig.dir / str(i)).name[8:] or 1) for i in range(2)]
     assert min(parts) > 1 and max(parts) > 5, f"the journals go on in one file: parts {parts}"  # A new disk counts from 1 again.
-    # The orders that wait become more and more, and a fast computer gets further. They may take their room: four books,
-    # in tables that are up to half empty, and a snapshot that is on its way twice. Nothing else may grow.
-    may = memory[1] * 1.5 + 10 * max(0, books[-1] - books[1])
-    assert memory[-1] < may, f"the memory of a machine grows: {memory} MB, while a snapshot has {books} MB"
     records = min(newest(i) for i in range(2))
     assert records * 100 > 2 * (16 << 20), f"{records} records would have fitted in memory"
-    return {"times_away": times, "records": records, "snapshots_taken_over": rig.snapshots_taken_over(), "disk_mb": disk, "memory_mb": memory, **rig.finish()}
+    return {"times_away": times, "records": records, "snapshots_taken_over": rig.snapshots_taken_over(), "disk_mb": disk, "memory_mb": memory, "waiting": waiting, **rig.finish()}
+
+
+def steady(rig, rnd, records=10_000_000):
+    """A long day in short. Orders come and go as fast as they can, and never more than 40,000 wait. Then the memory of
+    a machine may not grow with their number. In `forget` no machine lives long enough to show that."""
+    # Nobody follows the prices and nobody keeps the log. That is a matter for the other tests, and would hold us up.
+    rig.follower.over = rig.archive.over = True
+    rig.follower.join()
+    rig.archive.join()
+    for i in range(2):
+        load = [rig.build / "venue_client", "--role", "load", "--trader", 10 + i, "--seed", rnd.randint(1, 10**6), "--window", 500]
+        load += ["--count", 10**10, "--stocks", 10_000, "--hold", 40_000, *rig.client_ports()]
+        rig.loads.append(subprocess.Popen([str(x) for x in load], stderr=rig.errors[3]))
+
+    def reach(n):
+        """The most that one machine takes then, in MB, and how many records there were and how many orders waited."""
+
+        def there():
+            assert all(p.poll() is None for p in rig.loads), "a load client stopped: " + (rig.dir / "stderr3").read_text()[-500:]
+            return min(newest_snapshot(rig, i)[0] for i in range(2)) >= n
+
+        rig.wait(f"{n:,} records", there, 300)
+        assert all(p.poll() is None for p in rig.up.values()), rig.log()
+        seen = [newest_snapshot(rig, i) for i in range(2)]
+        return max(memory_of(rig, i) for i in range(2)) >> 10, min(s[0] for s in seen), max(s[1] for s in seen)
+
+    points = [reach(records // 5 * n) for n in range(1, 6)]
+    memory, counts, waiting = zip(*points, strict=True)
+    facts = {"records": counts, "waiting": waiting, "memory_mb": memory}
+    assert 10_000 < max(waiting) <= 40_000, f"this tests something else: {facts}"
+    assert max(memory) < may_take(max(waiting)), f"a machine takes too much: {facts}"
+    # Less than 8 bytes for each record: one number kept for ever would show.
+    more = (memory[-1] - memory[0] << 20) / (counts[-1] - counts[0])
+    assert more < 8, f"the memory of a machine grows by {more:.0f} bytes with each record: {facts}"
+    return facts
 
 
 def half_way(rig, rnd, times=3):
@@ -747,11 +799,11 @@ def rewritten(rig, rnd):
     return {"it_said": said, "commands": len(logs[1]) // venue.COMMAND.size}
 
 
-ALL = (kill, stocks, version_1, crowd, freeze, cut, witness, together, chaos, forget, half_way, rewritten, power, no_power, synced, full, swapped)
+ALL = (kill, stocks, version_1, crowd, freeze, cut, witness, together, chaos, forget, steady, half_way, rewritten, power, no_power, synced, full, swapped)
 ALL += (narrow, disk_full, wild, lied)
 TESTS = {test.__name__: test for test in ALL}
 # The others are run either way. A kill of all three at once is the harder test without syncs.
-STORE = dict(power="disk", swapped="disk", rewritten="disk", together="memory", no_power="memory", synced="memory", full="memory")
+STORE = dict(power="disk", swapped="disk", rewritten="disk", together="memory", no_power="memory", synced="memory", full="memory", steady="memory")
 MORE = {  # Options for both machines.
     "full": ["--max-mb", 2, "--snapshot-ms", 3_600_000],  # One snapshot, and then it stays full.
     "narrow": ["--file-mb", 64, "--max-mb", 32],
@@ -759,6 +811,8 @@ MORE = {  # Options for both machines.
     "half_way": ["--file-mb", 1, "--keep-mb", 4, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 32_768],
     # With 2 MB for what the other machine lacks, a computer with two cores filled that again and again while the
     # other one took a snapshot and started. DESIGN.md has this among the weak places.
+    # At full speed.
+    "steady": ["--file-mb", 4, "--keep-mb", 8, "--behind-mb", 16, "--max-mb", 64, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 32_768],
     "forget": ["--file-mb", 1, "--keep-mb", 4, "--behind-mb", 4, "--max-mb", 16, "--snapshot-ms", 100, "--keep-reports", 5000, "--keep-changes", 32_768],
 }
 
