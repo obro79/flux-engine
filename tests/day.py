@@ -396,10 +396,18 @@ def parts(program, folder, path, lines, trades, whole):
     """The same day as several tapes, one after another. Each begins with the book that the one before it left, and all together trade as the whole one."""
     waits = lambda exchange: {where: [(o.trader, o.open) for o in line] for where, line in exchange.waiting.items() if line}  # noqa: E731
     did = lambda lines, trades: [(*l[0:1], l[2], l[3], *l[6:10], *(q for _, q in trades[l[4] : l[4] + l[5]])) for l in lines if l[8] == rules.IOC]  # noqa: E731
-    code, said, err = run(program, "cut", "--file", path, "--from", "10:00", "--to", "end", "--most", len(lines) // 5, "--split", "09:00,11:00,12:30", "--out", folder / "p.tape", "--made-up", "yes")
+    said_so = ["cut", "--file", path, "--from", "10:00", "--to", "end", "--most", len(lines) // 5, "--split", "09:00,11:00,12:30", "--made-up", "yes"]
+    code, said, err = run(program, *said_so, "--out", folder / "p.tape")
     need(code == 0, err)
     found = sorted(folder.glob("p.tape.*"), key=lambda p: int(p.suffix[1:]))
     need(len(found) > 5 and said.count("orders wait at the start") == len(found), f"only {len(found)} tapes")
+    for number in (1, 3, len(found)):  # One of them alone is the same one, and no other is written.
+        code, _, err = run(program, *said_so, "--only", number, "--out", folder / "one.tape")
+        one = folder / f"one.tape.{number}"
+        need(code == 0 and list(folder.glob("one.tape*")) == [one] and one.read_bytes() == (folder / f"p.tape.{number}").read_bytes(), f"--only {number}: {code} {err}")
+        one.unlink()
+    code, _, err = run(program, *said_so, "--only", len(found) + 1, "--out", folder / "one.tape")
+    need(code == 1 and "there are only" in err and not list(folder.glob("one.tape*")), f"a tape that is not there: {code} {err}")
     timed, traded, left, starts = 0, [], None, []
     for tape in found:
         head, part_lines, part_trades = read_tape(tape)
@@ -465,7 +473,7 @@ def tapes(program, folder, path, day, every):
 
     # Whatever can not be done leaves no tape behind.
     out.unlink()
-    for words in (["--stocks", "NOSUCHSTOCK"], ["--from", "9.30"], ["--part", "3/2"], ["--minutes", 0], ["--traders", 1], ["--most", -1], ["--split", "12:00,11:00"], ["--split", "noon"], ["--from", "20:00", "--minutes", 60]):
+    for words in (["--stocks", "NOSUCHSTOCK"], ["--from", "9.30"], ["--part", "3/2"], ["--minutes", 0], ["--traders", 1], ["--most", -1], ["--split", "12:00,11:00"], ["--split", "noon"], ["--only", 1], ["--from", "20:00", "--minutes", 60]):
         code, _, err = run(program, "cut", "--file", path, "--out", out, *words)
         need(code == 1 and err and not list(folder.glob("x.tape*")), f"{words}: {code} {err}")
 

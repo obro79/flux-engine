@@ -2,8 +2,8 @@
 
     python3 day/busy_open.py out.tape                       to 09:35, about 7 million orders, a minute of work
     python3 day/busy_open.py out.tape --to 40 --stocks 500  40 seconds after 09:29:50, 500 stocks
-    python3 day/busy_open.py out.tape --to 23420 --scale 0.05 --standing 200000
-                                                            the whole day to 16:00:10, one order in twenty
+    python3 day/busy_open.py out.tape --to 23420 --scale 0.03 --standing 200000
+                                                            the whole day to 16:00:10, 3 orders for every 100
 
 The day of tape.py is one stock, whose books stay in the processor's fast memory. Here
 400,000 orders wait before the first one comes, in 8,000 stocks, and in the first second

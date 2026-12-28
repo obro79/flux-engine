@@ -20,6 +20,7 @@
 // A day can be too long for the disk. With --most LINES it becomes several tapes, DAY.tape.1 and
 // so on, and with --split 09:28,16:00 a new one begins at these times too. Each begins
 // with the orders that waited when the one before it ended, so together they are the day.
+// If there is no room for all of them either, --only 3 writes just the third and ends after it.
 //
 // What comes out of a real file is Nasdaq's data too. It does not belong in this repository.
 #include <cinttypes>
@@ -185,10 +186,13 @@ int run_cut(const Args& args) {
   for (std::string t; std::getline(times, t, ',');) splits.push_back(clock_time(t));
   if (!std::is_sorted(splits.begin(), splits.end())) throw std::runtime_error("the times of --split come one after another");
   const bool several = most || !splits.empty();
+  const i64 only = args.num("only");
+  if (only < 0 || (only && !several)) throw std::runtime_error("--only is the number of a tape, where --most or --split make several");
   u32 tapes = 0;
   std::string name;
-  auto new_tape = [&] {
+  auto new_tape = [&]() -> std::unique_ptr<TapeWriter> {
     name = args.str("out") + (several ? "." + std::to_string(++tapes) : "");
+    if (only && tapes != only) return nullptr;
     return std::make_unique<TapeWriter>(name, args.yes("made-up") ? From::MadeUp : From::Nasdaq, kTicks);
   };
 
@@ -214,10 +218,11 @@ int run_cut(const Args& args) {
   u32 standing = 0;
   auto begin = [&] { day->start(), playing = true, standing = day->lines(); };
   // Ends a tape. The books have to be the same here, or the next part would begin with something else than this one left.
-  auto finish = [&] {
+  auto finish = [&]() -> std::string {
     if (std::string wrong = day->compare(); !wrong.empty()) throw std::runtime_error(wrong);
     if (day->count(Ours) || day->count(MovedWrong) || day->not_done) throw std::runtime_error("our core broke its own rule. Try day check");
     if (!day->lines()) throw std::runtime_error(std::to_string(stocks) + " stocks are in this part, and they give no orders in these minutes");
+    if (!tape) return name + " was not asked for";
     const TapeHead head = tape->finish();
     return name + ": " + std::to_string(stocks) + " stocks, " + std::to_string(standing) + " orders wait at the start, " + std::to_string(head.lines - standing) + " lines after that, " + std::to_string(head.trades) + " expected trades";
   };
@@ -242,6 +247,7 @@ int run_cut(const Args& args) {
       if (day->lines() > standing) {
         printf("%s\n", finish().c_str());
         fflush(stdout);  // Who plays the parts one by one waits for this.
+        if (only && tapes == only) return 0;
         tape = new_tape();
         day->go_on(tape.get()), standing = day->lines();
         if (most && standing >= most) throw std::runtime_error("more orders wait than --most allows for a whole part");
@@ -250,6 +256,7 @@ int run_cut(const Args& args) {
     day->take(m);
   }
   if (!missing.empty()) throw std::runtime_error("no stock is called " + *missing.begin());
+  if (only > tapes) throw std::runtime_error("there are only " + std::to_string(tapes) + " tapes");
   const std::string last = finish();
   print_boxes(*day);
   printf("%s\n", last.c_str());
@@ -261,7 +268,7 @@ int main(int argc, char** argv) try {
   const std::string what = argc > 1 ? argv[1] : "";
   if (what == "check") return run_check(Args(argc - 1, argv + 1, {{"file", "-"}, {"show", "20"}, {"differences", ""}, {"stocks", ""}, {"compare-every", "30"}}));
   if (what == "cut")
-    return run_cut(Args(argc - 1, argv + 1, {{"file", "-"}, {"out", ""}, {"from", "09:30"}, {"minutes", "5"}, {"to", ""}, {"most", "0"}, {"split", ""}, {"stocks", "all"}, {"part", "1/1"}, {"traders", "2"}, {"show", "20"}, {"made-up", "no"}}));
+    return run_cut(Args(argc - 1, argv + 1, {{"file", "-"}, {"out", ""}, {"from", "09:30"}, {"minutes", "5"}, {"to", ""}, {"most", "0"}, {"split", ""}, {"only", "0"}, {"stocks", "all"}, {"part", "1/1"}, {"traders", "2"}, {"show", "20"}, {"made-up", "no"}}));
   fprintf(stderr, "day: check or cut. The top of src/day/day.cpp says more\n");
   return 2;
 } catch (const std::exception& e) {
