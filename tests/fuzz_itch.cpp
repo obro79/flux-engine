@@ -57,6 +57,7 @@ struct Mine {
 struct Orders {  // The plain list. Each function says if its message is right, and does it.
   std::map<u64, Mine> all;
   std::map<u64, std::string> stocks;
+  u64 room = ~0ull;  // How many shares can still be traded before the day's volume does not fit in 8 bytes.
   bool list(u64 locate, std::string_view name) {  // At any time of the day. Again is fine, if number and name still belong together.
     if (!locate || name.empty()) return false;
     for (auto& [number, known] : stocks)
@@ -69,8 +70,14 @@ struct Orders {  // The plain list. Each function says if its message is right, 
     all[ref] = {n, locate};
     return true;
   }
-  bool take(u64 ref, u64 locate, u64 n) {
-    if (!all.contains(ref) || all[ref].locate != locate || all[ref].left < n) return false;
+  bool trade(u64 n) {
+    if (n > room) return false;
+    room -= n;
+    return true;
+  }
+  bool trade(u64 locate, std::string_view name, u64 n) { return stocks.contains(locate) && name == stocks[locate] && trade(n); }
+  bool take(u64 ref, u64 locate, u64 n, u64 volume = 0) {
+    if (!all.contains(ref) || all[ref].locate != locate || all[ref].left < n || !trade(volume)) return false;
     all[ref].left -= n;
     if (!all[ref].left) all.erase(ref);
     return true;
@@ -128,10 +135,12 @@ void many_messages(Input in) {
       }
       if constexpr (std::is_same_v<T, StockDirectory>) MUST(good == orders.list(locate, x.stock.text()));
       if constexpr (std::is_same_v<T, AddOrder> || std::is_same_v<T, AddOrderNamed>) MUST(good == orders.add(x.order, locate, x.stock.text(), x.side, x.shares));
-      if constexpr (std::is_same_v<T, Executed> || std::is_same_v<T, Cancelled>) MUST(good == orders.take(x.order, locate, x.shares));
-      if constexpr (std::is_same_v<T, ExecutedAtPrice>) MUST(good == ((x.printable == 'Y' || x.printable == 'N') && orders.take(x.order, locate, x.shares)));
+      if constexpr (std::is_same_v<T, Executed>) MUST(good == orders.take(x.order, locate, x.shares, x.shares));
+      if constexpr (std::is_same_v<T, Cancelled>) MUST(good == orders.take(x.order, locate, x.shares));
+      if constexpr (std::is_same_v<T, ExecutedAtPrice>) MUST(good == ((x.printable == 'Y' || x.printable == 'N') && orders.take(x.order, locate, x.shares, x.printable == 'Y' ? u64(x.shares) : 0)));
       if constexpr (std::is_same_v<T, Deleted>) MUST(good == (orders.all.contains(x.order) && orders.take(x.order, locate, orders.all[x.order].left)));
       if constexpr (std::is_same_v<T, Replaced>) MUST(good == orders.replace(x.order, x.new_order, locate, x.shares));
+      if constexpr (std::is_same_v<T, HiddenTrade> || std::is_same_v<T, CrossTrade>) MUST(good == orders.trade(locate, x.stock.text(), x.shares));
     });
     check(day);
     MUST(day.stocks() == orders.stocks.size());

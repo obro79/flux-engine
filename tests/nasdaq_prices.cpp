@@ -274,6 +274,7 @@ int books() {
   auto broken = [](u64 locate, u64 match) { return with(make<BrokenTrade>(locate, 1), [&](auto& m) { m.match = match; }); };
   auto at_price = [](u64 ref, u64 n, u64 match, char print) { return with(make<ExecutedAtPrice>(1, 1), [&](auto& m) { m.order = ref, m.shares = n, m.match = match, m.printable = print, m.price = 1; }); };
   auto cross = [](u64 n, u64 match) { return with(make<CrossTrade>(1, 1), [&](auto& m) { m.stock = "ACME", m.shares = n, m.match = match, m.cross = 'O'; }); };
+  auto hidden = [](u64 n, u64 match) { return with(make<HiddenTrade>(1, 1), [&](auto& m) { m.stock = "ACME", m.side = 'B', m.shares = n, m.match = match; }); };
   auto ipo = [](u64 locate, const char* name) { return with(make<IpoQuotingPeriod>(locate, 1), [&](auto& m) { m.stock = name, m.qualifier = 'A'; }); };
 
   // One order through everything that can happen to it. The numbers are worked out by hand.
@@ -315,6 +316,16 @@ int books() {
   SAME(Small(broken(1, 1)).first, "type B breaks match 1, which there never was");
   SAME(Small(executed(1, 7, 1, 1), broken(2, 1)).first, "type B breaks match 1 of another stock");
   SAME(Small(cross(~0ull, 1), cross(1, 2)).first, "type Q has more shares than can be counted");
+  // All that is traded has to fit in one number, whichever way it was traded. Otherwise the broken shares would not.
+  SAME(Small(cross(~0ull, 1), hidden(1, 2)).first, "type P has more shares than can be counted");
+  SAME(Small(hidden(1, 1), cross(~0ull, 2)).first, "type Q has more shares than can be counted");
+  SAME(Small(cross(~0ull, 1), at_price(7, 1, 2, 'Y')).first, "type C has more shares than can be counted");
+  SAME(Small(cross(~0ull, 1), at_price(7, 1, 2, 'N'), cancelled(1, 7, 1), hidden(0, 3)).first, "");
+  Small full(cross(~0ull - 5, 1), hidden(5, 2), executed(1, 7, 1, 3));
+  SAME(full.first, "type E has more shares than can be counted");
+  CHECK(full.shares().executed == 0 && full.orders().at(7).left == 100);
+  SAME(full.take(raw(broken(1, 1))) + full.take(raw(broken(1, 2))), "");
+  CHECK(full.shares().broken == ~0ull);
   SAME(Small(ipo(0, "NONE")).first, "type K names NONE, which is not in the directory");
   SAME(Small(cancelled(1, 7, 0), executed(1, 7, 0, 1)).first, "");
   SAME(Small(directory(3, "N\nW"), directory(3, "\x1b[2J")).first, "type R calls stock number 3 \"?[2J\", but it is N?W");

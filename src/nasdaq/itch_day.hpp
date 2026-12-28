@@ -126,10 +126,16 @@ class Day {
     if (it->second.locate == locate) return &it->second;
     return wrong("has stock number " + std::to_string(locate) + ", but order " + std::to_string(ref) + " is for number " + std::to_string(it->second.locate)), nullptr;
   }
-  bool reduce(u64 ref, u16 locate, u64 n, u64& total) {
+  // Room for these shares in the day's volume. If all of them fit in one number, so do those that are broken.
+  bool counts(u64 volume) {
+    const u64 so_far = shares_.executed - shares_.not_printed + shares_.hidden + shares_.crossed;
+    return so_far + volume >= so_far || (wrong("has more shares than can be counted"), false);
+  }
+  bool reduce(u64 ref, u16 locate, u64 n, u64& total, u64 volume = 0) {
     Order* o = order(ref, locate);
     if (!o) return false;
     if (n > o->left) return wrong("takes " + std::to_string(n) + " shares from order " + std::to_string(ref) + ", which has " + std::to_string(o->left)), false;
+    if (!counts(volume)) return false;
     total += n;
     if (!(o->left -= n)) orders_.erase(ref);
     return true;
@@ -179,14 +185,14 @@ class Day {
   void on(const AddOrder& m) { add(m); }
   void on(const AddOrderNamed& m) { add(m); }
   void on(const Executed& m) {
-    if (reduce(m.order, u16(m.head.locate), m.shares, shares_.executed)) match(m.match, u16(m.head.locate), m.shares);
+    if (reduce(m.order, u16(m.head.locate), m.shares, shares_.executed, m.shares)) match(m.match, u16(m.head.locate), m.shares);
   }
   void on(const ExecutedAtPrice& m) {
     if (!one_of(m.printable, "YN")) return wrong("does not say if it counts as volume");
-    if (!reduce(m.order, u16(m.head.locate), m.shares, shares_.executed)) return;
-    const bool counts = m.printable == 'Y';
-    if (!counts) shares_.not_printed += m.shares;
-    match(m.match, u16(m.head.locate), counts ? u64(m.shares) : 0);
+    const u64 volume = m.printable == 'Y' ? u64(m.shares) : 0;
+    if (!reduce(m.order, u16(m.head.locate), m.shares, shares_.executed, volume)) return;
+    shares_.not_printed += m.shares - volume;
+    match(m.match, u16(m.head.locate), volume);
   }
   void on(const Cancelled& m) { reduce(m.order, u16(m.head.locate), m.shares, shares_.cancelled); }
   void on(const Deleted& m) {
@@ -200,13 +206,12 @@ class Day {
     if (wrong_.empty()) reduce(m.order, was.locate, was.left, shares_.replaced);
   }
   void on(const HiddenTrade& m) {
-    if (!stock(u16(m.head.locate), m.stock)) return;
+    if (!stock(u16(m.head.locate), m.stock) || !counts(m.shares)) return;
     shares_.hidden += m.shares;
     match(m.match, u16(m.head.locate), m.shares);
   }
   void on(const CrossTrade& m) {
-    if (!stock(u16(m.head.locate), m.stock)) return;
-    if (shares_.crossed + m.shares < shares_.crossed) return wrong("has more shares than can be counted");
+    if (!stock(u16(m.head.locate), m.stock) || !counts(m.shares)) return;
     shares_.crossed += m.shares;
     match(m.match, u16(m.head.locate), m.shares);
   }
