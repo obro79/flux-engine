@@ -1,5 +1,6 @@
 Written by tests/run_bugs.py safe: 76 of 76 bugs tried, 76 noticed, and by what.
 Two more were added on December 27 and tried by safe_bugs.py: what was not forced, and the drive's cache.
+Four more on the same day, for memory and for a full disk. They are at the end.
 
 tells what is not released yet
     safe, an old leader goes on talking, run 1: a released record was replaced
@@ -186,3 +187,11 @@ a snapshot may replace what was released
     closely.py by_snapshot: AssertionError: it follows a leader that has other records in the place of those it had released
 lets in one trader for each round
     feed: feed.cpp:1177: rounds < 200 (seed 1)
+remembers a number for each order for ever
+    safe.py steady: AssertionError: a machine takes too much: {'records': (2009740, 4063170, 6116600, 8038960, 10005010), 'waiting': (13514, 13549, 13614, 13398, 13488), 'memory_mb': (187, 219, 314, 342, 500)}
+keeps every report
+    safe.py steady: AssertionError: a machine takes too much: {'records': (2137707, 4089700, 6127677, 8082572, 10066336), 'waiting': (13327, 13564, 13600, 13461, 13479), 'memory_mb': (555, 964, 1346, 1747, 2085)}
+puts a snapshot together in memory
+    snapshot_files: snapshot_files.cpp:476: most > 0 && most < 3 * snapshot::kPiece (seed 1)
+goes on when its journal can not be written
+    safe.py disk_full: AssertionError: timed out waiting for the disk to be full: pair 0: term 0 starts

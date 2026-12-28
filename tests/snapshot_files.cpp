@@ -47,6 +47,15 @@ int noted_fcntl(int fd, int what, Rest... rest) {
 #include <optional>
 
 #include "snapshot_world.hpp"
+// The largest piece of memory that anybody asked for.
+inline std::atomic<size_t> largest{0};
+void* operator new(size_t n) {
+  if (n > largest) largest = n;
+  if (void* p = malloc(n)) return p;
+  throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { free(p); }
+void operator delete(void* p, size_t) noexcept { free(p); }
 using namespace flux;
 namespace fs = std::filesystem;
 
@@ -450,6 +459,29 @@ void another_version() {
   write_file(path, text.replace(0, size, bytes(sum)));
   CHECK(!snapshot::newest(m.dir, 'V'));
 }
+// A snapshot goes into its file a piece at a time. The file must have the bytes that pack() makes of it all in
+// memory, and what is said of it must be true: the other machine checks what it gets against that.
+void in_pieces() {
+  Machine m;
+  LogWriter log(m.dir, 'V', 64 << 10);
+  constexpr u32 kEnd = 60 * kFile;  // Three pieces and a bit.
+  add(m, log, kEnd + 1);
+  std::vector<snapshot::Written> said;
+  size_t most = 0;
+  snapshot::Taker taker(m.dir, 'V', nullptr, {10'000, 10'000, 0, false, 100'000, 0, [&](const snapshot::Written& w) { said.push_back(w); }}, [&](const std::string& what) {
+    if (what == "log-saved") largest = 0;
+    if (what == "written") most = std::max<size_t>(most, largest);  // Before our copy of the disk takes the whole file.
+  });
+  while (taker.next(99)) {}
+  CHECK(most > 0 && most < 3 * snapshot::kPiece);
+  Both whole({10'000, 10'000, 0, false, 100'000});
+  for (u32 n = 0; n < kEnd; n++) whole.take(m.truth[n]);
+  const std::string text = read_file(snapshot::path_of(m.dir, 'V', kEnd));
+  const snapshot::Saved s = snapshot::unpack(text);
+  CHECK(text.size() > 3 * snapshot::kPiece && s.at.seq == kEnd && s.venue == snapshot::state_of(whole.venue) && s.repair == snapshot::state_of(whole.repair));
+  CHECK(text == snapshot::pack(s) && said.back().size == text.size() && said.back().sum == crc32(text.data(), text.size()));
+  CHECK(said.back().at == s.at && snapshot::newest(m.dir, 'V')->last == s.last && s.last.size() == record_size(sizeof(Command)));
+}
 // The size of a snapshot is held against the log file that is full now. If somebody has deleted just that one by hand,
 // this ended the exchange.
 void file_is_gone() {
@@ -472,7 +504,7 @@ int main(int argc, char** argv) {
     another_log(), another_version();
     lost_page(5, 5, 5 * kFile + 500), lost_page(3, 2, 2 * kFile + 85);
     leftovers(false), leftovers(true);
-    failed_snapshot(), file_is_gone();
+    failed_snapshot(), file_is_gone(), in_pieces();
     hurry(), hurry_on_the_way();
     pause_between(1, 100'000, 0, 6), pause_between(3'600'000'000'000, 0, 10'000, 1);
     for (bool restart : {false, true})

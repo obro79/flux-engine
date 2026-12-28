@@ -45,16 +45,22 @@ inline Command command_in(const Rec& r, const char* payload) {
 namespace flux::snapshot {
 inline constexpr u64 kMagic = 0x34305356584c4600;  // Change it when anything in a snapshot changes, or what the exchange does with a command.
 
+inline constexpr size_t kPiece = 1 << 20;  // How much of a snapshot is in memory while it is written.
+
 // The two ways through carry(). Only types without hidden gaps go in, so the same
 // state always gives the same bytes. The tests compare states that way.
 struct Writer {
   static constexpr bool kReads = false;
   std::string out;
+  int file = -1;  // If there is one, all goes there, a piece at a time.
+  u64 filed = 0;
   template <class T>
   void operator()(const T& x) {
     static_assert(std::has_unique_object_representations_v<T>);
     out.append(bytes(x));
+    if (file >= 0 && out.size() >= kPiece) write_out();
   }
+  void write_out() { write_all(file, out, "a snapshot"), filed += out.size(), out.clear(); }
   template <class List>
   void list(const List& all) {
     (*this)(u64(all.size()));
@@ -143,26 +149,58 @@ inline std::string pack(const Saved& s) {
   memcpy(w.out.data(), &sum, sizeof sum);
   return std::move(w.out);
 }
-inline Written save(const std::string& dir, char name, Saved s, const Step& step) {
-  const Map full = map_log(log_path(dir, name, s.at.file));
+// The checksum of a file from this byte on.
+inline u32 sum_of(int fd, size_t from) {
+  std::string some(kPiece, 0);
+  u32 sum = 0;
+  for (ssize_t n; (n = pread(fd, some.data(), some.size(), off_t(from))) != 0; from += size_t(n)) {
+    if (n < 0) fail("read a snapshot again");
+    sum = crc32(some.data(), size_t(n), sum);
+  }
+  return sum;
+}
+// The same bytes as pack() makes, but they are never in memory all at once. A snapshot of full books has hundreds
+// of MB. It was put together there from two parts in strings that grew, and the system kept what was freed for the
+// next one. A copy took up to ten times what it takes now.
+inline Written save(const std::string& dir, char name, const Place& at, VenueNode& venue, RepairNode& repair, const Step& step) {
+  const Map full = map_log(log_path(dir, name, at.file));
   if (!full) fail("open a log file to save it");
   full.save(0, full.size(), full.fd());
   step("log-saved");
   Rec r;
-  if (!good_head(full, s.at.offset, r)) throw std::runtime_error("its last record is not in the log");
-  s.last.assign(full.data() + s.at.offset, record_size(r.len));
-  const std::string all = pack(s);
-  const std::string path = path_of(dir, name, s.at.seq), unnamed = path_of(dir, name, 0) + ".new";
+  if (!good_head(full, at.offset, r)) throw std::runtime_error("its last record is not in the log");
+  const std::string path = path_of(dir, name, at.seq), unnamed = path_of(dir, name, 0) + ".new";
+  Written made{at, 0, 0};
   {
     const File file(unnamed, O_RDWR | O_CREAT | O_TRUNC);
-    write_all(file.fd, all, unnamed);
+    std::array<u64, 3> sizes{0, 0, record_size(r.len)};
+    auto front = [&](u32 sum) {
+      Writer w;
+      w(sum), w(kMagic), w(at), w(sizes);
+      return w.out;
+    };
+    Writer w;
+    w.file = file.fd;
+    w.out = front(0);  // The sizes and the sum are only known at the end.
+    const u64 begin = w.out.size();
+    venue.carry(w), sizes[0] = w.filed + w.out.size() - begin;
+    repair.carry(w), sizes[1] = w.filed + w.out.size() - begin - sizes[0];
+    w.out.append(full.data() + at.offset, sizes[2]);
+    w.write_out();
+    made.size = w.filed;
+    auto put_front = [&](u32 sum) {
+      if (pwrite(file.fd, front(sum).data(), begin, 0) != ssize_t(begin)) fail("write " + unnamed);
+    };
+    put_front(0);
+    put_front(sum_of(file.fd, sizeof(u32)));
+    made.sum = sum_of(file.fd, 0);
     step("written");
     sync_disk(file.fd);
   }
   step("saved");
   put_in_place(unnamed, path);
   step("named");
-  return {s.at, all.size(), crc32(all.data(), all.size())};
+  return made;
 }
 
 // Reads one from the bytes of its file. Throws if it is not whole.
@@ -291,7 +329,7 @@ class Taker {
     if (older_.seq) delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, choice_.keep_bytes, step_);
     const i64 began = now_ns();
     due_ = soonest_ = began + choice_.every;
-    const Written w = save(dir_, name_, {end, state_of(venue_), state_of(repair_), {}}, step_);
+    const Written w = save(dir_, name_, end, venue_, repair_, step_);
     older_ = std::exchange(saved_, end), weight_ = w.size;
     if (choice_.hand_over) choice_.hand_over(w), older_ = {};
     else delete_old(dir_, name_, {older_, saved_}, repair_reads, choice_.delete_logs, choice_.keep_bytes, step_);

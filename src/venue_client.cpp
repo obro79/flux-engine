@@ -8,7 +8,8 @@
 //   --role react   when the best bid rises, send one order to sell 1 at that
 //                  price, and time the whole loop
 //   --role load    send --count random orders as fast as the exchange answers, or
-//                  --most a second
+//                  --most a second. With --hold every second one cancels the order that came
+//                  that many before it. So never more than half as many wait, however long it runs
 //
 // move and react work in one --stock. load spreads its orders over stocks 1 to --stocks.
 //
@@ -237,13 +238,13 @@ struct Feed : FeedNode {
 
 int main(int argc, char** argv) try {
   Args args(argc, argv, {{"role", "watch"}, {"port", "7101"}, {"repair-port", "7102"}, {"feed-port-a", "7103"}, {"feed-port-b", "7104"}, {"trader", "1"}, {"rate", "1000"},
-                         {"count", "0"}, {"most", "0"}, {"window", "256"}, {"seed", "1"}, {"record", ""}, {"lose-a", "0"}, {"lose-b", "0"}, {"lose-both", "0"}, {"spin", "0"}, {"until", "0"}, {"lost-reports", "stop"},
+                         {"count", "0"}, {"most", "0"}, {"hold", "0"}, {"window", "256"}, {"seed", "1"}, {"record", ""}, {"lose-a", "0"}, {"lose-b", "0"}, {"lose-both", "0"}, {"spin", "0"}, {"until", "0"}, {"lost-reports", "stop"},
                          {"stock", "1"}, {"stocks", "1"}, {"seen", ""}, {"told", "no"}});
   stop_on_signals();
   const std::string role = args.str("role");
   const bool watch = role == "watch", move = role == "move", react = role == "react", load = role == "load";
   if (!watch && !move && !react && !load) throw std::runtime_error("no such role");
-  const u64 count = u64(args.num("count")), most = u64(args.num("most")), window = u64(args.num("window")), last = u64(args.num("until"));
+  const u64 count = u64(args.num("count")), most = u64(args.num("most")), hold = u64(args.num("hold")) & ~u64(1), window = u64(args.num("window")), last = u64(args.num("until"));
   std::array<u64, 2> lose{u64(args.num("lose-a")), u64(args.num("lose-b"))};  // Packets thrown away, in 1000.
   const u64 lose_both = u64(args.num("lose-both"));
   const bool spin = args.num("spin");
@@ -252,7 +253,7 @@ int main(int argc, char** argv) try {
   if (!stock || stock >= kStocks || !stocks || stocks >= kStocks) throw std::runtime_error("stocks go from 1 to " + std::to_string(kStocks - 1));
   // load: the stocks of its newest commands, each at its number modulo the size. An order that
   // was replaced has another number and the same stock.
-  std::array<u16, 64> stock_of{};
+  std::vector<u16> stock_of(std::bit_ceil(hold + 64));
   Random rnd{u64(args.num("seed")) * 2654435769 + 1};
   // Loses the same packet on both lines, by choosing from what is in it.
   auto lost_on_both = [&](const char* p, size_t size) {
@@ -381,6 +382,7 @@ int main(int argc, char** argv) try {
       c.qty = 1 + u32(rnd.below(100));
       c.target = sent > 1 ? sent - rnd.below(std::min<u64>(sent - 1, 50)) : 0;
       c.stock = c.act >= Act::Cancel ? stock_of[c.target % stock_of.size()] : 0;
+      if (hold && sent % 2) c.act = Act::Cancel, c.target = sent > hold ? sent - hold : 1, c.stock = stock_of[c.target % stock_of.size()];
       if (!c.stock) c.stock = u16(1 + (c.act >= Act::Cancel ? c.target : trader.last() + 1) * 0x9E3779B97F4A7C15u % stocks);
       stock_of[trader.submit(orders, c) % stock_of.size()] = c.stock;
       sent++;

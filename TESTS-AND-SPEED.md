@@ -28,10 +28,11 @@ Each script has more tests than are listed here.
 | **The exchange as two copies** | | |
 | The leader is killed, frozen, cut off or loses its disk, under up to 40,000 commands a second, while the other is level with it | The other takes over. Every report that a trader was told stays true, and each order is done once | `safe.py kill freeze cut` |
 | A machine comes back under the same load, and its computer gives it no time for 1 to 3 seconds, six times | It keeps what it has got, and once left alone it catches up | `safe.py slow_back` |
-| The leader's disk is full, or one trader floods it with orders | The first: it stops and says so, and the other takes over. The second: the other traders wait less than a second | `safe.py disk_full wild` |
+| The leader's disk is full, or one trader floods it with orders | The first: with the other one level with it, it stops and says so, and the other takes over. With room again it comes back. The second: the other traders wait less than a second | `safe.py disk_full wild` |
 | All three programs are killed at once | It goes on, and nothing told is lost | `safe.py together` |
 | Power is lost everywhere (imitated) | With `--store disk` it goes on, and nothing told is lost. **With `--store memory` it stays down for good**, and says so | `safe.py power` (macOS), `safe.py no_power` |
-| One machine is away for longer than the other one remembers, six times, with its disk or without | It gets a snapshot and the rest while the traders go on. The files of a machine stop growing, and its memory grows only with the orders that wait | `safe.py forget` |
+| One machine is away for longer than the other one remembers, six times, with its disk or without | It gets a snapshot and the rest while the traders go on. The files of a machine stop growing, and its memory stays under a limit that is worked out from the orders that wait | `safe.py forget` |
+| Ten million orders come and go at full speed, and at most 40,000 wait | The memory of a machine grows by less than 8 bytes for each order. Two planted leaks are found | `safe.py steady` |
 | The same, but it is killed 24 times while it takes the snapshot and starts with it, and then the other one is killed at once | Nothing told is lost, and nothing half done stays on the disk. The machine that is alone takes every order, also with little memory | `safe.py half_way`, `build/forget` |
 | The memory for the log is full before a file of the log is | Snapshots come in the middle of files. Orders can be refused until one is stored, and never for good | `safe.py narrow`, `build/snapshot_files` |
 | The witness is gone, and then the leader too | Trading goes on without the witness. With the second one gone it stops until one is back | `safe.py witness` |
