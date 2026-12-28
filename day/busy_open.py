@@ -2,6 +2,8 @@
 
     python3 day/busy_open.py out.tape                       to 09:35, about 7 million orders, a minute of work
     python3 day/busy_open.py out.tape --to 40 --stocks 500  40 seconds after 09:29:50, 500 stocks
+    python3 day/busy_open.py out.tape --to 23420 --scale 0.05 --standing 200000
+                                                            the whole day to 16:00:10, one order in twenty
 
 The day of tape.py is one stock, whose books stay in the processor's fast memory. Here
 400,000 orders wait before the first one comes, in 8,000 stocks, and in the first second
@@ -25,16 +27,23 @@ from pathlib import Path
 import tape
 from tape import CANCEL, FIRST, OPEN, REPLACE, SECOND, TAKE, WAIT
 
+CLOSE = 6.5 * 3600  # Seconds after the open.
+END = FIRST + int((OPEN + CLOSE) * SECOND)  # Then nobody wants to wait any longer.
 PART = 100  # Pieces of a second. In each one the orders come at any moment.
 LINE, TRADE = tape.LINE.pack, struct.Struct("<II").pack
 
 
 def rate(at):
-    """How many orders a second, for all stocks together, so many seconds after 09:29:50."""
+    """How many orders a second, for all stocks together, so many seconds after 09:29:50. Few come around
+    midday, and most in the first moment, before the close and right after it, when what still waits is taken back."""
     after = at - OPEN
     if after < 0:
         return 8_000
-    return 17_000 + 35_000 * math.exp(-after / 20) + 850_000 * math.exp(-after / 0.75)
+    left = CLOSE - after
+    if left <= 0:
+        return 150_000
+    busy = 7_000 + 10_000 * math.exp(-max(0, after - 300) / 5_000) + 10_000 * math.exp(-left / 600)
+    return busy + 35_000 * math.exp(-after / 20) + 850_000 * math.exp(-after / 0.75) + 60_000 * math.exp(-left / 25)
 
 
 class Stock:
@@ -139,22 +148,25 @@ def busy_open(path, seed=1, to=310, stocks=8_000, standing=400_000, scale=1.0):
         side = int(rnd() * 2)
         if roll < 0.02 and s.best[1 - side]:
             return take(due, s, side)
-        if roll < 0.51 and len(s.where) > 20:
+        if (roll < 0.51 or due > END) and len(s.where) > 20:
             for _ in range(8):  # New ones are changed far more often than old ones.
                 i = len(s.names) - 1 - int(len(s.names) * rnd() ** 3)
                 name = s.names[i]
                 s.names[i] = s.names[-1]
                 s.names.pop()
                 if name in s.where:
-                    return change(due, s, name, roll < 0.39)
+                    return change(due, s, name, roll < 0.39 or due > END)
         wait(due, s, side)
 
     while count < standing:
         wait(0, pick(), int(rnd() * 2))
     first = last = 0
+    owed = 0.0  # Less than a whole order is left for the next piece. With few orders all of them would be lost otherwise.
     for part in range(int(to * PART)):
         many = rate(part / PART) * scale / PART
-        whole = int(many * (0.5 + rnd()))  # Never even, not even within a second.
+        owed += many * (0.5 + rnd())  # Never even, not even within a second.
+        whole = int(owed)
+        owed -= whole
         for at in sorted(rnd() for _ in range(whole)):
             last = FIRST + int((part + at) / PART * SECOND)
             first = first or last
