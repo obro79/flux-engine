@@ -359,7 +359,7 @@ def synced(rig, rnd):
     the journal counts as synced, everything is: the snapshots it names and its older parts too."""
     # Written by slow_sync.h. macOS may call a log file by the other name that our archive gave it.
     names = lambda f: (f, rig.archive.dir / f"{f.stem}.{f.stat().st_ino}")  # noqa: E731
-    forced = lambda f: any(n.with_name(n.name + ".synced").exists() for n in names(f))  # noqa: E731
+    forced = lambda f: any(n.with_name(n.name + ".synced").exists() for n in old[f])  # noqa: E731
     files = lambda: [f for i in range(2) for f in (rig.dir / str(i)).iterdir() if re.fullmatch(r"journal(-\d+)?|R-\d+\.(log|snapshot)", f.name)]  # noqa: E731
     rig.trade(rnd)
     rig.rest(0.5)
@@ -367,7 +367,8 @@ def synced(rig, rnd):
         rig.signal(i, signal.SIGTERM)
     for i in range(3):
         assert rig.up[i].wait(20) == 0, rig.log()
-    old = files()
+    # The names as they are now. The next start makes the spare files anew, and then the number is another one.
+    old = {f: names(f) for f in files()}
     kinds = {f.name.split("-")[0] + f.suffix for f in old}
     assert kinds == {"journal", "R.log", "R.snapshot"} and len(old) > 10, f"too little to look at: {kinds}, {len(old)} files"
     if sys.platform == "darwin":  # On Linux a sync always empties the drive's cache.
