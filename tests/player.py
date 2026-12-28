@@ -11,6 +11,7 @@ sent. What was heard must be what a replay of the log gives.
 """
 
 import argparse
+import bisect
 import collections
 import json
 import random
@@ -113,13 +114,23 @@ class Run:
             self.going()
             time.sleep(0.01)
 
-    def still_due(self, seconds=0.5):
-        """Orders are due from now on for so long at least. A fault after the last one hits nobody, and shows nothing."""
+    def when_busy(self, seconds=0.3, quiet=0.05):
+        """Waits for a moment from which on orders are due all the time for so long, with no longer pause than `quiet`. A day
+        can have quiet hours, and it has an end. A fault that comes then hits nobody, and shows nothing."""
         self.going()
         start = int(self.said().split("due at ")[1].split()[0])
-        first = next(x[0] for x in self.tape if x[0])
-        left = (start + (self.tape[-1][0] - first) / self.speed - now()) / SECOND
-        assert left > seconds, f"this test wants to break something when the day has only {left:.1f} s left. The day has to be longer"
+        times = [x[0] for x in self.tape if x[0]]
+        due = [start + (t - times[0]) / self.speed for t in times]
+        while True:
+            at = now()
+            i = bisect.bisect_left(due, at)
+            assert i < len(due) and due[-1] > at + seconds * SECOND, "this test wants to break something when the day is over. The day has to be longer"
+            before = at
+            while before < at + seconds * SECOND and due[i] - before <= quiet * SECOND:
+                before, i = due[i], i + 1
+            if before >= at + seconds * SECOND:
+                return self.going()
+            time.sleep(max(0, due[i] - now()) / SECOND)
 
     def result(self, wait=120):
         out, _ = self.p.communicate(timeout=wait)

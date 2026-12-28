@@ -236,7 +236,7 @@ def one_exchange(rnd, *options, one=True):
                 time.sleep(rnd.uniform(0.2, 0.6))
                 follower.stand_still = 0.3  # As on a busy computer. Nobody may blame the exchange for that.
                 time.sleep(0.4)
-                run.still_due()
+                run.when_busy()
                 # One is always a long freeze. After a kill it can be back in 40 ms, and that is no stop to the judge.
                 if n != 4 and rnd.random() < 0.6:
                     over = faults.kill("exchange", rig.venue, rig.kill)
@@ -269,8 +269,9 @@ def two_machines(rnd, *options, one=True, day=None):
             follower.hold_up(0.3)
             for _ in range(5):
                 time.sleep(rnd.uniform(0.2, 0.6))
+                rig.whole()  # Now, because it can take long.
+                run.when_busy()
                 leader = rig.led_agreed()
-                run.still_due()
                 if rnd.random() < 0.6:
                     over = faults.kill(f"copy{leader + 1}", rig.up[leader], lambda who=leader: rig.signal(who, KILL))
                     time.sleep(rnd.uniform(0.3, 0.6))
