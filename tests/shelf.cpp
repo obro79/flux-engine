@@ -11,6 +11,8 @@
 #include <atomic>
 #include <csignal>
 #include <cstdio>
+#include <filesystem>
+#include <functional>
 #include <mutex>
 #include <set>
 #include <string>
@@ -23,16 +25,19 @@ struct Synced {
   bool full = true;  // Also out of the drive's own cache. On Linux every sync does that.
 };
 inline std::vector<Synced> synced;
-inline void note_sync(int fd, bool full = true) {
+inline std::string path_of(int fd) {
   char path[1024]{};
 #if defined(__APPLE__)
-  fcntl(fd, F_GETPATH, path);
+  if (fcntl(fd, F_GETPATH, path)) return "";
 #else
-  if (readlink(("/proc/self/fd/" + std::to_string(fd)).c_str(), path, sizeof path - 1) < 0) return;
+  if (readlink(("/proc/self/fd/" + std::to_string(fd)).c_str(), path, sizeof path - 1) < 0) return "";
 #endif
+  return path;
+}
+inline void note_sync(int fd, bool full = true) {
+  const std::string all = path_of(fd);
   struct stat s;
-  if (fstat(fd, &s)) return;
-  const std::string all = path;
+  if (all.empty() || fstat(fd, &s)) return;
   static std::mutex one;  // The log makes and saves its files on threads.
   const std::lock_guard g(one);
   synced.push_back({S_ISDIR(s.st_mode) ? "folder" : all.substr(all.rfind('/') + 1), S_ISDIR(s.st_mode) ? 0 : (long long)s.st_size, full});
@@ -140,38 +145,62 @@ void expect(bool ok, const char* what) {
   bad += !ok;
 }
 
+// Numbered records for a journal, and what begins a new part of it.
+std::string record(u64 n) { return pair::stored_form(n, std::string(pair::bytes_of(pair::EntryHead{1, n, 9, 0})) + std::string(n * 37 % 300, 'r')); }
+std::string part(u64 n) {
+  pair::Part p{};
+  p.seq = n;
+  return pair::stored_form(pair::kPart, pair::bytes_of(p));
+}
+// The last number in it. There must be no hole. A part repeats the last one before it.
+u64 last_in(const std::string& stored) {
+  u64 last = 0;
+  const size_t good = pair::each_stored(stored, [&](u64 what, std::string_view body) {
+    const u64 n = what == pair::kPart ? pair::take<pair::Part>(body).seq : what;
+    if (last && n != last + (what != pair::kPart)) last = ~u64(0) / 2;
+    else last = n;
+  });
+  return good == stored.size() ? last : 0;
+}
+constexpr u64 kTail = 1 << 16;  // Small, so that it goes round all the time and is often full.
+// What our other programs say, in memory that all of them see: the last number that they called safe.
+std::atomic<u64>* const told = static_cast<std::atomic<u64>*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0));
+
+// Waits for something that has to happen, however busy this computer is. Only what never happens takes too long.
+template <class F>
+bool comes(F&& f, int seconds = 60) {
+  for (const i64 end = now_ns() + seconds * 1'000'000'000ll; !f(); usleep(200))
+    if (now_ns() > end) return false;
+  return true;
+}
+// Runs `f` in a program that ends with kill -9, by itself or by us: after so many microseconds, and not before `ready`.
+template <class F>
+bool killed(F f, useconds_t after = 0, const std::function<bool()>& ready = [] { return true; }) {
+  fflush(stdout);
+  const pid_t child = fork();
+  if (!child) {
+    f();
+    kill(getpid(), SIGKILL);
+  }
+  int how = 0;
+  if (after) {
+    usleep(after);
+    bool over = false;  // By itself, which is wrong.
+    const bool there = comes([&] { return (over = waitpid(child, &how, WNOHANG) == child) || ready(); });
+    if (over) return false;
+    kill(child, SIGKILL);
+    waitpid(child, &how, 0);
+    return there && WIFSIGNALED(how) && WTERMSIG(how) == SIGKILL;
+  }
+  waitpid(child, &how, 0);
+  return WIFSIGNALED(how) && WTERMSIG(how) == SIGKILL;
+}
+
 // The tail of a journal that is not synced (src/pair_tail.hpp). A program of our own writes numbered records to it, begins a
-// new part now and then and drops old ones, and is killed at any moment. `told` is the last number that it called safe.
+// new part now and then and drops old ones, and is killed at any moment.
 void tail_of_the_journal() {
-  constexpr u64 kTail = 1 << 16;  // Small, so that it goes round all the time and is often full.
-  const auto told = static_cast<std::atomic<u64>*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0));
-  const auto record = [](u64 n) { return pair::stored_form(n, std::string(pair::bytes_of(pair::EntryHead{1, n, 9, 0})) + std::string(n * 37 % 300, 'r')); };
-  const auto part = [](u64 n) {
-    pair::Part p{};
-    p.seq = n;
-    return pair::stored_form(pair::kPart, pair::bytes_of(p));
-  };
-  // The numbers in it, which must have no hole. A part repeats the last one before it.
-  const auto last_in = [](const std::string& stored) {
-    u64 last = 0;
-    const size_t good = pair::each_stored(stored, [&](u64 what, std::string_view body) {
-      const u64 n = what == pair::kPart ? pair::take<pair::Part>(body).seq : what;
-      if (last && n != last + (what != pair::kPart)) last = ~u64(0) / 2;
-      else last = n;
-    });
-    return good == stored.size() ? last : 0;
-  };
   Folder d;
   const std::string path = d.dir + "/journal";
-  // Runs `f` in a program that ends with kill -9, by itself or by us after so many microseconds.
-  const auto killed = [](auto f, useconds_t after = 0) {
-    const pid_t child = fork();
-    if (!child) f(), kill(getpid(), SIGKILL);
-    if (after) usleep(after), kill(child, SIGKILL);
-    int how = 0;
-    waitpid(child, &how, 0);
-    return WIFSIGNALED(how) && WTERMSIG(how) == SIGKILL;
-  };
 
   // The disk takes nothing at all. What was added is safe at once all the same, and there after a kill.
   *told = 0;
@@ -194,23 +223,24 @@ void tail_of_the_journal() {
 
   // Killed at any moment, also in a start that does what the one before did not get to.
   u64 last = 101;
-  int holes = 0, lost = 0;
+  int holes = 0, lost = 0, idle = 0;
   for (int i = 0; i < 60; i++) {
     *told = last;
-    killed([&] {
+    // Not before it has done something, so that this does not ask how fast a busy computer is.
+    idle += !killed([&] {
       pair::Journal j(path, false, false, kTail);
       for (u64 n = last + 1;; n++) {
         j.add(record(n));
         if (n % 7 == 0) j.flush(), *told = n;
         if (n % 1000 == 0) j.add_part(part(n)), j.flush(), j.keep_parts(2);
       }
-    }, useconds_t(3000 + i * 1103 % 40'000));
-    if (i % 3 == 0) killed([&] { pair::Journal(path, false, false, kTail).flush(); }, useconds_t(300 + i * 211 % 5000));
+    }, useconds_t(3000 + i * 1103 % 40'000), [&] { return *told >= last + 900; });
+    killed([&] { pair::Journal(path, false, false, kTail).flush(); }, useconds_t(300 + i * 211 % 5000));
     const pair::Journal j(path, false, false, kTail);
     const u64 now = last_in(j.stored);
     lost += now < *told, holes += now > ~u64(0) / 4, last = now;
   }
-  expect(last > 50'000, "the program that is killed got something done");
+  expect(!idle && last > 50'000, "the program that is killed got something done");
   expect(!holes && !lost, "what it had called safe is there after each kill, in order and once");
   expect(pair::journal_parts(path).size() < 6, "old parts go");
 
@@ -232,6 +262,7 @@ void tail_of_the_journal() {
   });
   expect(full && *told == 2 && last_in(pair::Journal(path, false, false, kTail).stored) == last + 2000, "more than the tail holds waits for the disk, and nothing is lost");
 }
+
 }  // namespace
 
 int main() try {
