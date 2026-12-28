@@ -2,7 +2,7 @@
 
     python3 tests/day_stage.py              every test
     python3 tests/day_stage.py nothing bug  the ones you name
-    python3 tests/day_stage.py --short      what CI runs, about 8 minutes
+    python3 tests/day_stage.py --short      what CI runs, about 7 minutes
 
 The exchange has its own tests. Here the question is whether this can be fooled: whether a
 fault that never came, a player that slept or a lying exchange could still end in KEPT.
