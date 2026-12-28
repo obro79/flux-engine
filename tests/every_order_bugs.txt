@@ -267,6 +267,19 @@ releases alone while it hears nobody
     case 4, 73,307 states: the newest leader lacks a released record
     case 5, 157,238 states: the newest leader lacks a released record
     case 8, 721,19
+releases alone while it listens after a sleep
+    case 1, 9,591 states: the newest leader lacks a released record
+    case 7, 9,839 states: the newest leader lacks a released record
+    case 6, 13,532 states: the newest leader lacks a released record
+    case 3, 20,408 states: the newest leader lacks a released record
+    case 2, 21,269 states: the newest leader lacks a released record
+    case 10, 55,760 states: the newest leader lacks a released record
+    case 9, 59,303 states: the newest leader lacks a released record
+    case 4, 67,583 states: the newest leader lacks a released record
+    case 5, 148,297 states: the newest leader lacks a released record
+    case 8, 606,098 states: the newest leader lacks a released record
+    case 11, 2,195,576 states: the newest leader lacks a released record
+    case 12, 4,386,998 states: the newest leader lacks a released record
 takes any answer for a sign that a batch was lost
     not found in 53,058,016 states. It can only make things slower or stop them, and every_order does not look at that. Here a leader may take a batch for lost at any moment.
 never notices that a batch was lost

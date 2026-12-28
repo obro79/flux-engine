@@ -60,7 +60,8 @@ using namespace flux::pair;
 
 namespace {
 constexpr i64 kNow = i64(1) << 50;
-constexpr i64 kPause[]{0, Config{}.quiet, i64(1) << 40};  // Long enough to miss the other copy, or to miss everybody.
+constexpr i64 kPause[]{0, Config{}.quiet, i64(1) << 40, i64(1) << 40};  // Long enough to miss the other copy, or to miss everybody.
+constexpr u8 kAwake = 3;  // The last of them was no sleep: a leader looked at its clock all the time.
 constexpr u32 kNone = ~0u;
 
 struct Limits {
@@ -292,7 +293,8 @@ struct Checker {
     const bool leads = p.role_ == Pair::Leader, hears = leads && w.clock - p.heard_[p.other_] < p.config_.quiet;
     for (auto& h : p.heard_) h = leads ? kNow : 0;
     if (leads && !hears) p.heard_[p.other_] = 0;
-    p.patience_ = p.next_beat_ = p.heard_leader_ = p.asked_at_ = 0, p.polling_ = false;
+    p.patience_ = p.next_beat_ = p.heard_leader_ = p.asked_at_ = p.listen_ = 0, p.polling_ = false;
+    p.looked_ = leads ? kNow : 0;
     p.asked_ = p.batch_ = p.answered_ = p.sent_ = 0;
     if (!leads) p.match_ = p.probe_ = p.floor_ = p.blank_ = 0, p.agreed_ = false, p.giving_ = {};
     p.giving_.asked = 0, p.part_size_ = 0;
@@ -302,11 +304,11 @@ struct Checker {
     for (u64 k = past.size(); k < std::min(p.released(), p.last()); k++) past += char(brief(p.entry(k + 1)));
     // If this line does not compile, Pair has a new member. Name it here and add it to the key.
     auto& [me, partner, config, state, log, readers, refused, role, polling, must_store, patience, heard_leader, released, durable, seals, parts, part_size, coming, match, probe, sent, asked,
-           asked_at, batch, answered, floor, blank, giving, agreed, next_beat, heard] = p;
+           asked_at, batch, answered, floor, blank, giving, agreed, next_beat, heard, looked, listen] = p;
     std::string key;
     auto add = [&](const auto&... x) { (key.append(bytes_of(x)), ...); };
     add(me, state, role, polling, must_store, patience, heard_leader, released, durable, match, probe, sent, asked, asked_at, batch, answered, floor, blank, agreed, next_beat,
-        heard, log.last(), log.newest_from(kFirstClient), log.newest_from(kFirstClient + 1), log.begin_, log.begin_term_, log.begin_upto_, disk.synced, part_size);
+        heard, looked, listen, log.last(), log.newest_from(kFirstClient), log.newest_from(kFirstClient + 1), log.begin_, log.begin_term_, log.begin_upto_, disk.synced, part_size);
     for (auto& e : log.log_) add(e.term, e.n, e.client);
     auto list = [&](const auto& all) {
       add(all.size());
@@ -396,13 +398,15 @@ struct Checker {
       return remember();
     }
     // The node may pause just before it looks at its clock for the n-th time. And if a leader
-    // waits for a batch, that one may be lost, or still on its way.
+    // waits for a batch, that one may be lost, or still on its way. After a long pause it listens for a moment
+    // more if it slept, and gives up at once if it was awake.
     for (int on_its_way = 0; on_its_way <= (before.pair.role_ == Pair::Leader); on_its_way++)
-      for (u8 pause = 0; pause < 3; pause++)
+      for (u8 pause = 0; pause < (before.pair.role_ == Pair::Leader ? 4 : 3); pause++)
         for (int pause_at = pause > 0, looks = pause_at; pause_at <= looks; pause_at++)
           for (int dies_at = 0, calls = 1; dies_at <= calls; dies_at++) {
             Pair p = before.pair;
             if (on_its_way) p.batch_ = 1, p.sent_ = kNone, p.giving_.asked = 1;
+            if (pause == kAwake) p.looked_ = kNow + kPause[pause];
             Outside w;
             static_cast<Disk&>(w) = before.disk, w.dies_at = dies_at, w.pause_at = pause_at, w.pause = kPause[pause];
             const char* wrong = nullptr;
@@ -589,7 +593,7 @@ struct Checker {
   // ---- In words.
   std::string words(NodeId i, u32 event, const Outcome& o) const {
     constexpr const char *who[]{"copy 0", "copy 1", "the witness"}, *kind[]{"", "", "", "ask", "vote", "append", "confirm", "", "", "", "a piece of a snapshot", "what it has of a snapshot"}, *role[]{"follows in", "asks for votes in", "LEADS"};
-    constexpr const char* paused[]{"", " (has heard nothing from the other copy for a while)", " (has heard nothing from anybody for a long time)"};
+    constexpr const char* paused[]{"", " (has heard nothing from the other copy for a while)", " (has heard nothing from anybody for a long time)", " (has heard nothing from anybody for a long time, and was awake)"};
     auto n = [](const char* what, u64 x) { return what + std::to_string(x); };
     auto note = [&](const Note& x) { return (x.only == kNobody ? ", note either" : n(", note only-", x.only)) + n(" ", x.term) + n(".", x.turn); };
     std::string s = who[i];

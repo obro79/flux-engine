@@ -130,6 +130,18 @@ excuses a dead copy after each silence of the witness
 releases alone while it hears nobody
     sim_pair, runs: 2,684 / 3,311 / 1. pair, a vote from an old term arrives late: a new leader lacks released records
     pair_node: seed 78: a new leader lacks released record 50
+takes its own sleep for the silence of the others
+    sim_pair, runs: never. NOT FOUND
+    pair_node: own sleep is no silence: a leader took its own sleep for the silence of the others
+excuses each of its own sleeps
+    sim_pair, runs: never. NOT FOUND
+    pair_node: sleeps are excused once: a leader that hears nobody goes on, because it sleeps again and again
+releases alone while it listens after a sleep
+    sim_pair, runs: 1 / 1 / 2. pair, the leader sleeps and then listens: a released record was replaced
+    pair_node: seed 282: two machines released different records as number 1025
+its patience for the votes begins before its own is stored
+    sim_pair, runs: never. NOT FOUND
+    pair_node: slow disk leaves time to vote: a copy asks for a vote and has no patience left for the answer
 takes any answer for a sign that a batch was lost
     sim_pair, runs: never. NOT FOUND
     pair_node: slow line carries a record once: the record never reached the other copy
@@ -246,9 +258,9 @@ two programs may own one journal
 a witness that lost its votes may vote again
     pair.py refusals: AssertionError: a witness without its votes was let in: it runs: pair 2: started in term 0 with 0 records pair
 does not say that a disk is blank
-    pair.py refusals: AssertionError: timed out waiting for the word BLANK DISK: 0: refused a message from node ?: it runs version 4
+    pair.py refusals: AssertionError: timed out waiting for the word BLANK DISK: 0: refused a message from node ?: it runs version 6, and this is version 5. Hung up
 does not say that nothing is released
-    pair.py refusals: AssertionError: timed out waiting for the words RELEASING NOTHING: this is version 3. Hung up pair 0: refused
+    pair.py refusals: AssertionError: timed out waiting for the words RELEASING NOTHING: this is version 5. Hung up pair 0: refused a message from node ?: it runs version 6, and this is version 5. Hung up
 one name for the new disks of all starts
     pair.py blank: AssertionError: 8 new disks had the names {1}
 refuses without a word

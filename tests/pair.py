@@ -47,7 +47,7 @@ def framed(message):
     return head + struct.pack("<I", zlib.crc32(head)) + message
 
 
-def hello(who, version=4, life=0):
+def hello(who, version=5, life=0):
     """What everybody says first. Before version 4 nobody said which life of the program it is."""
     return framed(struct.pack("<II", version, who) + (struct.pack("<Q", life) if version > 3 else b""))
 
@@ -776,9 +776,10 @@ def refusals(rig, rnd):
     # A machine that was not updated. Before there were versions it only said its number, in a shorter frame.
     old = struct.pack("<I", 1)
     for first, answer in (
-        (hello(1, 2), "it runs version 2, and this is version 4"),  # It knows no snapshots between the copies.
-        (hello(1, 3), "it runs version 3, and this is version 4"),
-        (hello(1, 5), "it runs version 5, and this is version 4"),
+        (hello(1, 2), "it runs version 2, and this is version 5"),  # It knows no snapshots between the copies.
+        (hello(1, 3), "it runs version 3, and this is version 5"),
+        (hello(1, 4), "it runs version 4, and this is version 5"),  # Perhaps it knows no orders from outside.
+        (hello(1, 6), "it runs version 6, and this is version 5"),
         (framed(old), "it did not say who it is"),
         (struct.pack("<II", 4, zlib.crc32(old)) + old, "wrong checksum at its first word, so it may run an old version"),
     ):

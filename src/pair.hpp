@@ -263,8 +263,8 @@ class Pair : public Node {
     state_.term++;
     state_.vote = me_;
     save(w);
-    be_patient(w);
     ask_both(w, Say::Ask, state_.term);
+    be_patient(w);  // From now on: the disk may have taken long for our vote, and nobody was asked before.
   }
   void asked(World& w, NodeId from, const Msg& m) {
     bool yes = m.seq == state_.term && (state_.vote == kNobody || state_.vote == from) && may_lead(from, m.note);
@@ -275,7 +275,8 @@ class Pair : public Node {
     if (!m.yes || role_ != Candidate || m.seq != state_.term) return;
     role_ = Leader;  // Two of three: this vote and our own.
     for (auto& h : heard_) h = w.now() - config_.quiet;
-    heard_[from] = w.now();
+    heard_[from] = looked_ = w.now();
+    listen_ = 0;
     floor_ = last();
     blank_ = sent_ = 0;
     giving_ = {};
@@ -311,8 +312,13 @@ class Pair : public Node {
 
   // ---- Leading
   void lead(World& w) {
+    // Our own sleep is no silence of the others: what they said meanwhile waits to be read. If the witness was
+    // well when we last looked, listen for half the quiet time before giving up. Not again before it is heard: then it
+    // is not only our sleep. We may do no more meanwhile than in any other silence, which is nothing alone.
+    const i64 now = w.now(), looked = std::exchange(looked_, now), half = config_.quiet / 2;
+    if (now - looked > half && looked - heard_[kWitness] < config_.quiet) listen_ = now + half;
     // Cut off from everyone and not allowed to act alone. Stop claiming to lead.
-    if (!here(w) && !(alone() && agreed_) && w.now() - heard_[kWitness] > 2 * config_.quiet) return follow(w, state_.term);
+    if (!here(w) && !(alone() && agreed_) && now - heard_[kWitness] > 2 * config_.quiet && now >= listen_) return follow(w, state_.term);
     choose_note(w);
     release(w);
     serve_readers(w);
@@ -700,5 +706,7 @@ class Pair : public Node {
   bool agreed_ = false;  // The witness has stored the current note.
   i64 next_beat_ = 0;
   i64 heard_[3] = {};
+  i64 looked_ = 0;  // When lead() last looked at the clock.
+  i64 listen_ = 0;  // Until then we do not give up the lead, because we have slept.
 };
 }  // namespace flux::pair

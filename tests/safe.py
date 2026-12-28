@@ -40,6 +40,8 @@ import reference
 import venue
 from safe_rig import CONT, KILL, STOP, Archive, Rig, Trader
 
+GATE, OUTSIDE = 8, 0x3245  # What nasdaq_gate says first, and what marks its commands (match.hpp).
+
 
 def now():
     """Taken before anything is broken: a large program takes longer to die than the other one to take over."""
@@ -66,6 +68,18 @@ def manners(rig):
     s.sendall(venue.command(venue.LOGIN, 0, 77, program=5))
     assert venue.hear(s).what == venue.WELCOME
     assert rig.follower.asked_of([rig.repair[i]]), "the leader does not answer about prices"
+    # Somebody who says he is nasdaq_gate is told each time that something new is in the log. Without that the gateway
+    # only looks now and then, and every answer is a little later.
+    s = venue.call(rig.ports[i])
+    s.sendall(venue.COMMAND.pack(0, 1, 0, 0, 0, 0, 0, GATE, 0, 0, OUTSIDE))
+    assert venue.hear(s).what == venue.WELCOME
+    s.settimeout(2)
+    try:
+        told = [venue.hear(s).what for _ in range(3)]
+    except TimeoutError:
+        told = []
+    assert told == [venue.WELCOME] * 3, f"the gateway is not told that something is in the log: {told}"
+    s.close()
     i = 1 - i
     s = venue.call(rig.ports[i])
     s.settimeout(2)  # It closes silent connections after five.
@@ -348,6 +362,10 @@ def synced(rig, rnd):
     then somebody starts a second program with that by mistake. After that both computers restart. And before
     the journal counts as synced, everything is: the snapshots it names and its older parts too."""
     # Written by slow_sync.h. macOS may call a log file by the other name that our archive gave it.
+    if sys.platform == "darwin":  # The note that this journal is not synced has to be safer than the journal. If a power
+        # cut took the note alone, the machine would trust a journal without its end.
+        bare = [i for i in range(2) if not (rig.dir / str(i) / "not-synced.new.synced").exists()]
+        assert not bare, f"the note 'not-synced' was not forced through the drive's cache on machines {bare}"
     names = lambda f: (f, rig.archive.dir / f"{f.stem}.{f.stat().st_ino}")  # noqa: E731
     forced = lambda f: any(n.with_name(n.name + ".synced").exists() for n in names(f))  # noqa: E731
     files = lambda: [f for i in range(2) for f in (rig.dir / str(i)).iterdir() if re.fullmatch(r"journal(-\d+)?|R-\d+\.(log|snapshot)", f.name)]  # noqa: E731
@@ -426,6 +444,26 @@ def freeze(rig, rnd, times=10):
     said = len(rig.stalls())
     assert said >= times, f"frozen {times} times, but it says so {said} times"
     return {"frozen": times, **rig.finish()}
+
+
+def slow_back(rig, rnd, times=6):
+    """A machine comes back under full load, and its computer gives it no time for seconds, again and again. Each
+    time the leader thinks that it is gone and goes on alone. What it has it keeps, so once it is
+    left alone it catches up, and does not begin anew each time."""
+    rig.trade(rnd)
+    rig.rest(1)
+    old = rig.led_agreed()
+    rig.signal(old, KILL)
+    rig.rest(3)
+    rig.start(old)
+    for _ in range(times):
+        rig.rest(rnd.uniform(0.1, 0.4))
+        rig.signal(old, STOP)
+        rig.rest(rnd.uniform(1, 3))
+        rig.signal(old, CONT)
+    alone, began, far = rig.alone(), time.monotonic(), rig.far()
+    rig.whole()
+    return {"was_alone": alone, "back_after_ms": round((time.monotonic() - began) * 1000), "released_mb": far, **rig.finish()}
 
 
 def cut(rig, rnd, times=10):
@@ -747,7 +785,7 @@ def rewritten(rig, rnd):
     return {"it_said": said, "commands": len(logs[1]) // venue.COMMAND.size}
 
 
-ALL = (kill, stocks, version_1, crowd, freeze, cut, witness, together, chaos, forget, half_way, rewritten, power, no_power, synced, full, swapped)
+ALL = (kill, stocks, version_1, crowd, freeze, slow_back, cut, witness, together, chaos, forget, half_way, rewritten, power, no_power, synced, full, swapped)
 ALL += (narrow, disk_full, wild, lied)
 TESTS = {test.__name__: test for test in ALL}
 # The others are run either way. A kill of all three at once is the harder test without syncs.

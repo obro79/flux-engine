@@ -81,6 +81,10 @@ BUGS = [
     ("does not listen again after a silence of both", RULES, "      if (heard_[other_] > before - half) heard_[other_] = std::max(heard_[other_], now - half);\n", ""),
     ("excuses a dead copy after each silence of the witness", RULES, "if (heard_[other_] > before - half) heard_", "if (w.now() - before >= half) heard_"),
     ("releases alone while it hears nobody", RULES, "if (alone() && agreed_ && !nearly)", "if ((alone() && agreed_ && !nearly) || (!here(w) && w.now() - heard_[kWitness] >= config_.quiet / 2))"),
+    ("takes its own sleep for the silence of the others", RULES, " && now >= listen_) return follow", ") return follow"),
+    ("excuses each of its own sleeps", RULES, "now - looked > half && looked - heard_[kWitness] < config_.quiet", "now - looked > half"),
+    ("releases alone while it listens after a sleep", RULES, "if (alone() && agreed_ && !nearly)", "if ((alone() && agreed_ && !nearly) || w.now() < listen_)"),
+    ("its patience for the votes begins before its own is stored", RULES, "    ask_both(w, Say::Ask, state_.term);\n    be_patient(w);", "    be_patient(w);\n    ask_both(w, Say::Ask, state_.term);"),
     ("takes any answer for a sign that a batch was lost", RULES, "    answered_ = std::max(answered_, m.asked);\n    if (m.yes", "    answered_ = asked_;\n    if (m.yes"),
     ("never notices that a batch was lost", RULES, "sent_ > probe_ && answered_ < batch_", "sent_ > probe_"),
     ("waits for a batch from an earlier lead", RULES, "blank_ = sent_ = 0;", "blank_ = 0;"),
@@ -248,7 +252,7 @@ def forgets(box):
     if said:
         return True, f"forget: {said[1]}"
     text = f"forget: {last_words(ran)}. " if ran.returncode else ""
-    tries = [runs_until_found(box, first, "--from", "18", "--runs", "20000", "--threads", "2") for first in FIRST[:2]]
+    tries = [runs_until_found(box, first, "--from", "19", "--runs", "20000", "--threads", "2") for first in FIRST[:2]]
     text += f"sim_pair, runs: {' / '.join('never' if runs is None else f'{runs:,}' for runs, _ in tries)}. "
     if all(runs and not said.startswith("crashed") for runs, said in tries):
         return True, text + tries[0][1]
