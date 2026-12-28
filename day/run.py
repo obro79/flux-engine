@@ -278,6 +278,8 @@ class Breaker(threading.Thread):
     def note(self, f, asked, whom, **more):
         said = {"line": f.text(), "what": f.what, "to": whom, "planned": f.planned, "begin": now_ns(), "end": None}
         said |= {"waited_ms": 0, "proof": None, "led": False, "for_good": f.what == "kill" and f.lasts is None} | more
+        if said["end"]:
+            said["end"] = max(said["end"], said["begin"])  # The end was read off the clock first, and the judge takes no fault that ends before it begins.
         said["waited_ms"] = round((said["begin"] - asked) / MS, 1)
         self.done.append(said)
         self.run_.changed()

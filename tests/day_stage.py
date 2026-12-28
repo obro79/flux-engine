@@ -261,6 +261,7 @@ def mixed():
     result, _ = play("09:29:55 kill the follower\n09:29:57 kill the leader, back after 1 s")
     assert result["word"] == runs.NOT_KNOWN and "never held the same log" in " ".join(result["why"]), result["why"]
     assert result["lost"] == 0 and result["faults"][1]["to"] == "nobody"
+    assert not [w for w in result["why"] if "can not be read" in w], result["why"]
     return {"packets": [short["packets"], long["packets"]], "seconds_with_one_copy": round(time.monotonic() - began)}
 
 

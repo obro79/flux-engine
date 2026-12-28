@@ -54,6 +54,7 @@ Each script has more tests than are listed here.
 | A message has the number of one stock and the name of another, or a stock that nobody listed | The file is refused, and no order gets into another book | `build/day_rules` |
 | 37 bugs are put into the matching core, the translator and the program, one at a time | Each one is noticed | `day.py bugs`, by hand |
 | Minutes are cut out as a tape, whole or in parts, and played by the rules in Python | The same trades, and the same book at the end | `day.py` |
+| A day is cut into several tapes, one after another, for a disk that is too small for all of it | Each begins with exactly the book that the one before it left, also in halted stocks. Together they have every order and every trade of the whole day | `day.py` |
 | **The exchange's decisions, in the simulator** | | |
 | Sixteen kinds of fault, from a seed ([below](#every-kind-of-fault)) | No promise is broken that can be kept. A failure is cut down to a short list of faults | `make sim` |
 
