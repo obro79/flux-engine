@@ -26,7 +26,8 @@
 //              --max-mb) while the other machine lacks some. If it lacks more it gets a snapshot. --keep-reports for
 //              each trader and --keep-changes.
 //   on disk    two snapshots, and the journal and R since the older one. And --keep-mb of R
-//              before that, for programs that read it from outside.
+//              before that, for programs that read it from outside. And empty files that R goes on in: three, or
+//              with --store memory about --tail-mb of them, but at most 33.
 //   in both    with --store memory --tail-mb: what of the journal waits for the disk. 100,000 orders are about 15 MB.
 // Both machines should have the same options.
 #include <mutex>
@@ -147,7 +148,8 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
   auto saved = venue.take_saved();
   const Place from = saved ? saved->at : Place{};
   pair::mend_released_log(dir, venue.pair(), file_bytes, from, saved ? saved->last : "");
-  LogWriter log(dir, 'R', file_bytes, from);
+  // R may be as far behind the disk as the journal, or each new file of it would hold up trading.
+  LogWriter log(dir, 'R', file_bytes, from, u64(memory ? args.num("tail-mb") : 0) << 20);
   venue.known_released(log.seq());
   // The session this program began, for the repair service: it answers for no other.
   std::atomic<i64> mine{0};
@@ -213,7 +215,7 @@ int main(int argc, char** argv) try {
   const bool memory = args.str("store") == "memory";
   if (!memory && args.str("store") != "disk") throw std::runtime_error("--store is disk or memory");
 
-  need_files(2 * Door::kMost + 64);
+  need_files(2 * Door::kMost + 64 + 2 * LogWriter::kMostAhead);
   const std::string dir = args.str("dir");
   std::filesystem::create_directories(dir);
   const Lock only(dir, "safe", "another program runs in " + dir);  // Before anything in there is changed.

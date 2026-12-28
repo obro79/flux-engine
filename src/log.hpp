@@ -243,10 +243,14 @@ class LogReader {
 class LogWriter {
  public:
   // `known` is the last record of a snapshot, if there is one. Nobody reads what is before it.
-  LogWriter(std::string dir, char name, u64 file_bytes, const Place& known = {})
-      : dir_(std::move(dir)), name_(name), bytes_(file_bytes & ~u64(7)), lock_(dir_, {name}, "another recorder owns this log") {
+  // `behind`: about so many bytes may wait for the disk while the program goes on, for one that does not trust this
+  // log after a power cut (safe.cpp). 0: when a file begins, all but the one before it are on the disk.
+  LogWriter(std::string dir, char name, u64 file_bytes, const Place& known = {}, u64 behind = 0)
+      : dir_(std::move(dir)), name_(name), bytes_(file_bytes & ~u64(7)), behind_(behind), lock_(dir_, {name}, "another recorder owns this log") {
+    if (behind) ahead_ = size_t(std::clamp<u64>((behind - 1) / std::max<u64>(bytes_, 1) + 2, kAhead, kMostAhead));
     recover(known);
     tidy();
+    if (behind) finish_all();  // What the program before left. Now nobody waits for us yet.
   }
   u64 seq() const { return next_ - 1; }
   const std::string& damage() const { return damage_; }  // Where a damaged file was kept, if one was.
@@ -267,13 +271,13 @@ class LogWriter {
   }
   // Starts the slow work on other threads: saving the file just finished, and
   // making the next ones. Call it often. Errors are printed at once. Making a file
-  // is tried again a second later: there are three files' worth of time for it.
+  // is tried again a second later: there are at least three files' worth of time for it.
   void tidy() {
     asked_ = true;
     std::erase_if(retiring_, [&](auto& f) { return ready(f) && (finish(f), true); });
     retire();
     if (making_.valid() && ready(making_)) take_made();
-    if (!making_.valid() && made_.size() < kAhead && now_ns() > retry_)
+    if (!making_.valid() && made_.size() < ahead_ && now_ns() > retry_)
       making_ = aside([path = path(index_ + 1 + made_.size()), bytes = bytes_] { return make_file(path, bytes); });
   }
   // Forces what is written so far onto the disk, on another thread. A page
@@ -295,22 +299,45 @@ class LogWriter {
     }
     if (!all) return;
     if (syncing_.valid()) finish(syncing_);
-    for (auto& f : retiring_) finish(f);
-    retiring_.clear();
+    finish_all();
     if (lost_) throw std::runtime_error(std::string("log ") + name_ + " is not all on the disk");
   }
 
+  // The most files that are ready or wait for the disk, each. All of them are open.
+  static constexpr size_t kMostAhead = 33;
+
  private:
   // Making a 64 MB file takes about 50 ms, or more when the disk is busy. Having
-  // several ready means the live path never waits for one.
+  // several ready means the live path never waits for one. With `behind` there are enough for
+  // that many bytes, and one more because the file in use may be nearly full. But small files
+  // would be too many, so with one smaller than a 32nd of `behind` the disk may stand still for less.
   static constexpr size_t kAhead = 3;
   std::string path(u64 index) const { return log_path(dir_, name_, index); }
   template <class T>
   static bool ready(const std::future<T>& f) {
     return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
   }
+  // With `behind` one at a time. There are many after a disk stood still, and all at once
+  // would keep it from everybody else.
   void retire() {
-    if (old_) retiring_.push_back(aside([old = std::move(old_)] { old.save(0, old.size(), old.fd()); }));
+    if (old_) full_.push_back(std::move(old_));
+    for (; !full_.empty() && (!behind_ || retiring_.empty()); full_.pop_front()) {
+      saving_ = full_.front().size();
+      retiring_.push_back(aside([old = std::move(full_.front())] { old.save(0, old.size(), old.fd()); }));
+    }
+  }
+  void finish_all() {
+    for (; !retiring_.empty(); retire())
+      for (auto& f : std::exchange(retiring_, {})) finish(f);
+  }
+  // Waits until no more bytes than there are in the spare files are still to be saved, or memory would have no limit.
+  void finish_some() {
+    for (;; retire()) {
+      u64 waiting = retiring_.empty() ? 0 : saving_;
+      for (auto& f : full_) waiting += f.size();
+      if (waiting <= ahead_ * bytes_) return;
+      for (auto& f : std::exchange(retiring_, {})) finish(f);
+    }
   }
   // Saving is not tried again. After a failure a system may forget what it could
   // not write, and then a second try that says "saved" proves nothing.
@@ -351,7 +378,7 @@ class LogWriter {
     if (at_ && made_.empty() && making_.valid()) take_made();
     if (at_ && !made_.empty()) m = std::move(made_.front()), made_.pop_front();
     if (m.size() < need) m = make_file(path(next), std::max<u64>(bytes_, need));  // Old errors do not matter. Can it be done now?
-    for (auto& f : std::exchange(retiring_, {})) finish(f);  // So after a power cut only the last two files can have a hole.
+    behind_ ? finish_some() : finish_all();  // So without `behind`, after a power cut only the last two files can have a hole.
     if (at_) {
       map_.commit(at_, kNextFile);
       old_ = std::move(map_);
@@ -407,7 +434,8 @@ class LogWriter {
   }
   std::string dir_, damage_, said_;
   char name_;
-  u64 bytes_, index_ = 1;
+  u64 bytes_, behind_, index_ = 1;
+  size_t ahead_ = kAhead;  // So many files are made ahead.
   size_t at_ = 0;
   u64 next_ = 1;       // The number of the next record.
   size_t synced_ = 0;  // Every page before this one has been sent to the disk.
@@ -418,7 +446,9 @@ class LogWriter {
   Map map_, old_;
   std::deque<Map> made_;     // The next files, ready to use.
   std::future<Map> making_;  // One more, on its way.
+  std::deque<Map> full_;     // Not on the disk yet, and nobody saves them yet.
   std::vector<std::future<void>> retiring_;
+  u64 saving_ = 0;  // With `behind`: the bytes of the one in there.
   std::future<void> syncing_;
 };
 }  // namespace flux
