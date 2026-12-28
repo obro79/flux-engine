@@ -2,14 +2,16 @@
 //   - even: it is a day file, with any bytes at all
 //   - odd: it is a list of messages of right length, after the start of a day with three
 //     stocks. Order numbers, stocks and shares are small, so that they often fit together.
+//     More stocks can be listed on the way.
 //
 // What must hold:
 //   - what was read gives the same bytes when written again
 //   - every share added is executed, cancelled, deleted, replaced or left, and none is
 //     there twice
-//   - in the second way, a plain list of the orders agrees with the day on which messages
-//     are right, and on what is left of each order
+//   - in the second way, a plain list of the stocks and orders agrees with the day on which
+//     messages are right, and on what is left of each order
 #include <map>
+#include <string>
 
 #include "fuzz_help.hpp"
 #include "nasdaq/itch_day.hpp"
@@ -54,8 +56,16 @@ struct Mine {
 };
 struct Orders {  // The plain list. Each function says if its message is right, and does it.
   std::map<u64, Mine> all;
+  std::map<u64, std::string> stocks;
+  bool list(u64 locate, std::string_view name) {  // At any time of the day. Again is fine, if number and name still belong together.
+    if (!locate || name.empty()) return false;
+    for (auto& [number, known] : stocks)
+      if ((number == locate) != (known == name)) return false;
+    stocks[locate] = name;
+    return true;
+  }
   bool add(u64 ref, u64 locate, std::string_view name, char side, u64 n) {
-    if (locate < 1 || locate > 3 || name != kStocks[locate] || (side != 'B' && side != 'S') || !n || all.contains(ref)) return false;
+    if (!stocks.contains(locate) || name != stocks[locate] || (side != 'B' && side != 'S') || !n || all.contains(ref)) return false;
     all[ref] = {n, locate};
     return true;
   }
@@ -84,6 +94,7 @@ void many_messages(Input in) {
     auto m = make<StockDirectory>(i, 0);
     m.stock = kStocks[i];
     say(m);
+    MUST(orders.list(i, kStocks[i]));
   }
   constexpr std::string_view kTypes = "SRHYLVWKJhAFECXDUPQBINO";
   while (!in.left.empty()) {
@@ -115,6 +126,7 @@ void many_messages(Input in) {
         MUST(!good);
         return;
       }
+      if constexpr (std::is_same_v<T, StockDirectory>) MUST(good == orders.list(locate, x.stock.text()));
       if constexpr (std::is_same_v<T, AddOrder> || std::is_same_v<T, AddOrderNamed>) MUST(good == orders.add(x.order, locate, x.stock.text(), x.side, x.shares));
       if constexpr (std::is_same_v<T, Executed> || std::is_same_v<T, Cancelled>) MUST(good == orders.take(x.order, locate, x.shares));
       if constexpr (std::is_same_v<T, ExecutedAtPrice>) MUST(good == ((x.printable == 'Y' || x.printable == 'N') && orders.take(x.order, locate, x.shares)));
@@ -122,6 +134,7 @@ void many_messages(Input in) {
       if constexpr (std::is_same_v<T, Replaced>) MUST(good == orders.replace(x.order, x.new_order, locate, x.shares));
     });
     check(day);
+    MUST(day.stocks() == orders.stocks.size());
     MUST(day.orders().size() == orders.all.size());
     for (auto& [ref, o] : orders.all) MUST(day.orders().at(ref).left == o.left && day.orders().at(ref).locate == o.locate);
   }
