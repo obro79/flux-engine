@@ -130,6 +130,15 @@ excuses a dead copy after each silence of the witness
 releases alone while it hears nobody
     sim_pair, runs: 2,684 / 3,311 / 1. pair, a vote from an old term arrives late: a new leader lacks released records
     pair_node: seed 78: a new leader lacks released record 50
+takes its own sleep for the silence of the others
+    sim_pair, runs: never. NOT FOUND
+    pair_node: own sleep is no silence: a leader took its own sleep for the silence of the others
+excuses each of its own sleeps
+    sim_pair, runs: never. NOT FOUND
+    pair_node: sleeps are excused once: a leader that hears nobody goes on, because it sleeps again and again
+releases alone while it listens after a sleep
+    sim_pair, runs: 1 / 1 / 2. pair, the leader sleeps and then listens: a released record was replaced
+    pair_node: seed 282: two machines released different records as number 1025
 takes any answer for a sign that a batch was lost
     sim_pair, runs: never. NOT FOUND
     pair_node: slow line carries a record once: the record never reached the other copy

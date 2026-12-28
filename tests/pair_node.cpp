@@ -860,6 +860,66 @@ void silence_everywhere_is_no_death() {
         expect(t.copy(a ^ 1)->role() == Pair::Leader, "everybody was silent for a moment, and then the death of the leader stopped the service");
       }
 }
+// Both copies stand still at once, as when the disk they share holds them up. Everybody is well again right after, so the
+// leader goes on. It once took its own sleep for the silence of the others, gave up, and there was an election for nothing.
+// The other copy may ask for votes at once when it wakes, so the leader wakes a moment before it.
+void own_sleep_is_no_silence() {
+  for (i64 asleep = 110; asleep < 3000; asleep += 90) {
+    Town t{u64(asleep)};
+    NodeId a = wait_leader(t);
+    t.go(500 * kMs);
+    const u64 term = t.copy(a)->term();
+    expect(!t.copy(a)->alone(), "the pair never formed");
+    t.freeze(0), t.freeze(1);
+    t.go(asleep * kMs);
+    t.thaw(a);
+    t.go(5 * kMs);
+    expect(t.copy(a)->role() == Pair::Leader, "a leader took its own sleep for the silence of the others");
+    t.thaw(a ^ 1);
+    t.go(300 * kMs);
+    expect(t.copy(a)->role() == Pair::Leader && t.copy(a)->term() == term, "an election for nothing after both copies had slept");
+    expect(!t.copy(a)->alone(), "the leader did not listen to a copy that had slept as well");
+  }
+}
+// But a leader that is cut off gives up, also if it never gets enough time: only the first sleep counts.
+void sleeps_are_excused_once() {
+  for (i64 asleep : {90, 110, 150, 190, 250}) {
+    Town t{u64(asleep)};
+    NodeId a = wait_leader(t);
+    t.go(500 * kMs);
+    for (NodeId i = 0; i < kMachines; i++) t.m[a].cut[i] = t.m[i].cut[a] = true;
+    const i64 from = t.time();
+    while (t.copy(a)->role() == Pair::Leader && t.time() < from + 3000 * kMs) {
+      t.freeze(a);
+      t.go(asleep * kMs);
+      t.thaw(a);
+      t.go(kMs);
+    }
+    expect(t.time() - from < 1000 * kMs, "a leader that hears nobody goes on, because it sleeps again and again");
+    settle(t);
+  }
+}
+// The disk needs longer than anybody's patience for a copy's own vote. The others are asked after that, so the
+// time to answer begins then. Counted from before, the answer comes too late, and each election needs a second one.
+void slow_disk_leaves_time_to_vote() {
+  struct Slow : World {
+    i64 time = 0, due = 0;
+    i64 now() override { return time; }
+    void send(NodeId, std::string_view) override {}
+    void wake_at(i64 t) override { due = t; }
+    void append(std::string_view) override {}
+    void flush() override { time += 490 * kMs; }
+  } w;
+  Pair p(0, {});
+  p.start(w, "");
+  w.time = w.due;
+  p.wake(w);
+  pair::Msg m{};
+  m.kind = pair::Say::Would, m.yes = 1, m.seq = p.term() + 1;
+  p.receive(w, pair::kWitness, pair::bytes_of(m));
+  expect(p.role() == Pair::Candidate, "the story needs a candidate");
+  expect(w.due - w.time >= pair::Config{}.quiet, "a copy asks for a vote and has no patience left for the answer");
+}
 // The other copy is dead, and of what the witness says one answer arrives every 110 ms or so.
 // The silences between them must not excuse the dead one again and again.
 void a_bad_line_to_the_witness_is_enough() {
@@ -950,6 +1010,9 @@ int main(int argc, char** argv) {
            {"one question is little work", one_question_is_little_work},
            {"frozen leader gives way", frozen_leader_gives_way},
            {"silence everywhere is no death", silence_everywhere_is_no_death},
+           {"own sleep is no silence", own_sleep_is_no_silence},
+           {"sleeps are excused once", sleeps_are_excused_once},
+           {"slow disk leaves time to vote", slow_disk_leaves_time_to_vote},
            {"a bad line to the witness is enough", a_bad_line_to_the_witness_is_enough},
            {"clients at any place", clients_at_any_place}}) try {
       story();

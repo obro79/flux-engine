@@ -602,6 +602,22 @@ Scenario silence_then_death() {
   };
   return s;
 }
+// Copy 0 leads and stands still, most times copy 1 as well. When it wakes it listens for a moment before it gives up the
+// lead. Meanwhile copy 1 may have won and released records, and it or its messages may be gone again. If
+// listening gave copy 0 any right to act, both would now go on with records of their own.
+Scenario leader_sleeps() {
+  Scenario s = scenario("pair, the leader sleeps and then listens", often);
+  s.aim = [](u64 seed) {
+    auto r = [&](u64 k, i64 n) { return i64(mix(seed, k) % u64(n)) * kUs; };
+    const i64 t = 500 * kMs + r(1, 1'000'000), wakes = t + 380 * kMs + r(2, 500'000), other = mix(seed, 3) % 3 ? t + 180 * kMs + r(4, 600'000) : t + kMs, gone = wakes - 100 * kMs + r(5, 250'000);
+    return std::vector<Fault>{{Freeze, 0, 0, t, wakes, 0, mix(seed, 6), false, 0},
+                              {Freeze, 1, 0, t, other, 0, mix(seed, 7), false, 0},
+                              {Split, 0, 2, wakes - r(8, 100'000), wakes + r(9, 300'000), 0, 1},
+                              {Split, 0, 1, t + r(10, 400'000), wakes + r(11, 300'000), 0, 1},
+                              {mix(seed, 12) % 2 ? Kill : Power, 1, 0, gone, gone + r(13, 300'000), 0, mix(seed, 14)}};
+  };
+  return s;
+}
 // Copy 0 wins with copy 1's vote alone, because the witness is cut off. Copy 1's disk lied,
 // and its machine loses power: the vote is gone. Now copy 0 is cut off, and copy 1 wins the
 // same term with the vote of the witness. Both have released a record under one number and term.
@@ -645,6 +661,7 @@ int main(int n, char** a) {
   look(disk_replaced_again(), 20'000);
   look(late_agreement(), 20'000);
   look(silence_then_death(), 20'000);
+  look(leader_sleeps(), 20'000);
   look(forgotten_vote(), 20'000);
   look(scenario("pair"), 100'000);
   look(scenario("pair, one machine may never return", never, 200), 100'000);
