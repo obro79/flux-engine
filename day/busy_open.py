@@ -1,13 +1,17 @@
-"""Writes a made-up open of thousands of stocks: the hardest minutes an exchange has.
+"""Writes a made-up open of thousands of stocks, the hardest minutes an exchange has, or their whole day.
 
     python3 day/busy_open.py out.tape                       to 09:35, about 7 million orders, a minute of work
     python3 day/busy_open.py out.tape --to 40 --stocks 500  40 seconds after 09:29:50, 500 stocks
+    python3 day/busy_open.py out.tape --to 23420 --scale 0.03
+                                                            the whole day to 16:00:10, 3 orders in 100. 7 million
 
 The day of tape.py is one stock, whose books stay in the processor's fast memory. Here
 400,000 orders wait before the first one comes, in 8,000 stocks, and in the first second
-after 9:30 come 500,000 more. A few stocks get most of it, as on any market. All sizes are
-round numbers that somebody chose, and nothing comes from a real market. The same seed
-always gives the same bytes.
+after 9:30 come 500,000 more. A few stocks get most of it, as on any market. How many orders
+come when is rounded to be like a real busy day. No order, price or name comes from one.
+The same seed always gives the same bytes.
+
+A whole day with --scale 1 has about 230 million orders. All are kept in memory until the end, so take a part of them.
 
 It has books of its own, so it knows which waiting orders each trade has to meet, and
 writes that on the tape. Trader 1 only waits. Trader 2 only takes.
@@ -27,14 +31,22 @@ from tape import CANCEL, FIRST, OPEN, REPLACE, SECOND, TAKE, WAIT
 
 PART = 100  # Pieces of a second. In each one the orders come at any moment.
 LINE, TRADE = tape.LINE.pack, struct.Struct("<II").pack
+CLOSE = 6.5 * 3600  # Seconds after the open.
+END = 16 * 3600 * SECOND  # The same as a time. Then nobody wants to wait any longer.
+SETTLED = 310  # Seconds after 09:29:50. Until then the books fill up. If that went on all day, millions would wait at its end.
 
 
 def rate(at):
-    """How many orders a second, for all stocks together, so many seconds after 09:29:50."""
+    """How many orders a second, for all stocks together, so many seconds after 09:29:50. Most come
+    in the first moment, then fewer and fewer until shortly before the close. After it what still waits is taken back."""
     after = at - OPEN
     if after < 0:
         return 8_000
-    return 17_000 + 35_000 * math.exp(-after / 20) + 850_000 * math.exp(-after / 0.75)
+    left = CLOSE - after
+    if left <= 0:
+        return 150_000
+    busy = 7_000 + 10_000 * math.exp(-max(0, after - 300) / 5_000) + 10_000 * math.exp(-left / 600)
+    return busy + 35_000 * math.exp(-after / 20) + 850_000 * math.exp(-after / 0.75) + 60_000 * math.exp(-left / 25)
 
 
 class Stock:
@@ -137,25 +149,31 @@ def busy_open(path, seed=1, to=310, stocks=8_000, standing=400_000, scale=1.0):
         s, roll = pick(), rnd()
         s.middle = max(20.0, s.middle + (rnd() - 0.5) * 0.4)
         side = int(rnd() * 2)
-        if roll < 0.02 and s.best[1 - side]:
+        if due >= END and not s.where:
+            return
+        if due < END and roll < 0.02 and s.best[1 - side]:
             return take(due, s, side)
-        if roll < 0.51 and len(s.where) > 20:
+        gone = 0.39 if due < FIRST + SETTLED * SECOND else 0.45 if due < END else 1  # Up to here an order is taken back, and in the next 0.12 changed.
+        if roll < gone + 0.12 and (len(s.where) > 20 or due >= END):
             for _ in range(8):  # New ones are changed far more often than old ones.
                 i = len(s.names) - 1 - int(len(s.names) * rnd() ** 3)
                 name = s.names[i]
                 s.names[i] = s.names[-1]
                 s.names.pop()
                 if name in s.where:
-                    return change(due, s, name, roll < 0.39)
-        wait(due, s, side)
+                    return change(due, s, name, roll < gone)
+        if due < END:
+            wait(due, s, side)
 
     while count < standing:
         wait(0, pick(), int(rnd() * 2))
     first = last = 0
     for part in range(int(to * PART)):
         many = rate(part / PART) * scale / PART
-        whole = int(many * (0.5 + rnd()))  # Never even, not even within a second.
-        for at in sorted(rnd() for _ in range(whole)):
+        whole = many * (0.5 + rnd())  # Never even, not even within a second.
+        if part >= SETTLED * PART:
+            whole += rnd()  # A quiet moment asks for less than one. Always rounded down, nothing would come all day.
+        for at in sorted(rnd() for _ in range(int(whole))):
             last = FIRST + int((part + at) / PART * SECOND)
             first = first or last
             step(last)
@@ -169,10 +187,10 @@ def busy_open(path, seed=1, to=310, stocks=8_000, standing=400_000, scale=1.0):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Writes a made-up open of thousands of stocks.")
+    parser = argparse.ArgumentParser(description="Writes a made-up open, or a whole day, of thousands of stocks.")
     parser.add_argument("out")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--to", type=float, default=310, help="seconds after 09:29:50. The open is at 10")
+    parser.add_argument("--to", type=float, default=310, help="seconds after 09:29:50. The open is at 10, the close at 23410")
     parser.add_argument("--stocks", type=int, default=8_000)
     parser.add_argument("--standing", type=int, default=400_000, help="orders that wait at the start")
     parser.add_argument("--scale", type=float, default=1, help="so many times as many orders")

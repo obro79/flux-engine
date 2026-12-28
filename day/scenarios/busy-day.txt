@@ -1,0 +1,20 @@
+# The whole day of 8,000 stocks, with kills from the first minutes to the last. It is 3 orders in 100 of a day of
+# 230 million, at 333 times its speed: as many a second as the full day has at ten times its speed. The file is made with
+#     python3 day/busy_open.py build/busy-day.tape --to 23420 --scale 0.03
+# The run may need 6 GB, and 2 more have to stay free. Three seconds until a machine is back are 17 minutes of this day.
+tape     file build/busy-day.tape
+setup    two copies, memory
+speed    333                                # 70 seconds
+allow    trading stops for 1 s
+
+09:45:00      kill the leader, back after 3 s
+10:20:00      lose 20% of prices on line A, for 5 s
+10:50:00      kill the follower, back after 3 s
+11:30:00      freeze the follower, for 300 ms
+50 ms later   kill the leader, back after 3 s
+12:30:00      freeze the leader, for 700 ms
+13:15:00      kill the witness, back after 3 s
+14:00:00      kill the leader, back after 2 s
+14:45:00      freeze the follower, for 300 ms
+50 ms later   kill the leader, back after 3 s
+15:58:00      kill the leader, back after 1 s
