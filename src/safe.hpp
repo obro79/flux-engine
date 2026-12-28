@@ -153,7 +153,10 @@ class SafeVenue : public VenueNode {
     begin(w);
     pair_.start(peers_, disk);
     if (const u64 seq = pair_.begin()) {
-      saved_ = std::make_shared<const snapshot::Saved>(snapshot::unpack(w.kept(seq, 0, ~size_t(0))));
+      Bytes whole;
+      whole.reserve(pair_.snapshot_bytes());
+      for (std::string some; !(some = w.kept(seq, whole.size(), snapshot::kPiece)).empty();) whole += some;
+      saved_ = std::make_shared<const snapshot::Saved>(snapshot::unpack(std::move(whole)));
       snapshot::put_into(static_cast<VenueNode&>(*this), saved_->venue);
       applied_ = seq;
     }

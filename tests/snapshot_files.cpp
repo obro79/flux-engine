@@ -477,7 +477,7 @@ void in_pieces() {
   Both whole({10'000, 10'000, 0, false, 100'000});
   for (u32 n = 0; n < kEnd; n++) whole.take(m.truth[n]);
   const std::string text = read_file(snapshot::path_of(m.dir, 'V', kEnd));
-  const snapshot::Saved s = snapshot::unpack(text);
+  const snapshot::Saved s = snapshot::unpack(Bytes(text));
   CHECK(text.size() > 3 * snapshot::kPiece && s.at.seq == kEnd && s.venue == snapshot::state_of(whole.venue) && s.repair == snapshot::state_of(whole.repair));
   CHECK(text == snapshot::pack(s) && said.back().size == text.size() && said.back().sum == crc32(text.data(), text.size()));
   CHECK(said.back().at == s.at && snapshot::newest(m.dir, 'V')->last == s.last && s.last.size() == record_size(sizeof(Command)));

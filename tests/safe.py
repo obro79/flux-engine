@@ -626,9 +626,15 @@ def newest_snapshot(rig, i):
 
 def may_take(waiting):
     """The most MB of memory that a machine with so many orders in its books may take, with the options of MORE. Each
-    order can cost 152 bytes in each of the four copies of the books (match.hpp), and is once in a snapshot that comes
-    from the other machine, with 40. The rest is the same however long the day is: tables, reports, prices, and the
-    log since the last snapshot. A snapshot of our own is written a piece at a time, and takes nothing."""
+    order can cost 152 bytes in each of the four copies of the books (match.hpp), and there are 40 more for the
+    snapshot that comes from the other machine. The rest is the same however long the day is: tables, reports,
+    prices, and the log since the last snapshot. A snapshot of our own is written a piece at a time, and takes nothing.
+
+    The 40 are too few by themselves. An order has about 64 bytes in a snapshot, 32 for each of the two books in it,
+    and it is in memory once: while it comes, and again while a start reads it. (Before its two halves were left where
+    they are in the file, it was 128 for a moment.) The 648 in all are enough all the same, because 152 is for an order
+    with a price and a page of its own. Of the orders here one costs about 60 in each copy, so about 300 with the
+    snapshot. What came on top of that was what malloc kept of snapshots that were gone. See tests/takeovers.cpp."""
     return 200 + waiting * (4 * 152 + 40) / (1 << 20)
 
 
