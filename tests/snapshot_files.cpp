@@ -47,6 +47,15 @@ int noted_fcntl(int fd, int what, Rest... rest) {
 #include <optional>
 
 #include "snapshot_world.hpp"
+// The largest piece of memory that anybody asked for.
+inline std::atomic<size_t> largest{0};
+void* operator new(size_t n) {
+  if (n > largest) largest = n;
+  if (void* p = malloc(n)) return p;
+  throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { free(p); }
+void operator delete(void* p, size_t) noexcept { free(p); }
 using namespace flux;
 namespace fs = std::filesystem;
 
@@ -458,8 +467,13 @@ void in_pieces() {
   constexpr u32 kEnd = 60 * kFile;  // Three pieces and a bit.
   add(m, log, kEnd + 1);
   std::vector<snapshot::Written> said;
-  snapshot::Taker taker(m.dir, 'V', nullptr, {10'000, 10'000, 0, false, 100'000, 0, [&](const snapshot::Written& w) { said.push_back(w); }}, quiet);
+  size_t most = 0;
+  snapshot::Taker taker(m.dir, 'V', nullptr, {10'000, 10'000, 0, false, 100'000, 0, [&](const snapshot::Written& w) { said.push_back(w); }}, [&](const std::string& what) {
+    if (what == "log-saved") largest = 0;
+    if (what == "written") most = std::max<size_t>(most, largest);  // Before our copy of the disk takes the whole file.
+  });
   while (taker.next(99)) {}
+  CHECK(most > 0 && most < 3 * snapshot::kPiece);
   Both whole({10'000, 10'000, 0, false, 100'000});
   for (u32 n = 0; n < kEnd; n++) whole.take(m.truth[n]);
   const std::string text = read_file(snapshot::path_of(m.dir, 'V', kEnd));

@@ -115,7 +115,7 @@ REAL = [
     ("a snapshot may replace what was released", PAIR, "if (!log_.same_to(std::min(released_, m.seq), reigns)) throw", "if (false) throw", "by_snapshot"),
     ("remembers a number for each order for ever", VENUE, "    if (is_order(c)) trader_[c.trader].taken = c.id;", "    static thread_local std::vector<u64> all;\n    all.push_back(c.id);\n    if (is_order(c)) trader_[c.trader].taken = c.id;", "steady"),
     ("keeps every report", VENUE, "    for (; kept_.size() > keep; forgotten_++) kept_.pop_front();", "", "steady"),
-    ("puts a snapshot together in memory", SNAP, "    if (file >= 0 && out.size() >= kPiece) write_out();\n", "", "forget"),
+    ("puts a snapshot together in memory", SNAP, "    if (file >= 0 && out.size() >= kPiece) write_out();\n", "", "snapshot_files"),
     ("goes on when its journal can not be written", "pair_files.hpp", "  void write_out() { write_all(fd_, waiting_, \"journal\"), waiting_.clear(); }", "  void write_out() {\n    try {\n      write_all(fd_, waiting_, \"journal\");\n    } catch (const std::exception&) {\n    }\n    waiting_.clear();\n  }", "disk_full"),
     ("lets in one trader for each round", DOOR, "n < kAtOnce && (fd =", "n < 1 && (fd =", "feed"),
 ]  # fmt: skip
@@ -154,7 +154,7 @@ def found(box, program="sim_safe", *options):
 
 
 def found_for_real(box, test):
-    if test in ("shelf", "feed"):  # What is deleted has a test of its own, and so has the exchange on one machine.
+    if test in ("shelf", "feed", "snapshot_files"):  # What is deleted has a test of its own, and so has the exchange on one machine.
         ran = subprocess.run([box / "build" / test], capture_output=True, text=True)
         said = re.search(r"^(?:FAIL |tests/)(.*)", ran.stdout + ran.stderr, re.M)
         return ran.returncode and f"{test}: {said[1] if said else 'crashed'}"
@@ -170,7 +170,7 @@ def check(bug):
     """What noticed the bug, or nothing."""
     name, file, right, wrong, *test = bug
     one = "sim_feed" if bug in ONE else "sim_safe"
-    programs = test if test in (["shelf"], ["feed"]) else ("safe", "pair", "venue", "venue_client") if bug in REAL else (one,)
+    programs = test if test in (["shelf"], ["feed"], ["snapshot_files"]) else ("safe", "pair", "venue", "venue_client") if bug in REAL else (one,)
     box = plant(name, file, right, wrong, *programs)
     forgets = ["--from", "18", "--runs", "20000"] if bug in FORGETS else []  # One needs up to 12,000.
     said = found_for_real(box, *test) if bug in REAL else found(box, one, *forgets)
