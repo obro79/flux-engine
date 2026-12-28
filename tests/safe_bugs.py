@@ -116,6 +116,7 @@ REAL = [
     ("remembers a number for each order for ever", VENUE, "    if (is_order(c)) trader_[c.trader].taken = c.id;", "    static thread_local std::vector<u64> all;\n    all.push_back(c.id);\n    if (is_order(c)) trader_[c.trader].taken = c.id;", "steady"),
     ("keeps every report", VENUE, "    for (; kept_.size() > keep; forgotten_++) kept_.pop_front();", "", "steady"),
     ("puts a snapshot together in memory", SNAP, "    if (file >= 0 && out.size() >= kPiece) write_out();\n", "", "forget"),
+    ("goes on when its journal can not be written", "pair_files.hpp", "  void write_out() { write_all(fd_, waiting_, \"journal\"), waiting_.clear(); }", "  void write_out() {\n    try {\n      write_all(fd_, waiting_, \"journal\");\n    } catch (const std::exception&) {\n    }\n    waiting_.clear();\n  }", "disk_full"),
     ("lets in one trader for each round", DOOR, "n < kAtOnce && (fd =", "n < 1 && (fd =", "feed"),
 ]  # fmt: skip
 

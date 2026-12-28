@@ -245,10 +245,15 @@ def narrow(rig, rnd):
 
 
 def disk_full(rig, rnd):
-    """The disk of the leading machine is full while everybody trades. It stops and says so, the other
-    one goes on, and once there is room it comes back."""
-    rig.trade(rnd)
-    rig.rest(0.5)
+    """The disk of the machine that leads gets full while everybody trades. What this checks:
+      it stops, and its last words are that it could not write its journal;
+      it does not say so before that, or stop with anything half done: the other one, which had all of it,
+      leads and answers, and no trader was told anything that is not in the final log;
+      once there is room it comes back, and both end with the same log.
+
+    The small disk has room for the first 16 MB of journal. That is about a second of orders. So the orders begin only
+    when the small one leads and the other one has all that it has. Before, they went on through both restarts, and
+    without syncs the disk was often full before the two agreed. Then nobody could take over, and rightly so."""
     small = 1 - rig.led_agreed()
     rig.signal(small, KILL)
     # As much as --file-mb. A file of the released log is as large as that, and a part of the journal a little larger.
@@ -258,8 +263,12 @@ def disk_full(rig, rnd):
     rig.wait("the small one to lead", lambda: rig.leader() == small)
     rig.start(1 - small)
     rig.whole()
+    assert rig.leader() == small and rig.up[small].poll() is None, f"the small one does not lead, so this is another story: {rig.log()}"
+    rig.trade(rnd)
     rig.wait("the disk to be full", lambda: rig.up[small].poll() is not None, 60)
     before = now()
+    role = rig.roles()[small][1]
+    assert role.startswith("leading") and "both copies agree" in role, f"it did not lead with the other one at its side when its disk was full: {role}"
     said = (rig.dir / f"stderr{small}").read_text().splitlines()[-1]
     assert rig.up[small].returncode == 1 and "write journal" in said, f"it does not say why it stopped: {said}"
     ms = first_answer(rig, before)
