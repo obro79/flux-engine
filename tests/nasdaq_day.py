@@ -125,6 +125,13 @@ def fields(ouch, m):
     return out
 
 
+def noticed(word, text, logs):
+    """A change breaks a promise. Only an answer to a question from far in the future, and none after it, can also be a clock that was
+    wrong. From outside nobody can tell, so there the judge says that, and NOT KNOWN. Whether a changed bit makes a time later or
+    earlier depends on what time it is."""
+    return word == "BROKEN" or not logs and word == "NOT KNOWN" and "the time in the answer to a question is" in text and "ahead of all other messages" in text
+
+
 def next_numbers(before):
     """The next free number in each channel, by what the account has heard: one more than the highest that was used."""
     next_ = {}
@@ -190,9 +197,11 @@ def bytes_(folder, rnd):
         for logs in (True, False):
             tried += 1
             word, text = judge(logs, **changed)
-            if word != "BROKEN" and why and not logs:
+            if noticed(word, text, logs):
+                continue
+            if why and not logs:
                 not_known[why] += 1
-            elif word != "BROKEN":
+            else:
                 missed.append(f"{what} {'by the logs' if logs else 'outside'}: {word}")
 
     counts = {}
@@ -336,9 +345,11 @@ def fields_(folder, rnd, often=3):
                                 tried += 1
                                 # Every follower hears the same, so they can not tell on each other.
                                 word, text = judge(logs, **({"heard": bad} if ouch else {"seen0": bad, "seen1": bad}))
-                                if word != "BROKEN" and why and not logs:
+                                if noticed(word, text, logs):
+                                    continue
+                                if why and not logs:
                                     not_known[why] += 1
-                                elif word != "BROKEN":
+                                else:
                                     missed.append(f"{day}, {name} {kind} message {i + 1} of {who}, {field} {value} for {old} {'by the logs' if logs else 'outside'}: {word}")
                 had[f"{name[:5]} {kind}"] = len(fields(ouch, all_[0][3]))
     assert {k[6:7] for k in had if k[0] == "h"} == {*OUCH} and {k[6:7] for k in had if k[0] == "s"} == {*ITCH}, had
