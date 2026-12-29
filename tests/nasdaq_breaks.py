@@ -351,7 +351,8 @@ def slow_copy(a):
             assert time.monotonic() < end, f"the log begins with file {world.log_begins(i)}, the state was about file {state}, and the gateway does not start again: {world.said(i)[-500:]}"
             if world.log_begins(i) > state:
                 slow.rate = fast
-            fill(world, 1 - i, 5000)  # The log grows, and the messages do not.
+            # The log of both machines grows, and the messages do not. A busy computer can make the other one lead meanwhile.
+            fill(world, world.led(), 5000)
             time.sleep(0.2)
         assert world.gate[i].poll() is None, f"the gateway ended by itself with code {world.gate[i].poll()}: {world.said(i)[-500:]}"
         slow.rate = fast
