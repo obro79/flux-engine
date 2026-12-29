@@ -610,15 +610,20 @@ def full(a):
                     if table[0].poll() is not None:
                         codes.append(("gateway" if table is world.gate else "exchange", table[0].poll()))
                         time.sleep(0.2)
-                        start(0)
+                        with contextlib.suppress(OSError):  # We write down what it says on the same disk. Then it is started the next time.
+                            start(0)
             left = {p.name: p.stat().st_size for p in world.streams(0).iterdir()}
             print(f"  while it was full, these ended: {Counter(codes)}. The gateway's folder: {left}")
             print("  said:", Counter(line[:140] for line in world.said(0).splitlines() if "rror" in line or "space" in line or "could not" in line))
             (disk.dir / "filler").unlink()
             time.sleep(1)
-            for table, start in (world.up, world.start), (world.gate, world.start_gate):
-                if table[0].poll() is not None:
-                    start(0)
+            if world.up[0].poll() is not None:
+                world.start(0)
+            # The gateway writes on a thread, and looks at how that went when it writes the next time. So one from when there was
+            # no room can still end, with the first order that comes. Whoever runs it starts it again, and here that is done now.
+            world.gate[0].kill()
+            world.gate[0].wait()
+            world.start_gate(0)
             settle(world, bots)
             same_story(world, before, 0)
             flood.send(3000)
