@@ -21,6 +21,10 @@ inline int no_sync(int) { return 0; }
 #define fsync no_sync
 
 #include "memory.hpp"
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 #include "safe.hpp"
 #include "safe_files.hpp"
 
@@ -135,6 +139,11 @@ struct Machine {
 
 int main() try {
   forced = false;
+#if defined(__GLIBC__)
+  // By itself it raises this with each large block that was freed, up to 32 MB, and then keeps some of the books that
+  // are gone. How much follows their size and not how often we start: 40 more snapshots of one size add nothing.
+  mallopt(M_MMAP_THRESHOLD, 1 << 17);
+#endif
   const Folder theirs, ours;
   const auto all = make_snapshots(theirs.dir);
   expect(all.size() == kLives && all.back().size > 10 * all.front().size, "the snapshots grow");
