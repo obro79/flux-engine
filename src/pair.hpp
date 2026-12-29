@@ -76,6 +76,7 @@
 //
 // This file only decides. It has no sockets, files, threads or clocks.
 #pragma once
+#include "mapped.hpp"
 #include "pair_log.hpp"
 
 namespace flux::pair {
@@ -110,6 +111,7 @@ class Pair : public Node {
     if (seq <= begin()) throw std::logic_error("record " + std::to_string(seq) + " was asked for, and it is forgotten");
     return log_.at(seq);
   }
+  u64 snapshot_bytes() const { return seals_.empty() ? 0 : seals_.back().size; }  // Of the one that a start begins with.
   size_t uncovered() const {  // Bytes of memory that no snapshot can free yet, because it is of records after the newest one.
     return log_.bytes(seals_.empty() ? begin() : std::clamp(seals_.back().seq, begin(), last()), last());
   }
@@ -516,7 +518,10 @@ class Pair : public Node {
     if (have && m.seq >= log_.begin() && log_.sum_at(m.seq) != p.seal.log) throw std::logic_error(kForgot);
     bool whole = false;
     if (!have) {
-      if (!(coming_.seal == p.seal)) coming_ = {p.seal, {}};
+      if (!(coming_.seal == p.seal)) {
+        coming_ = {p.seal, {}};
+        coming_.bytes.reserve(std::min<u64>(p.seal.size, 256 << 20));  // Room that is not used costs nothing. But not any number that somebody sends.
+      }
       if (p.from == coming_.bytes.size() && body.size() <= p.seal.size - p.from) coming_.bytes += body;
       const bool all_here = coming_.bytes.size() == p.seal.size;
       whole = all_here && crc32(coming_.bytes.data(), coming_.bytes.size()) == p.seal.sum;
@@ -685,7 +690,7 @@ class Pair : public Node {
   size_t part_size_ = 0;     // Bytes in the newest part.
   struct {
     Seal seal;
-    std::string bytes;
+    Bytes bytes;
   } coming_{};  // The snapshot that a leader is sending us.
   // Only while leading:
   u64 match_ = 0;    // The other copy has stored everything up to here.

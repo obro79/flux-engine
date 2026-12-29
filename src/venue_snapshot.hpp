@@ -30,6 +30,7 @@
 #include <memory>
 
 #include "log.hpp"
+#include "mapped.hpp"
 #include "venue.hpp"
 
 namespace flux {
@@ -107,11 +108,12 @@ void put_into(N& node, std::string_view state) {
   if (!r.in.empty()) throw std::runtime_error("a snapshot is longer than it should be");
 }
 
-// One snapshot in memory.
+// One snapshot in memory. The two large parts are not copied out of its file. They lie in `whole`.
 struct Saved {
   Place at;  // The last record it includes.
-  std::string venue, repair;
+  std::string_view venue, repair;
   std::string last;  // That record as it stands in the log. A machine that gets this from another one goes on after it.
+  std::unique_ptr<const Bytes> whole = nullptr;  // Stays where it is when this is moved. And nobody can copy this.
 };
 // Which file it is: any other one, or a damaged one, has another sum.
 struct Written {
@@ -143,8 +145,9 @@ inline std::vector<u64> all(const std::string& dir, char name) {
 inline std::string pack(const Saved& s) {
   Writer w;
   w(u32(0)), w(kMagic), w(s.at);
-  for (auto* part : {&s.venue, &s.repair, &s.last}) w(u64(part->size()));
-  for (auto* part : {&s.venue, &s.repair, &s.last}) w.out += *part;
+  const std::array<std::string_view, 3> parts{s.venue, s.repair, s.last};
+  for (auto part : parts) w(u64(part.size()));
+  for (auto part : parts) w.out += part;
   const u32 sum = crc32(w.out.data() + sizeof sum, w.out.size() - sizeof sum);
   memcpy(w.out.data(), &sum, sizeof sum);
   return std::move(w.out);
@@ -204,11 +207,12 @@ inline Written save(const std::string& dir, char name, const Place& at, VenueNod
 }
 
 // Reads one from the bytes of its file. Throws if it is not whole.
-inline Saved unpack(std::string_view all) {
-  Reader r{all};
+inline Saved unpack(Bytes all) {
   Saved s;
+  s.whole = std::make_unique<const Bytes>(std::move(all));
+  Reader r{*s.whole};
   u32 sum;
-  if (all.size() < sizeof sum) throw std::runtime_error("it is damaged");
+  if (r.in.size() < sizeof sum) throw std::runtime_error("it is damaged");
   r(sum);
   if (crc32(r.in.data(), r.in.size()) != sum) throw std::runtime_error("it is damaged");
   u64 magic, venue, repair, last;
@@ -226,13 +230,13 @@ inline Saved load(const std::string& dir, char name, u64 seq) {
   // Not mapped into memory. A page that the disk can not read would kill us there. Here
   // it is only an error, and then the snapshot before this one is used.
   const File file(path, O_RDONLY);
-  std::string all(size_t(std::filesystem::file_size(path)), 0);
+  Bytes all(size_t(std::filesystem::file_size(path)), 0);
   for (size_t at = 0; at < all.size();) {
     const ssize_t n = read(file.fd, all.data() + at, std::min<size_t>(all.size() - at, 1 << 30));
     if (n <= 0) fail("read it");
     at += size_t(n);
   }
-  const Saved s = unpack(all);
+  Saved s = unpack(std::move(all));
   LogReader(dir, name, s.at).resume();  // Throws if its record is not there.
   return s;
 }
