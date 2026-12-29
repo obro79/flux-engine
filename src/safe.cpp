@@ -147,6 +147,7 @@ void live(const Args& args, bool blank_ok, pair::Config config) {
   const u64 file_bytes = u64(args.num("file-mb")) << 20;
   auto saved = venue.take_saved();
   const Place from = saved ? saved->at : Place{};
+  drop_spares(dir, 'R');  // Or each old R that is kept would have up to 33 empty files too.
   pair::mend_released_log(dir, venue.pair(), file_bytes, from, saved ? saved->last : "");
   // R may be as far behind the disk as the journal, or each new file of it would hold up trading.
   LogWriter log(dir, 'R', file_bytes, from, u64(memory ? args.num("tail-mb") : 0) << 20);

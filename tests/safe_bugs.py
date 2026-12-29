@@ -131,6 +131,7 @@ REAL = [
     ("three files of the released log are ready, however small they are", "log.hpp", "    if (behind) ahead_ = ", "    if (false) ahead_ = ", "shelf"),
     ("what waits of the released log has no limit", "log.hpp", "if (waiting <= ahead_ * bytes_) return;", "return;", "shelf"),
     ("a log that promises something goes on before the last file is saved", "log.hpp", "behind_ ? finish_some() : finish_all();", "finish_some();", "shelf"),
+    ("the spare file where the released log goes on goes too", "log.hpp", "*i > last + 1; i++) std::filesystem::remove", "*i > last; i++) std::filesystem::remove", "shelf"),
     ("nobody saves what a killed program left of the released log", "log.hpp", "    if (behind) finish_all();", "", "shelf"),
     ("the name of a new part of the journal is not synced", "pair_files.hpp", "    if (std::exchange(unnamed_, false)) sync_folder();\n", "", "shelf"),
     ("deletes a snapshot that the pair has not heard of", SHELF, "if (seq < newest) bin_.take", "bin_.take", "shelf"),
