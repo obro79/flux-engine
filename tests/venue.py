@@ -1021,7 +1021,7 @@ def spam(rig, rnd):
 
 
 ALL_BACK = """
-import json, select, sys
+import json, select, sys, time
 sys.path.insert(0, sys.argv[1])
 from venue import LOGIN, REPORT, call, command
 port, traders = map(int, sys.argv[2:])
@@ -1031,9 +1031,14 @@ print("ready", flush=True)
 sys.stdin.readline()
 for s, who in socks.items():
     s.sendall(command(LOGIN, 0, who))
+heard = turn = time.monotonic()
+longest = 0  # Of our own turns. With nothing to read one takes 5 ms, so this does not depend on what the exchange does.
 while socks:
-    ready = select.select(list(socks), [], [], 5)[0]
-    if not ready:
+    ready = select.select(list(socks), [], [], 0.005)[0]
+    now = time.monotonic()
+    longest, turn = max(longest, now - turn), now
+    heard = now if ready else heard
+    if now - heard > 5:
         break
     for s in ready:
         who = socks[s]
@@ -1048,35 +1053,25 @@ while socks:
             del socks[s]
 reports = lambda who: got[who] // REPORT.size - 1
 print(json.dumps([[reports(who), REPORT.unpack(last[who])[0] if reports(who) > 0 else 0, who in socks.values()] for who in got]), flush=True)
+print(longest * 1000, flush=True)
 """
 
 
-def all_back(rig, rnd, traders=40, history=100_000):
-    """Many traders with a long history come back at the same moment, know nothing, and read as fast as they can. Nobody
-    is cut off in the middle. How long a trader at work has to wait meanwhile is only shown: a busy machine can pause anything."""
-    rig.kill()
-    # With files of 1 MB most of the time goes into opening 300 of them.
-    rig.options = ("--file-mb", 64, "--snapshots", "no", "--keep-reports", history)
-    rig.start()
-    rig.ready()
-    for who in range(1, traders + 1):
-        s = call(rig.port, who)
-        for at in range(0, history, 1000):
-            s.sendall(b"".join(command(CANCEL, at + i + 1, who) for i in range(1000)))
-            answers(s, 1000)
-        s.close()
+def all_come_back(rig, traders, history, again=4):
+    """How long each order of the one at work took before and during that, how long that took, and the longest pause of those who read, in ms."""
+    worker = traders + 1 + again  # Another one each time: its orders are numbered from 1.
     # Another program, or the one at work would wait for those who read, and not only for the exchange.
     command_line = [sys.executable, "-c", ALL_BACK, Path(__file__).parent, rig.port, traders]
     back = subprocess.Popen([str(x) for x in command_line], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         assert back.stdout.readline() == "ready\n", "those who come back could not connect"
-        s, number, waits = call(rig.port, traders + 1), 0, {"before": [], "during": []}
+        s, number, waits = call(rig.port, worker), 0, {"before": [], "during": []}
 
         def look(when):
             nonlocal number
             number += 1
             t = time.time()
-            s.sendall(command(CANCEL, number, traders + 1))
+            s.sendall(command(CANCEL, number, worker))
             answers(s, 1)
             waits[when].append((time.time() - t) * 1000)
 
@@ -1088,15 +1083,37 @@ def all_back(rig, rnd, traders=40, history=100_000):
         while not select.select([back.stdout], [], [], 0)[0]:
             look("during")
         took = time.time() - began
-        heard = json.loads(back.stdout.readline())
+        heard, pause = json.loads(back.stdout.readline()), float(back.stdout.readline())
     finally:
         back.kill()
         back.communicate()
     assert rig.venue.poll() is None, rig.log()
     assert not any(silent for *_, silent in heard), f"nobody was told anything for 5 s: {heard}"
     cut = [n for n, *_ in heard if n < history]
-    assert not cut, f"{len(cut)} of {traders} were cut off in the middle, after {min(cut)} to {max(cut)} of {history} reports"
+    if cut and pause > 40 and again:
+        return all_come_back(rig, traders, history, again - 1)
+    assert not cut, f"{len(cut)} of {traders} were cut off in the middle, after {min(cut)} to {max(cut)} of {history} reports, and the longest pause of those who read was {pause:.0f} ms"
     assert heard == [[history, history, False]] * traders, heard
+    return waits, took, pause
+
+
+def all_back(rig, rnd, traders=40, history=100_000):
+    """Many traders with a long history come back at the same moment, know nothing, and read as fast as they can. Nobody
+    is cut off in the middle. While much waits to be sent, the exchange closes on who takes nothing for 50 ms (kHurry in venue_net.hpp).
+    So if somebody was cut off and the program that reads was held up for as long itself, it says nothing, and they come back once more.
+    How long a trader at work has to wait meanwhile is only shown: a busy machine can pause anything."""
+    rig.kill()
+    # With files of 1 MB most of the time goes into opening 300 of them.
+    rig.options = ("--file-mb", 64, "--snapshots", "no", "--keep-reports", history)
+    rig.start()
+    rig.ready()
+    for who in range(1, traders + 1):
+        s = call(rig.port, who)
+        for at in range(0, history, 1000):
+            s.sendall(b"".join(command(CANCEL, at + i + 1, who) for i in range(1000)))
+            answers(s, 1000)
+        s.close()
+    waits, took, pause = all_come_back(rig, traders, history)
     assert waits["during"], "nobody was at work meanwhile"
     middle = {k: round(statistics.median(v), 2) for k, v in waits.items()}
     show = {"seconds": round(took, 2), "answered_meanwhile": len(waits["during"])}
