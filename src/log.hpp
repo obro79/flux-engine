@@ -251,6 +251,7 @@ class LogWriter {
     recover(known);
     tidy();
     if (behind) finish_all();  // What the program before left. Now nobody waits for us yet.
+    more_from_ = now_ns() + 300'000'000;
   }
   u64 seq() const { return next_ - 1; }
   const std::string& damage() const { return damage_; }  // Where a damaged file was kept, if one was.
@@ -277,7 +278,7 @@ class LogWriter {
     std::erase_if(retiring_, [&](auto& f) { return ready(f) && (finish(f), true); });
     retire();
     if (making_.valid() && ready(making_)) take_made();
-    if (!making_.valid() && made_.size() < ahead_ && now_ns() > retry_)
+    if (!making_.valid() && made_.size() < ahead_ && now_ns() > (made_.size() < kAhead ? retry_ : std::max(retry_, more_from_)))
       making_ = aside([path = path(index_ + 1 + made_.size()), bytes = bytes_] { return make_file(path, bytes); });
   }
   // Forces what is written so far onto the disk, on another thread. A page
@@ -436,6 +437,9 @@ class LogWriter {
   char name_;
   u64 bytes_, behind_, index_ = 1;
   size_t ahead_ = kAhead;  // So many files are made ahead.
+  // But only the first three before this. A copy that catches up may have to start many times in a second, and each start
+  // makes the spare files again. With 33 small ones it took about ten times as long until it was back.
+  i64 more_from_ = 0;
   size_t at_ = 0;
   u64 next_ = 1;       // The number of the next record.
   size_t synced_ = 0;  // Every page before this one has been sent to the disk.
