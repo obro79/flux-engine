@@ -314,7 +314,7 @@ struct Checker {
       add(all.size());
       for (auto& x : all) add(x);
     };
-    auto text = [&](const std::string& s) { add(s.size()), key += s; };
+    auto text = [&](std::string_view s) { add(s.size()), key += s; };
     for (u32 c = 0; c < 2; c++) add(log.begin_newest_.contains(kFirstClient + c) ? log.begin_newest_.at(kFirstClient + c) : 0);
     list(seals), list(parts), list(giving.clients), list(giving.reigns), list(log.reigns_), list(disk.parts), add(coming.seal, giving.seal, giving.from, giving.asked), text(coming.bytes), text(past);
     for (auto& [n, bytes] : disk.shelf) add(n), text(bytes);

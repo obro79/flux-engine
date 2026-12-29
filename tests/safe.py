@@ -714,28 +714,36 @@ def unused_at_the_end(old):
     return count
 
 
-def tail_in_memory(maps):
-    """In KB, from the text of /proc/PID/smaps: what of the tail of the journal is in memory."""
+def in_memory(maps, wanted):
+    """In KB, from the text of /proc/PID/smaps: what of the files with such a name is in memory, also when they are deleted."""
     total, ours = 0, False
     for line in maps.splitlines():
         name = line.split()[0]
         if not name.endswith(":"):  # The first line of a mapping: where it is, and of which file.
-            ours = line.endswith("/journal-tail")
+            ours = bool(re.search(rf"/{wanted}( \(deleted\))?$", line))
         elif ours and name == "Rss:":
             total += int(line.split()[1])
     return total
 
 
 def memory_of(rig, i):
-    """In KB, without the tail of the journal: that is a file, always of the same size, and a Mac does not count it. On a Mac what the system has packed or moved to the disk counts too. Without it a program that grows
-    seems to stay small as soon as the computer runs out of memory."""
+    """In KB, without what a machine maps because it may be behind the disk: the tail of the journal, always of the same size, and
+    the files of the released log, whose number has a limit. Those are files, and a Mac does not count them. On a Mac what the system
+    has packed or moved to the disk counts too. Without it a program that grows seems to stay small as soon as the computer runs out of memory."""
     pid = rig.up[i].pid
     if sys.platform == "darwin":
         found = (ctypes.c_uint64 * 12)()  # rusage_info_v0: a name of 16 bytes, and then numbers.
         assert not ctypes.CDLL(None).proc_pid_rusage(pid, 0, found), f"machine {i} is gone"
         return found[2 + 7] >> 10
-    tail = tail_in_memory(Path(f"/proc/{pid}/smaps").read_text())
-    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout) - tail
+    maps = Path(f"/proc/{pid}/smaps").read_text()
+    files = in_memory(maps, "journal-tail")
+    if files:  # Without a tail only three files are made ahead, and count.
+        log, each = in_memory(maps, r"R-\d+\.log"), rig.more[rig.more.index("--file-mb") + 1]
+        ahead = min(MOST_AHEAD, (TAIL_MB - 1) // each + 2)
+        # As many again may wait for the disk. One is written, and one just begun or let go of.
+        assert log <= (2 * ahead + 2) * each << 10, f"machine {i} keeps too much of its released log in memory: {log >> 10} MB"
+        files += log
+    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout) - files
 
 
 def newest_snapshot(rig, i):

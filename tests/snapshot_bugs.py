@@ -158,8 +158,8 @@ BUGS = [
     (
         "a failed snapshot counts",
         SNAP,
-        "    const Written w = save(dir_, name_, {end, state_of(venue_), state_of(repair_), {}}, step_);\n    older_ = std::exchange(saved_, end), weight_ = w.size;",
-        "    older_ = std::exchange(saved_, end);\n    const Written w = save(dir_, name_, {end, state_of(venue_), state_of(repair_), {}}, step_);\n    weight_ = w.size;",
+        "    const Written w = save(dir_, name_, end, venue_, repair_, step_);\n    older_ = std::exchange(saved_, end), weight_ = w.size;",
+        "    older_ = std::exchange(saved_, end);\n    const Written w = save(dir_, name_, end, venue_, repair_, step_);\n    weight_ = w.size;",
     ),
     (
         "a failed snapshot keeps its room",
