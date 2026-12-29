@@ -45,6 +45,9 @@ class Tail {
   };
   static constexpr u64 kMagic = 0x314c494154584c46;  // "FLXTAIL1"
   static constexpr size_t kFront = 4096;             // Then the bytes, round and round.
+  // Written at once. After each time there is room again. All that waited went at once before, and a tail that was full
+  // held up trading until the last byte of it was written.
+  static constexpr u64 kAtOnce = 1 << 20;
   static_assert(sizeof(Head) <= kFront);
 
   const std::string path_;
@@ -84,7 +87,7 @@ class Tail {
     while (spot_.filed < end) {
       Spot s = spot_;
       u64 to = s.filed;
-      do {  // Until the part ends, or what there is.
+      do {  // Until the part ends, or what there is, or it is enough for once.
         if (!s.left) {
           if (end - to < sizeof(StoredHead)) break;
           const StoredHead h = piece_at(to);
@@ -94,9 +97,9 @@ class Tail {
           }
           s.left = sizeof h + h.size;
         }
-        const u64 some = std::min(s.left, end - to);
+        const u64 some = std::min({s.left, end - to, kAtOnce - (to - s.filed)});
         to += some, s.left -= some;
-      } while (to < end);
+      } while (to < end && to - s.filed < kAtOnce);
       if (to == s.filed) return;
       if (s.part != spot_.part) spot_.part = s.part, spot_.size = 0, open_part(O_CREAT | O_TRUNC);
       stretches(s.filed, to - s.filed, [&](const char* p, u64 n) { write_all(file_->fd, {p, n}, "journal"); });
