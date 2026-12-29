@@ -1,4 +1,4 @@
-Written by tests/run_bugs.py safe: 101 of 101 bugs tried, 101 noticed, and by what.
+Written by tests/run_bugs.py safe: 102 of 102 bugs tried, 102 noticed, and by what.
 
 tells what is not released yet
     safe, an old leader goes on talking, run 1: a released record was replaced
@@ -85,8 +85,11 @@ keeps what only a later part of a snapshot had, though the log lost it
 goes on when a command could not be stored
     feed, run 6: a receiver heard of a change that is not in the log
 answers before the disk has it
-    power_linux.py power: AssertionError: timed out waiting for an answer from a new leader: pair 0: term 0 starts
-    safe 0: started with 0 records, 0 of them
+    safe.py power: AssertionError: timed out waiting for an answer from a new leader: pair 0: term 0 starts
+    safe 0: started with 0 records, 0 of them from a snapshot
+    pair 0: term 1 leading, both copies agree
+    pair 0: term 0 starts
+    safe: /var/folders/h7/167fj8nd2fvbc0bqtztgnw400000gn/T/flux-safe-86mrprtx/0/journal is mi
 after a restart, uses a journal that was not synced
     safe.py no_power: AssertionError: timed out waiting for both to say that they are blank:  yet, or what it stored last was damaged since
     pair: the re
@@ -121,7 +124,12 @@ what was not forced is forced without the names
 old files stay in front of a snapshot that they do not lead to
     shelf: old files that do not lead to the snapshot go
 a second start changes the folder before it is refused
-    safe.py synced: AssertionError: timed out waiting for an answer from a new leader: wrong: record 1 is not the one in the journal. Wrote it again f
+    safe.py synced: AssertionError: timed out waiting for an answer from a new leader: ord 0). Wrote it again from the journal. The old files are in /var/folders/h7/167fj8nd2fvbc0bqtztgnw400000gn/T/flux-safe-s1chm_no/0/R.old-1
+    safe 0: started with 0 records, 0 of them from a snapshot
+    pair 0: stood still for 3009 ms
+    pai
+a start changes the folder before it asks for the journal
+    safe.py second: AssertionError: it was refused too late, after it had made {'R-00000002.log', 'safe.lock', 'not-synced', 'boot'}
 a new leader can not begin when the log is full
     safe.py full: AssertionError: trader 1 was not let in
 does not mind the journal of another machine
@@ -217,6 +225,14 @@ keeps every report
 puts a snapshot together in memory
     snapshot_files: snapshot_files.cpp:476: most > 0 && most < 3 * snapshot::kPiece (seed 1)
 goes on when its journal can not be written
-    safe.py disk_full: AssertionError: timed out waiting for the disk to be full: pair 0: term 0 starts
+    safe.py disk_full: AssertionError: timed out waiting for the disk to be full: ing, both copies agree
+    pair 0: the disk took 127 ms
+    pair 0: stood still for 128 ms
+    pair 0: the disk took 135 ms
+    pair 0: stood still for 136 ms
+    pair 0: the disk took 159 ms
+    pair 0: stood still for 161 ms
+    pair 0: the disk took 447 ms
+    pair 0: s
 lets in one trader for each round
     feed: feed.cpp:1177: rounds < 200 (seed 1)
