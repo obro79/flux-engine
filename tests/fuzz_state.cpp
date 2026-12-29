@@ -163,7 +163,7 @@ std::string live(const Made& made, PretendDisk& disk, const Beginning& b, Input 
   exchange(5), everybody();
   std::string state;
   if (const u64 seq = b.at.seq; std::find(made.at.begin(), made.at.end(), seq) != made.at.end())
-    for (u64 n = seq; n < std::min(seq + 60, made.day.log.size()); n++) record(n);
+    for (u64 n = seq; n < std::min<u64>(seq + 60, made.day.log.size()); n++) record(n);
   while (!in.left.empty()) record(in.number<u16>() % made.day.log.size());
   exchange(6), everybody();
   return nasdaq::pack({1, 0, 1, 1}, tape, gate.edge());
