@@ -240,7 +240,8 @@ void tail_of_the_journal() {
   int holes = 0, lost = 0, idle = 0;
   for (int i = 0; i < 60; i++) {
     *told = last;
-    // Not before it has done something, so that this does not ask how fast a busy computer is.
+    // Three of four not before they have done something, 54,000 records in all, so that this does not ask how fast a busy
+    // computer is. The fourth at any moment, also before its tail was full for the first time.
     idle += !killed([&] {
       pair::Journal j(path, false, false, kTail);
       for (u64 n = last + 1;; n++) {
@@ -248,7 +249,7 @@ void tail_of_the_journal() {
         if (n % 7 == 0) j.flush(), *told = n;
         if (n % 1000 == 0) j.add_part(part(n)), j.flush(), j.keep_parts(2);
       }
-    }, useconds_t(3000 + i * 1103 % 40'000), [&] { return *told >= last + 900; });
+    }, useconds_t(3000 + i * 1103 % 40'000), [&] { return *told >= last + u64(i % 4) * 600; });
     killed([&] { pair::Journal(path, false, false, kTail).flush(); }, useconds_t(300 + i * 211 % 5000));
     const pair::Journal j(path, false, false, kTail);
     const u64 now = last_in(j.stored);

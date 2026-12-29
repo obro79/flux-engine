@@ -130,7 +130,7 @@ KEEPS = [
     ("never saves when the other gateway needs it", MAIN, "if (giver.save) save(log.place(), 0);", ""),
     ("the state is of another record than it says", MAIN, "save(before, before.file);", "save(log.place(), before.file);"),
     ("stops when its messages are damaged", MAIN, "    } catch (const StartAgain& s) {\n", "    } catch (const StartAgain& s) {\n      return 1;\n"),
-    ("the log keeps nothing for a gateway", "safe_files.hpp", "std::min(file, reads), most_,", "std::min(file, reads), 0,"),
+    ("the log keeps nothing for a gateway", "safe_files.hpp", "std::min(file, reads.load()), most_,", "std::min(file, reads.load()), 0,"),
 ]  # fmt: skip
 # About the price lines. nasdaq_trade.py listens to both.
 LINES = [

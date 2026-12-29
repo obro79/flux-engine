@@ -96,6 +96,7 @@ REAL = [
     ("what was not forced is forced without the names", "disk.hpp", "  sync_disk(File(dir, O_RDONLY).fd);\n}", "}", "shelf"),
     ("old files stay in front of a snapshot that they do not lead to", "pair_files.hpp", "bool leads = false;", "bool leads = true;", "shelf"),
     ("a second start changes the folder before it is refused", PROGRAM, "  const Lock only(dir, \"safe\", \"another program runs in \" + dir);  // Before anything in there is changed.\n  auto journal = pair::lock_of(dir + \"/journal\"); ", "  std::unique_ptr<File> journal;", "synced"),
+    ("a start changes the folder before it asks for the journal", PROGRAM, "  auto journal = pair::lock_of(dir + \"/journal\"); ", "  std::unique_ptr<File> journal;", "second"),
     ("a new leader can not begin when the log is full", SAFE, "stored(c, whole), is_session_mark(c));", "stored(c, whole));", "full"),
     ("does not mind the journal of another machine", PAIR, "if (state_.whose != me_) throw", "if (false) throw", "other_folder"),
     ("no snapshot counts", PROGRAM, "    for (auto& w : finished.take()) offered.push_back(w);", "", "forget"),

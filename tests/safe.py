@@ -452,7 +452,8 @@ def stuck(rig, rnd, times=3):
 def second(rig, rnd):
     """Without syncs, and somebody starts `pair` in the folder of a machine that runs. By then its journal has more than
     one part. The second program is refused and changes nothing, also if it calls the disk a new one. The machine
-    goes on, and after a kill it still has all that it told anybody."""
+    goes on, and after a kill it still has all that it told anybody. And the other way round: `safe` without syncs is started
+    where `pair` runs, and must not even note there that the journal is not synced."""
     rig.trade(rnd)
     i = rig.led_agreed()
     folder = rig.dir / str(i)
@@ -472,6 +473,19 @@ def second(rig, rnd):
     first_answer(rig, before)
     rig.start(i)
     rig.whole()
+    alone = rig.dir / "alone"
+    runs = subprocess.Popen([rig.build / "pair", "--id", "0", "--dir", alone, "--new", "yes", *at], stderr=rig.errors[3])
+    try:
+        rig.wait("`pair` to start", lambda: any(alone.glob("R-*.log")))
+        there = {p.name for p in alone.iterdir()}
+        third = subprocess.run([rig.build / "safe", "--id", "0", "--dir", alone, "--store", "memory", *at], capture_output=True, text=True, timeout=5)
+        assert third.returncode == 1 and "another program has" in third.stderr, f"it does not say why it stopped: {third.stderr}"
+        new = {p.name for p in alone.iterdir()} - there
+        assert not any("not-synced" in name or name.startswith("journal") for name in new), f"it was refused too late, after it had made {new}"
+    finally:
+        runs.kill()
+        runs.wait()
+    shutil.rmtree(alone)
     return {"it_said": other.stderr.strip(), **rig.finish()}
 
 
