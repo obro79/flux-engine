@@ -691,6 +691,29 @@ def tail_of(folder):
     return 0
 
 
+MOST_AHEAD = 33  # kMostAhead in log.hpp.
+
+
+def made_ahead(log):
+    """The bytes of each file of this released log that is made and has nothing in it yet."""
+    found = []
+    for p in log.glob("R-*.log"):
+        with contextlib.suppress(FileNotFoundError), open(p, "rb") as f:
+            if not any(f.read(4096)):
+                found.append(p.stat().st_blocks * 512)
+    return found
+
+
+def unused_at_the_end(old):
+    """How many files at the end of a released log that was put aside have nothing in them."""
+    count = 0
+    for p in sorted(old.glob("R-*.log"), key=lambda p: int(p.stem[2:]), reverse=True):
+        if any(p.read_bytes()):
+            break
+        count += 1
+    return count
+
+
 def tail_in_memory(maps):
     """In KB, from the text of /proc/PID/smaps: what of the tail of the journal is in memory."""
     total, ours = 0, False
@@ -792,7 +815,13 @@ def forget(rig, rnd, times=6):
         rig.rest(rnd.uniform(0, 0.5))
         tails = [tail_of(rig.dir / str(i)) for i in range(2)]
         assert max(tails) <= (TAIL_MB << 20) + (1 << 16), f"the tail of a journal grows: {tails} bytes"
-        disk.append(max(size_of(rig.dir / str(i)) - tails[i] for i in range(2)) >> 20)
+        # With a tail there are files of the released log for as much, as DESIGN.md says. Their number is fixed, and one more may just have begun.
+        ahead = [made_ahead(rig.dir / str(i)) if tails[i] else [] for i in range(2)]
+        assert max(map(len, ahead)) <= MOST_AHEAD + 1, f"too many files of the released log are made ahead: {[len(a) for a in ahead]}"
+        kept = {str(old.relative_to(rig.dir)): unused_at_the_end(old) for old in rig.dir.glob("[01]/*.old-*")}
+        # One may be the next one, and in a log that nothing was written to the first one is empty too.
+        assert max(kept.values(), default=0) <= 2, f"an old released log is kept with files that nobody used: {kept}"
+        disk.append(max(size_of(rig.dir / str(i)) - tails[i] - sum(ahead[i]) for i in range(2)) >> 20)
         memory.append(max(memory_of(rig, i) for i in range(2)) >> 10)
         waiting.append(max(newest_snapshot(rig, i)[1] for i in range(2)))
         assert memory[-1] < may_take(waiting[-1]), f"a machine takes {memory} MB, and {waiting} orders wait"
@@ -800,7 +829,7 @@ def forget(rig, rnd, times=6):
     enough = 2 * (16 << 20) // 100
     rig.wait("more records than fit in memory", lambda: min(newest(i) for i in range(2)) > enough, 60)
     assert min(oldest(i) for i in range(2)) > 10, "no old file was deleted"
-    assert max(disk) < 120, f"the files of a machine take {disk} MB, without the tail of its journal"
+    assert max(disk) < 120, f"the files of a machine take {disk} MB, without the tail of its journal and what is made ahead of the released log"
     parts = [int(pair.newest_journal(rig.dir / str(i)).name[8:] or 1) for i in range(2)]
     assert min(parts) > 1 and max(parts) > 5, f"the journals go on in one file: parts {parts}"  # A new disk counts from 1 again.
     records = min(newest(i) for i in range(2))

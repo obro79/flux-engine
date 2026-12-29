@@ -104,8 +104,16 @@ inline u64 last_in_use(const std::string& dir, char name) {
 inline void drop_spares(const std::string& dir, char name) {
   const Lock reading(dir, "", "", LOCK_SH);  // Prune may not delete any meanwhile.
   const auto files = log_files(dir, name);
-  const u64 last = last_in_use(dir, name);
-  for (auto i = files.rbegin(); i != files.rend() && *i > last + 1; i++) std::filesystem::remove(log_path(dir, name, *i));
+  // A power cut may leave a file without any bytes, because nothing forced it yet. That counts as damaged, but nothing is
+  // lost with it either. One that cannot be read stays, and all before it.
+  const auto nothing_in = [&](u64 file) {
+    const std::string path = log_path(dir, name, file);
+    const Map m = map_log(path);
+    return m ? blank(m) : !std::filesystem::file_size(path);
+  };
+  size_t used = files.size();
+  while (used > 1 && nothing_in(files[used - 1])) used--;
+  for (size_t i = files.size(); i-- > 0 && used && files[i] > files[used - 1] + 1;) std::filesystem::remove(log_path(dir, name, files[i]));
 }
 // Is there a finished record anywhere after this empty place? A writer that was
 // killed never leaves one, unless a message is itself a piece of a log. A power

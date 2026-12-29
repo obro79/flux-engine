@@ -405,6 +405,13 @@ void released_log_behind_the_disk() {
     const auto left = log_files(d.dir, 'R');
     expect(last_in_use(d.dir, 'R') == 3 && std::vector<u64>(left.begin(), left.end()) == std::vector<u64>{1, 2, 3, 4}, "the spare files go, but not the one where the log goes on");
     expect(read_all(d.dir) == 3 * in_file && LogWriter(d.dir, 'R', kFile).seq() == 3 * in_file, "and nothing else is lost");
+    // After a power cut some of them have no bytes. Then the others go all the same, but not what is before one that has any.
+    LogWriter(d.dir, 'R', kFile, {}, kBehind).tidy();
+    for (u64 file = 5; file < 12; file++) make_file(log_path(d.dir, 'R', file), kFile, file == 7 ? "x" : "");
+    for (u64 file : {5, 9, 11}) std::filesystem::resize_file(log_path(d.dir, 'R', file), 0);
+    drop_spares(d.dir, 'R');
+    const auto some = log_files(d.dir, 'R');
+    expect(std::vector<u64>(some.begin(), some.end()) == std::vector<u64>{1, 2, 3, 4, 5, 6, 7, 8} && !std::filesystem::file_size(log_path(d.dir, 'R', 5)), "also after a power cut, and nothing before a file that has something in it");
   }
   {
     Folder d;

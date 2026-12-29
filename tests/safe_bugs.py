@@ -78,6 +78,7 @@ ONE = [
     ("goes on when a command could not be stored", VENUE, "    w.append(whole.empty() ? bytes(c) : whole);\n", "    try {\n      w.append(whole.empty() ? bytes(c) : whole);\n    } catch (const std::runtime_error&) {\n    }\n", "a full disk"),
 ]  # fmt: skip
 REAL = [
+    ("a kept released log keeps the files made ahead too", PROGRAM, "  drop_spares(dir, 'R');", "  //", "forget"),
     ("answers before the disk has it", PROGRAM, "blank_ok, !memory, memory ?", "blank_ok, false, memory ?", "power"),
     ("after a restart, uses a journal that was not synced", PROGRAM, "lost = text != now && !pair::journal_parts(journal).empty();", "", "no_power"),
     ("answers about prices for any session", PROGRAM, "return c.t == mine;", "return true;", "cut"),
@@ -131,7 +132,8 @@ REAL = [
     ("three files of the released log are ready, however small they are", "log.hpp", "    if (behind) ahead_ = ", "    if (false) ahead_ = ", "shelf"),
     ("what waits of the released log has no limit", "log.hpp", "if (waiting <= ahead_ * bytes_) return;", "return;", "shelf"),
     ("a log that promises something goes on before the last file is saved", "log.hpp", "behind_ ? finish_some() : finish_all();", "finish_some();", "shelf"),
-    ("the spare file where the released log goes on goes too", "log.hpp", "*i > last + 1; i++) std::filesystem::remove", "*i > last; i++) std::filesystem::remove", "shelf"),
+    ("the spare file where the released log goes on goes too", "log.hpp", "files[i] > files[used - 1] + 1;)", "files[i] > files[used - 1];)", "shelf"),
+    ("after a power cut the spare files stay for good", "log.hpp", "return m ? blank(m) : !std::filesystem::file_size(path);", "return m && blank(m);", "shelf"),
     ("nobody saves what a killed program left of the released log", "log.hpp", "    if (behind) finish_all();", "", "shelf"),
     ("the name of a new part of the journal is not synced", "pair_files.hpp", "    if (std::exchange(unnamed_, false)) sync_folder();\n", "", "shelf"),
     ("deletes a snapshot that the pair has not heard of", SHELF, "if (seq < newest) bin_.take", "bin_.take", "shelf"),
