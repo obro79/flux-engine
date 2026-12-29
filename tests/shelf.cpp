@@ -344,6 +344,23 @@ void released_log_behind_the_disk() {
     disk.join();
     expect(waited, "a start saves what was not on the disk yet");
   }
+  {  // Killed right after a file said that it goes on in the next one: that one is in use, and empty.
+    Folder d;
+    held(d.dir, kBehind, 3 * in_file, stuck, 1);
+    const u64 last = last_in_use(d.dir, 'R'), before = log_files(d.dir, 'R').size();
+    {
+      Map m = map_log(log_path(d.dir, 'R', last), true);
+      const bool begins = LogReader(d.dir, 'R').seq() == 0 && last == 3;
+      expect(begins && before > last + 10, "a log that may be behind has many spare files");
+    }
+    LogWriter(d.dir, 'R', kFile).add(r, text.data());
+    Map m = map_log(log_path(d.dir, 'R', 4), true);
+    memset(m.data(), 0, m.size());
+    drop_spares(d.dir, 'R');
+    const auto left = log_files(d.dir, 'R');
+    expect(last_in_use(d.dir, 'R') == 3 && std::vector<u64>(left.begin(), left.end()) == std::vector<u64>{1, 2, 3, 4}, "the spare files go, but not the one where the log goes on");
+    expect(read_all(d.dir) == 3 * in_file && LogWriter(d.dir, 'R', kFile).seq() == 3 * in_file, "and nothing else is lost");
+  }
   {
     Folder d;
     const u64 n = held(d.dir, kBehind, count, saves_none, kBehind / one);

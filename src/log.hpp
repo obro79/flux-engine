@@ -99,6 +99,14 @@ inline u64 last_in_use(const std::string& dir, char name) {
     if (file == files.front() || !m || !blank(m)) return file;
   }
 }
+// Removes the files made ahead, as each start of a LogWriter does, for who is about to keep the log as it is (safe.cpp).
+// One stays: the last file in use may say that it goes on there. The last goes first, so a kill leaves no gap.
+inline void drop_spares(const std::string& dir, char name) {
+  const Lock reading(dir, "", "", LOCK_SH);  // Prune may not delete any meanwhile.
+  const auto files = log_files(dir, name);
+  const u64 last = last_in_use(dir, name);
+  for (auto i = files.rbegin(); i != files.rend() && *i > last + 1; i++) std::filesystem::remove(log_path(dir, name, *i));
+}
 // Is there a finished record anywhere after this empty place? A writer that was
 // killed never leaves one, unless a message is itself a piece of a log. A power
 // cut can: pages reach the disk in any order, and one that never did reads as
