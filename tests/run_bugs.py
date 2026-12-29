@@ -88,12 +88,12 @@ def in_time(program, *words):
 
 
 day.run = in_time
-REAL = lambda bug: bug in pair_bugs.REAL or bug in safe_bugs.REAL and bug[4] not in ("shelf", "feed") or bug[1] == player_bugs.PROGRAM  # noqa: E731
+REAL = lambda bug: bug in pair_bugs.REAL or bug in safe_bugs.REAL and bug[4] not in ("shelf", "feed") or bug in snapshot_bugs.REAL or bug[1] == player_bugs.PROGRAM  # noqa: E731
 LISTS = {  # name: the bugs, where the name of a bug is, how one is tried
     "sim": (list(sim_planted.read_plants()), 0, simulator),
     "judge": (judge_planted.PLANTS, 1, judge_planted.attempt),
     "day": (day.BUGS, 0, a_day),
-    "snapshot": (snapshot_bugs.BUGS, 0, snapshot),
+    "snapshot": (snapshot_bugs.BUGS + snapshot_bugs.REAL, 0, snapshot),
     "pair": (pair_bugs.BUGS + pair_bugs.FORGETS + pair_bugs.REAL, 0, pair),
     "safe": (safe_bugs.BUGS + safe_bugs.FORGETS + safe_bugs.ONE + safe_bugs.REAL, 0, safe),
     "player": (player_bugs.BUGS, 0, player),
