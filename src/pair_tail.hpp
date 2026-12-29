@@ -146,8 +146,40 @@ class Tail {
     spot_ = head().spot[head().which];
   }
 
+  // From here on it counts from where the last one ended. That is said in one step, so a kill leaves either the one before,
+  // which is finished, or this one, which has nothing yet.
+  bool use_again(u64 part, u64 size) {
+    std::filesystem::remove(name(path_) + ".new");  // Of a start that was killed.
+    std::error_code none;
+    if (std::filesystem::file_size(name(path_), none) != kFront + room_ || none) return false;
+    map_ = map_log(name(path_), true);
+    if (head().magic != kMagic || head().which > 1) return false;
+    spot_ = {head().end, part, size, 0};
+    filed_ = spot_.filed;
+    const u64 other = 1 - head().which;
+    head().spot[other] = spot_;
+    store(head().which, other);
+    // So that each page is there before trading begins. Only looked at, or all of it would go to the disk again.
+    for (size_t at = 0; at < map_.size(); at += kFront) (void)*static_cast<const volatile char*>(map_.data() + at);
+    return true;
+  }
+  void make(u64 part, u64 size) {
+    remove(path_);  // Its room may be needed.
+    spot_ = {0, part, size, 0};
+    const std::string unnamed = name(path_) + ".new";
+    {
+      const File f(unnamed, O_RDWR | O_CREAT | O_TRUNC);
+      reserve(f.fd, 0, kFront + room_);
+      map_ = Map(dup(f.fd), kFront + room_, true);
+    }
+    memset(map_.data(), 0, map_.size());  // So that each page is there before trading begins.
+    head().magic = kMagic, head().spot[0] = spot_;
+    // Not forced: nothing here counts after a power cut.
+    if (rename(unnamed.c_str(), name(path_).c_str())) fail("rename " + unnamed);
+  }
+
  public:
-  // Does what a program that was killed did not get to. After this the journal has all of it, and the tail is of no more use.
+  // Does what a program that was killed did not get to. After this the journal has all of it, and of the tail nothing is needed any more.
   static void finish(const std::string& path) {
     if (!std::filesystem::exists(name(path))) return;
     Tail t(path);
@@ -169,19 +201,11 @@ class Tail {
   // Was there one? What a start left that was killed before it had given the name goes too.
   static bool remove(const std::string& path) { return std::filesystem::remove(name(path) + ".new"), std::filesystem::remove(name(path)); }
 
-  // For a journal whose last part has that number and size, and is this file. There is no other tail any more.
+  // For a journal whose last part has that number and size, and is this file. A tail that is there is finished, and serves
+  // again if it is as large as it should be: to make 128 MB took 0.1 seconds and at worst 2.6, each time that a machine
+  // began again with a snapshot, and meanwhile the other one went on trading and forgot what came after that snapshot.
   Tail(const std::string& path, u64 bytes, u64 part, u64 size, std::unique_ptr<File> file, Bin& bin) : path_(path), room_(std::max<u64>(bytes, 1 << 16)), file_(std::move(file)), holds_(true) {
-    spot_.part = part, spot_.size = size;
-    const std::string unnamed = name(path) + ".new";
-    {
-      const File f(unnamed, O_RDWR | O_CREAT | O_TRUNC);
-      reserve(f.fd, 0, kFront + room_);
-      map_ = Map(dup(f.fd), kFront + room_, true);
-    }
-    memset(map_.data(), 0, map_.size());  // So that each page is there before trading begins.
-    head().magic = kMagic, head().spot[0] = spot_;
-    // Not forced: nothing here counts after a power cut.
-    if (rename(unnamed.c_str(), name(path).c_str())) fail("rename " + unnamed);
+    if (!use_again(part, size)) make(part, size);
     thread_ = std::thread([this, &bin] { run(bin); });
   }
   Tail(const Tail&) = delete;

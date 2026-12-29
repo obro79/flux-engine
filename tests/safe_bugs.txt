@@ -1,5 +1,5 @@
 Written by tests/run_bugs.py safe: 102 of 102 bugs tried, 102 noticed, and by what.
-Three more, for the memory of a snapshot from the other machine, were tried by safe_bugs.py on a branch of their own.
+Five more were tried by safe_bugs.py: three for the memory of a snapshot from the other machine, two for a tail that serves again.
 
 tells what is not released yet
     safe, an old leader goes on talking, run 1: a released record was replaced
@@ -164,7 +164,11 @@ nobody does what a killed program left in the tail of its journal
 an old tail comes back over what was synced since
     shelf: a journal that is synced has no tail
 the old tail is still there when the new one needs its room
-    shelf: a start needs room for what is only in the tail, and not for a second tail
+    shelf: one of another size goes before the new one takes its room
+each start makes a new tail, and that takes long
+    shelf: a tail of the right size serves again
+a tail that serves again goes on where the one before began
+    shelf: it goes on from where the journal ends now
 a second program takes the journal of a machine that runs
     safe.py second: AssertionError: it does not say why it stopped: pair: the released log R was wrong: record 10444 is not the one in the journal. Wrote it again from the journal. The old files are in /var/folders/h7/167fj8nd2fvbc0bqtztgnw400000gn/T/flux-safe-sa2jv878/0/R.old-1
     pair: another recorder owns this log

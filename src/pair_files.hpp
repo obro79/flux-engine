@@ -74,11 +74,11 @@ class Journal {
     if (end < 0) fail("find the end of " + path);
     if (stored.empty() && !blank_ok) missing();
     if (!stored.empty() && blank_ok) fail(path + " already holds a log. Leave out --new and --rejoin");
-    // An old tail goes before anything is added. Its bytes would come again over newer ones. All of them are in the files by
-    // now, and the new one may need its room.
-    const bool gone = Tail::remove(path);
+    // What an old tail has must not count any more once anything is added, or its bytes would come again over newer ones. All
+    // of them are in the files by now. So it goes, or serves again from where it ended.
+    const bool gone = !tail && Tail::remove(path);
     if (tail) tail_ = std::make_unique<Tail>(path, tail, parts_.back(), u64(end), std::move(file_), bin_);
-    if (stored.empty() || (gone && !tail)) sync_folder();  // Make the new file's name survive a power cut too.
+    if (stored.empty() || gone) sync_folder();  // Make the new file's name survive a power cut too.
   }
   Journal(const Journal&) = delete;
   std::string stored;

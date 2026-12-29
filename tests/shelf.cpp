@@ -318,16 +318,17 @@ bool all_filed(const std::string& path) {
   return pread(tail.fd, h, sizeof h, 0) == sizeof h && h[1] == h[3 + 4 * (h[2] & 1)];
 }
 // A program that was killed while the disk took nothing any more. Records up to 100 are in the files, and up to 200 only in the tail.
-bool dies_behind(const std::string& path, bool all_in_the_tail = false) {
+// Or as many more after `before` of them.
+bool dies_behind(const std::string& path, bool all_in_the_tail = false, u64 before = 0) {
   return killed([&] {
     stuck = all_in_the_tail;
-    pair::Journal j(path, true, false, kTail);
-    u64 n = 1;
-    for (; n <= 100; n++) j.add(record(n));
+    pair::Journal j(path, !before, false, kTail);
+    u64 n = before + 1;
+    for (; n <= before + 100; n++) j.add(record(n));
     j.flush();
     if (!all_in_the_tail && !comes([&] { return all_filed(path); })) _exit(1);
     stuck = true;
-    for (; n <= 200; n++) j.add(record(n));
+    for (; n <= before + 200; n++) j.add(record(n));
     j.flush();
     kill(getpid(), SIGKILL);
   });
@@ -414,7 +415,20 @@ void tail_that_is_left() {
   expect(died && starts(path, false) == kNo && why.find(path + "-tail") != why.npos && why.find(std::to_string(behind) + " bytes") != why.npos, "without room for what is only in the tail, it says what needs how much");
   disk_size = bytes(d.dir) + behind;  // More is not needed. What it had written is still there, and is written over.
   expect(starts(path, false) == 200, "a start needs room for what is only in the tail, and not for a second tail");
+  // To make a tail takes long, and a machine that comes back may have to start again and again while the other one trades.
+  struct stat one {}, two {};
+  bool again = !stat((path + "-tail").c_str(), &one) && starts(path, false) == 200 && !stat((path + "-tail").c_str(), &two) && one.st_ino == two.st_ino;
+  expect(again, "a tail of the right size serves again");
+  disk_size = bytes(d.dir) + kTail;
+  expect(starts(path, false, 2 * kTail) == 200 && !stat((path + "-tail").c_str(), &two) && two.st_size > 2 * (long long)kTail, "one of another size goes before the new one takes its room");
   disk_size = -1;
+  // What comes after such a start is behind the disk again, and it is killed again.
+  died = dies_behind(path, false, 200) && dies_behind(path, false, 400);
+  expect(died && starts(path, false) == 600, "a tail that serves again gives back what came last, and only that");
+  // The journal lost its last record, so the tail goes on from an earlier place than where it had ended.
+  std::filesystem::resize_file(path, std::filesystem::file_size(path) - 1);
+  died = starts(path, false) == 599 && dies_behind(path, true, 599);
+  expect(died && starts(path, false) == 799, "it goes on from where the journal ends now");
 
   // Somebody deleted the journal and not its tail.
   Folder g;
