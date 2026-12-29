@@ -30,13 +30,14 @@ constexpr size_t kLarge = 2 * flux::snapshot::kPiece;
 std::atomic<size_t> asked[4096];
 std::atomic<size_t> count{0};
 }  // namespace
-void* operator new(size_t n) {
+// Never inlined: gcc would see free() for what came from new, and takes that for a mistake.
+[[gnu::noinline]] void* operator new(size_t n) {
   if (n > kLarge) asked[count++ % 4096] = n;
   if (void* p = malloc(n)) return p;
   throw std::bad_alloc();
 }
-void operator delete(void* p) noexcept { free(p); }
-void operator delete(void* p, size_t) noexcept { free(p); }
+[[gnu::noinline]] void operator delete(void* p) noexcept { free(p); }
+[[gnu::noinline]] void operator delete(void* p, size_t) noexcept { free(p); }
 using namespace flux;
 
 namespace {
